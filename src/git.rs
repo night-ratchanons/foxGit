@@ -941,6 +941,13 @@ pub enum Op {
         worktree: String,
         base: String,
     },
+    /// Put an agent's worktree back to a checkpoint: `head` = its HEAD then, `snapshot` = a
+    /// commit of everything in the worktree then (including uncommitted and new files).
+    AgentRestore {
+        worktree: String,
+        head: String,
+        snapshot: String,
+    },
     /// Delete an agent's worktree (and its branch).
     AgentCleanup {
         worktree: String,
@@ -1074,6 +1081,7 @@ impl Op {
             Op::AgentCleanup { branch, .. } => format!("Discard {branch}"),
             Op::AgentPush { branch, .. } => format!("Push {branch}"),
             Op::AgentSync { base, .. } => format!("Update agent's copy from {base}"),
+            Op::AgentRestore { .. } => "Restore agent's copy to a checkpoint".into(),
             Op::CheckoutPr { number, .. } => format!("Checkout pull request #{number}"),
             Op::ResolveWith { paths, theirs } => format!(
                 "Resolve {} file(s) using {}",
@@ -1304,6 +1312,21 @@ impl Op {
             Op::AgentSync { worktree, base } => {
                 vec![(s(&["-C", worktree, "merge", "--no-edit", base]), None)]
             }
+            Op::AgentRestore {
+                worktree,
+                head,
+                snapshot,
+            } => vec![
+                // back to the commit it was on, without later files …
+                (s(&["-C", worktree, "reset", "-q", "--hard", head]), None),
+                (s(&["-C", worktree, "clean", "-fdq"]), None),
+                // … then the uncommitted state of the checkpoint, left uncommitted
+                (
+                    s(&["-C", worktree, "read-tree", "-u", "--reset", snapshot]),
+                    None,
+                ),
+                (s(&["-C", worktree, "reset", "-q"]), None),
+            ],
             Op::AgentCleanup {
                 worktree,
                 branch,

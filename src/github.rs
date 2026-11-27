@@ -455,6 +455,87 @@ pub fn set_state(token: &str, slug: &str, n: u64, state: &str) -> Result<(), Api
 }
 
 /// Open issues (GitHub lists pull requests as issues too; those are dropped).
+/// What a new pull request can be given, besides title and body.
+#[derive(Clone, Debug, Default)]
+pub struct PrMeta {
+    /// People who can be assigned / asked for review.
+    pub people: Vec<String>,
+    pub labels: Vec<Label>,
+    /// (number, title)
+    pub milestones: Vec<(u64, String)>,
+    /// Open issues (number, title), to link with "Closes #n".
+    pub issues: Vec<(u64, String)>,
+}
+
+/// Assignable users, labels and open milestones of a repository (each part best effort).
+pub fn pr_meta(token: &str, slug: &str) -> Result<PrMeta, ApiError> {
+    #[derive(Deserialize)]
+    struct Ms {
+        number: u64,
+        title: String,
+    }
+    let people: Vec<Who> = json(&api_get(
+        token,
+        &format!("/repos/{slug}/assignees?per_page=100"),
+    )?)?;
+    let labels: Vec<Label> = api_get(token, &format!("/repos/{slug}/labels?per_page=100"))
+        .and_then(|b| json(&b))
+        .unwrap_or_default();
+    let milestones: Vec<Ms> = api_get(
+        token,
+        &format!("/repos/{slug}/milestones?state=open&per_page=50"),
+    )
+    .and_then(|b| json(&b))
+    .unwrap_or_default();
+    let issues = list_issues(token, slug, "open").unwrap_or_default();
+    Ok(PrMeta {
+        people: people.into_iter().map(|w| w.login).collect(),
+        labels,
+        milestones: milestones
+            .into_iter()
+            .map(|m| (m.number, m.title))
+            .collect(),
+        issues: issues.into_iter().map(|i| (i.number, i.title)).collect(),
+    })
+}
+
+/// Ask people to review pull request `n`.
+pub fn request_reviewers(
+    token: &str,
+    slug: &str,
+    n: u64,
+    reviewers: &[String],
+) -> Result<(), ApiError> {
+    api(
+        token,
+        &format!("/repos/{slug}/pulls/{n}/requested_reviewers"),
+        Some(serde_json::json!({ "reviewers": reviewers })),
+    )
+    .map(|_| ())
+}
+
+/// Assignees, labels and milestone of an issue / pull request.
+pub fn set_issue_meta(
+    token: &str,
+    slug: &str,
+    n: u64,
+    assignees: &[String],
+    labels: &[String],
+    milestone: Option<u64>,
+) -> Result<(), ApiError> {
+    let mut body = serde_json::json!({ "assignees": assignees, "labels": labels });
+    if let Some(m) = milestone {
+        body["milestone"] = serde_json::json!(m);
+    }
+    api_method(
+        token,
+        "PATCH",
+        &format!("/repos/{slug}/issues/{n}"),
+        Some(body),
+    )
+    .map(|_| ())
+}
+
 pub fn list_issues(token: &str, slug: &str, state: &str) -> Result<Vec<Issue>, ApiError> {
     let all: Vec<Issue> = json(&api_get(
         token,

@@ -271,6 +271,9 @@ impl FoxGitApp {
                 "newpr" => {
                     let mut acts = Vec::new();
                     self.run_cmd(Cmd::NewPr, ctx, &mut acts);
+                    if arg == "full" {
+                        self.hub.demo_form();
+                    }
                 }
                 "dashboard" => {
                     self.open_launcher();

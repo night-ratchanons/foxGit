@@ -339,6 +339,8 @@ enum AfterJob {
     OpenUrl(String),
     /// The branch is pushed: now create its pull request.
     CreatePr(Box<hub::NewPr>),
+    /// An agent's copy was put back to a checkpoint: tell the agent next time.
+    AgentRestored(u64, String),
 }
 
 struct JobDone {
@@ -504,6 +506,11 @@ struct Saved {
     agent_profiles: Vec<crate::prompts::Profile>,
     #[serde(default)]
     snippets: Vec<crate::prompts::Snippet>,
+    /// Workspace setup per repository for agent chats.
+    #[serde(default)]
+    agent_repos: Vec<(PathBuf, agents::workspace::RepoCfg)>,
+    #[serde(default)]
+    agent_drafts: Vec<agents::Draft>,
 }
 
 /// Result of looking for `git` at startup.
@@ -680,6 +687,8 @@ impl FoxGitApp {
                 saved.last_agent,
                 saved.agent_profiles.clone(),
                 saved.snippets.clone(),
+                saved.agent_repos.clone().into_iter().collect(),
+                saved.agent_drafts.clone(),
             ),
             hub: hub::Hub::new(&cc.egui_ctx),
             palette: Default::default(),
@@ -1024,6 +1033,9 @@ impl FoxGitApp {
                     ctx.open_url(egui::OpenUrl::new_tab(url));
                 }
                 Some(AfterJob::CreatePr(pr)) if done.ok => self.hub.create_now(*pr),
+                Some(AfterJob::AgentRestored(id, note)) if done.ok => {
+                    self.agents.restored(id, note)
+                }
                 Some(AfterJob::AgentDiscarded(id)) if done.ok => {
                     self.agents.remove(id);
                     for t in &mut self.tabs {
@@ -1204,6 +1216,96 @@ impl FoxGitApp {
                         }),
                     );
                 }
+                agents::TaskAction::AutoPr {
+                    repo,
+                    worktree,
+                    branch,
+                    base,
+                    title,
+                    body,
+                    message,
+                    commit_first,
+                } => {
+                    let Some(i) = self.tabs.iter().position(|t| t.path == repo) else {
+                        self.notify(
+                            "Open the repository as a tab to open its pull request".into(),
+                            false,
+                        );
+                        continue;
+                    };
+                    let info = self.hub_info(i);
+                    let (Some(slug), Some(token), Some(remote)) =
+                        (info.slug, info.token, info.remote)
+                    else {
+                        self.notify(
+                            "Auto PR needs a GitHub remote and a connected account".into(),
+                            false,
+                        );
+                        continue;
+                    };
+                    let pr = hub::NewPr {
+                        repo: repo.clone(),
+                        slug,
+                        token,
+                        title,
+                        body,
+                        head: branch.clone(),
+                        base,
+                        draft: true,
+                        reviewers: Vec::new(),
+                        assignees: info.login.into_iter().collect(),
+                        labels: Vec::new(),
+                        milestone: None,
+                    };
+                    let tab_id = Some(self.tabs[i].id);
+                    self.enqueue_then(
+                        tab_id,
+                        repo,
+                        Op::AgentPush {
+                            worktree: worktree.display().to_string(),
+                            branch,
+                            remote,
+                            message,
+                            commit_first,
+                        },
+                        AfterJob::CreatePr(Box::new(pr)),
+                    );
+                }
+                agents::TaskAction::Restore {
+                    task,
+                    repo,
+                    worktree,
+                    head,
+                    snapshot,
+                    note,
+                } => {
+                    let tab_id = self.tabs.iter().find(|t| t.path == repo).map(|t| t.id);
+                    self.enqueue_then(
+                        tab_id,
+                        repo,
+                        Op::AgentRestore {
+                            worktree: worktree.display().to_string(),
+                            head,
+                            snapshot,
+                        },
+                        AfterJob::AgentRestored(task, note),
+                    );
+                }
+                agents::TaskAction::EditFile(path, starter) => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| path.starts_with(&t.path)) {
+                        if !path.exists() {
+                            let _ = std::fs::write(&path, starter);
+                        }
+                        let rel = path
+                            .strip_prefix(&tab.path)
+                            .map(|r| r.display().to_string())
+                            .unwrap_or_default();
+                        match crate::editor::EditState::open(&tab.path, &rel) {
+                            Ok(st) => tab.edit = Some(st),
+                            Err(e) => self.notify(e, false),
+                        }
+                    }
+                }
                 agents::TaskAction::Board => {
                     if let Some(t) = self.tabs.get_mut(self.active) {
                         t.agent_chat = None;
@@ -1302,6 +1404,7 @@ impl FoxGitApp {
             })
             .or_else(|| refs.remote_names.iter().find(|r| is_gh(r)).cloned());
         let url = remote.as_ref().and_then(|r| refs.remote_urls.get(r));
+        let gh_remote = remote.clone();
         #[allow(unused_mut)]
         let mut token = url.and_then(|u| self.github.token_for(u));
         #[cfg(debug_assertions)]
@@ -1310,6 +1413,7 @@ impl FoxGitApp {
         }
         hub::RepoInfo {
             path: tab.path.clone(),
+            login: url.and_then(|u| self.github.login_for(u)),
             slug: url.and_then(|u| crate::github::repo_slug(u)),
             token,
             remote: remote.or_else(|| refs.remote_names.first().cloned()),
@@ -1321,6 +1425,18 @@ impl FoxGitApp {
             has_upstream: head.is_some_and(|b| b.upstream.is_some()),
             ahead: head.map_or(0, |b| b.ahead),
             remote_branches: refs.remotes.iter().map(|r| r.name.clone()).collect(),
+            locals: refs
+                .locals
+                .iter()
+                .map(|b| hub::LocalInfo {
+                    name: b.name.clone(),
+                    pushed: gh_remote.as_ref().is_some_and(|rem| {
+                        refs.remotes
+                            .iter()
+                            .any(|r| &r.remote == rem && r.branch == b.name && r.target == b.target)
+                    }),
+                })
+                .collect(),
         }
     }
 
@@ -1750,27 +1866,41 @@ impl FoxGitApp {
                     None => {}
                 }
                 toolbar_divider(ui);
-                if theme::ghost_button(ui, "⚙", "Settings", 0, self.settings.open)
-                    .on_hover_text("Settings")
-                    .clicked()
+                // narrow window: icons only on this side (the tooltips still say what they are)
+                let wide = ui.ctx().content_rect().width() > 1480.0;
+                if theme::ghost_button(
+                    ui,
+                    "⚙",
+                    if wide { "Settings" } else { "" },
+                    0,
+                    self.settings.open,
+                )
+                .on_hover_text("Settings")
+                .clicked()
                 {
                     self.settings.open = !self.settings.open;
                 }
-                if theme::ghost_button(ui, "⌕", "Commands", 0, self.palette.is_open())
-                    .on_hover_text(format!(
-                        "Command palette ({})",
-                        theme::shortcut(if cfg!(target_os = "macos") {
-                            "K"
-                        } else {
-                            "Shift+P"
-                        })
-                    ))
-                    .clicked()
+                if theme::ghost_button(
+                    ui,
+                    "⌕",
+                    if wide { "Commands" } else { "" },
+                    0,
+                    self.palette.is_open(),
+                )
+                .on_hover_text(format!(
+                    "Command palette ({})",
+                    theme::shortcut(if cfg!(target_os = "macos") {
+                        "K"
+                    } else {
+                        "Shift+P"
+                    })
+                ))
+                .clicked()
                 {
                     let items = self.palette_items();
                     self.palette.open(items);
                 }
-                if theme::ghost_button(ui, "📋", "Log", 0, self.show_log)
+                if theme::ghost_button(ui, "📋", if wide { "Log" } else { "" }, 0, self.show_log)
                     .on_hover_text("Show git command output")
                     .clicked()
                 {
@@ -3163,6 +3293,10 @@ impl eframe::App for FoxGitApp {
             );
             self.notify(text, ok);
         }
+        let acts = self.agents.take_actions();
+        if !acts.is_empty() {
+            self.apply_agent_actions(acts);
+        }
         for (text, ok) in self.hub.poll() {
             self.notify(text, ok);
         }
@@ -3394,6 +3528,8 @@ impl eframe::App for FoxGitApp {
             agent_mode: self.agents.last_mode,
             agent_profiles: self.agents.profiles.clone(),
             snippets: self.agents.snippets.clone(),
+            agent_repos: self.agents.repo_cfg.clone().into_iter().collect(),
+            agent_drafts: self.agents.drafts.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }

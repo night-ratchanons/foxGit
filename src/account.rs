@@ -180,6 +180,18 @@ impl GitHub {
     }
 
     /// Token to use for a remote URL: the account named in the URL, else the active account.
+    /// Login of the account used for a remote URL (see `token_for`).
+    pub fn login_for(&self, url: &str) -> Option<String> {
+        let by_user = github::url_user(url).and_then(|u| {
+            self.accounts
+                .iter()
+                .find(|a| a.login.eq_ignore_ascii_case(u))
+        });
+        by_user
+            .or_else(|| self.active_account())
+            .map(|a| a.login.clone())
+    }
+
     pub fn token_for(&self, url: &str) -> Option<String> {
         let by_user = github::url_user(url).and_then(|u| {
             self.accounts

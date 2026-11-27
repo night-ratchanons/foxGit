@@ -17,6 +17,8 @@ const MAX_PATCH_LINES: usize = 1500;
 /// What the GitHub view needs to know about the repository of the active tab.
 pub struct RepoInfo {
     pub path: PathBuf,
+    /// GitHub login of the account used for this remote.
+    pub login: Option<String>,
     /// `owner/name` of the GitHub remote, if any.
     pub slug: Option<String>,
     pub remote: Option<String>,
@@ -26,6 +28,25 @@ pub struct RepoInfo {
     pub ahead: usize,
     /// Remote branches (for a new pull request's base).
     pub remote_branches: Vec<String>,
+    /// Local branches (a new pull request can come from one; it's pushed first when needed).
+    pub locals: Vec<LocalInfo>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LocalInfo {
+    pub name: String,
+    /// The branch of the same name on the GitHub remote points at the same commit.
+    pub pushed: bool,
+}
+
+/// One choice in the "From" list of a new pull request.
+#[derive(Clone, Debug, PartialEq)]
+struct HeadOpt {
+    name: String,
+    /// Exists on the remote.
+    on_remote: bool,
+    /// Local commits the remote doesn't have yet: push before creating.
+    push: bool,
 }
 
 #[derive(Clone)]
@@ -38,6 +59,10 @@ pub struct NewPr {
     pub head: String,
     pub base: String,
     pub draft: bool,
+    pub reviewers: Vec<String>,
+    pub assignees: Vec<String>,
+    pub labels: Vec<String>,
+    pub milestone: Option<u64>,
 }
 
 pub enum HubAction {
@@ -128,6 +153,8 @@ struct RepoHub {
     /// GitHub's default branch (asked once).
     default_branch: Option<String>,
     asked_default: bool,
+    /// People, labels, milestones and open issues (for a new pull request).
+    meta: Loadable<github::PrMeta>,
 }
 
 struct DetailData {
@@ -167,6 +194,12 @@ enum Msg {
     Created {
         repo: PathBuf,
         result: Result<Box<Pull>, String>,
+        /// Reviewers / labels … that couldn't be set.
+        warning: Option<String>,
+    },
+    Meta {
+        repo: PathBuf,
+        result: Result<github::PrMeta, String>,
     },
     DefaultBranch {
         repo: PathBuf,
@@ -185,11 +218,41 @@ struct CreateForm {
     title: String,
     body: String,
     base: String,
-    bases: Vec<String>,
-    draft: bool,
+    /// Every branch on the remote (the "Into" list is this minus the head).
+    remote_branches: Vec<String>,
+    /// The "From" list; empty when the head is fixed (an agent's branch).
+    heads: Vec<HeadOpt>,
+    head_filter: String,
+    base_filter: String,
+    /// The title still follows the head branch (not typed by hand).
+    title_auto: bool,
     focus: bool,
     /// The base was guessed (not picked); GitHub's default branch replaces it when known.
     base_auto: bool,
+    /// The repository's default branch, once known.
+    default_branch: Option<String>,
+    login: Option<String>,
+    /// Description tab: Write or Preview.
+    preview: bool,
+    reviewers: Vec<String>,
+    assignees: Vec<String>,
+    labels: Vec<String>,
+    milestone: Option<u64>,
+    pick_filter: String,
+    /// Fill title / description from the commits and the template, like GitHub.
+    prefill: bool,
+    body_auto: bool,
+    templates: Vec<(String, String)>,
+    template: Option<usize>,
+    /// (head, base) → commits / files / mergeable.
+    compare: Option<(String, String, Result<crate::prform::Compare, String>)>,
+    show_commits: bool,
+    show_files: bool,
+    /// Claude Code, for "✨ Suggest".
+    claude: Option<PathBuf>,
+    /// A suggestion being written.
+    ai: Option<Receiver<Result<(String, String), String>>>,
+    ai_error: Option<String>,
 }
 
 pub struct Hub {
@@ -295,21 +358,25 @@ impl Hub {
                     }
                 }
                 Msg::DefaultBranch { repo, name } => {
-                    if let Some(f) = self
-                        .create
-                        .as_mut()
-                        .filter(|f| f.base_auto && f.repo == repo)
-                    {
-                        if f.head != name {
+                    if let Some(f) = self.create.as_mut().filter(|f| f.repo == repo) {
+                        if f.base_auto && f.head != name {
                             f.base = name.clone();
                         }
+                        f.default_branch = Some(name.clone());
                     }
                     self.repos.entry(repo).or_default().default_branch = Some(name);
                 }
                 Msg::Checks { sha, result } => {
                     set(self.commit_checks.entry(sha).or_default(), result);
                 }
-                Msg::Created { repo, result } => match result {
+                Msg::Meta { repo, result } => {
+                    set(&mut self.repos.entry(repo).or_default().meta, result);
+                }
+                Msg::Created {
+                    repo,
+                    result,
+                    warning,
+                } => match result {
                     Ok(pr) => {
                         let rh = self.repos.entry(repo.clone()).or_default();
                         rh.kind = ListKind::Pulls;
@@ -318,10 +385,16 @@ impl Hub {
                         rh.selected = Some(pr.number);
                         rh.tab = DetailTab::Conversation;
                         self.created = Some(repo);
-                        self.notes.push((
-                            format!("Created pull request #{} — {}", pr.number, pr.title),
-                            true,
-                        ));
+                        self.notes.push(match warning {
+                            None => (
+                                format!("Created pull request #{} — {}", pr.number, pr.title),
+                                true,
+                            ),
+                            Some(w) => (
+                                format!("Created pull request #{}, but {w}", pr.number),
+                                false,
+                            ),
+                        });
                     }
                     Err(e) => {
                         if let Some(f) = &mut self.create {
@@ -490,13 +563,38 @@ impl Hub {
     pub fn create_now(&mut self, pr: NewPr) {
         self.create = None;
         let repo = pr.repo.clone();
-        spawn(&self.tx, &self.ctx, move || Msg::Created {
-            repo,
-            result: github::create_pull(
+        spawn(&self.tx, &self.ctx, move || {
+            let result = github::create_pull(
                 &pr.token, &pr.slug, &pr.title, &pr.body, &pr.head, &pr.base, pr.draft,
-            )
-            .map(Box::new)
-            .map_err(err),
+            );
+            // then what the form's sidebar asked for
+            let mut problems = Vec::new();
+            if let Ok(created) = &result {
+                let n = created.number;
+                if !pr.assignees.is_empty() || !pr.labels.is_empty() || pr.milestone.is_some() {
+                    if let Err(e) = github::set_issue_meta(
+                        &pr.token,
+                        &pr.slug,
+                        n,
+                        &pr.assignees,
+                        &pr.labels,
+                        pr.milestone,
+                    ) {
+                        problems.push(format!("assignees / labels / milestone failed: {e}"));
+                    }
+                }
+                if !pr.reviewers.is_empty() {
+                    if let Err(e) = github::request_reviewers(&pr.token, &pr.slug, n, &pr.reviewers)
+                    {
+                        problems.push(format!("asking for reviews failed: {e}"));
+                    }
+                }
+            }
+            Msg::Created {
+                repo,
+                result: result.map(Box::new).map_err(err),
+                warning: (!problems.is_empty()).then(|| problems.join("; ")),
+            }
         });
     }
 
@@ -523,31 +621,27 @@ impl Hub {
             .clone()
             .ok_or("Connect a GitHub account first (Sign in, top right)")?;
         let remote = info.remote.clone().ok_or("This repository has no remote")?;
-        let mut bases: Vec<String> = info
+        let mut remote_branches: Vec<String> = info
             .remote_branches
             .iter()
             .filter_map(|b| b.strip_prefix(&format!("{remote}/")).map(String::from))
-            .filter(|b| b != "HEAD" && b != head)
+            .filter(|b| b != "HEAD")
             .collect();
-        bases.sort();
-        bases.dedup();
+        remote_branches.sort();
+        remote_branches.dedup();
+        let templates = crate::prform::templates(&info.path);
+        let prefill = commit.is_none();
+        let heads = if commit.is_none() {
+            head_options(head, needs_push, &remote_branches, &info.locals)
+        } else {
+            Vec::new()
+        };
         let known = self
             .repos
             .get(&info.path)
-            .and_then(|r| r.default_branch.clone())
-            .filter(|b| b != head);
+            .and_then(|r| r.default_branch.clone());
         let base_auto = base.is_none() && known.is_none();
-        let base = base
-            .map(String::from)
-            .or(known)
-            .or_else(|| {
-                ["main", "master", "develop"]
-                    .iter()
-                    .find(|b| bases.iter().any(|x| x == *b))
-                    .map(|b| b.to_string())
-            })
-            .or_else(|| bases.first().cloned())
-            .unwrap_or_else(|| "main".into());
+        let base = pick_base(base, known.as_deref(), &remote_branches, head);
         self.create = Some(CreateForm {
             repo: info.path.clone(),
             slug,
@@ -559,11 +653,49 @@ impl Hub {
             title: title.to_string(),
             body: body.to_string(),
             base,
-            bases,
-            draft: false,
+            remote_branches,
+            heads,
+            head_filter: String::new(),
+            base_filter: String::new(),
+            title_auto: true,
             focus: true,
             base_auto,
+            default_branch: known,
+            login: info.login.clone(),
+            preview: false,
+            reviewers: Vec::new(),
+            assignees: Vec::new(),
+            labels: Vec::new(),
+            milestone: None,
+            pick_filter: String::new(),
+            prefill: prefill && body.is_empty(),
+            body_auto: true,
+            template: (!templates.is_empty()).then_some(0),
+            templates,
+            compare: None,
+            show_commits: false,
+            show_files: false,
+            claude: crate::agents::AgentKind::Claude.find(),
+            ai: None,
+            ai_error: None,
         });
+        // people / labels / milestones / issues for the sidebar
+        let rh = self.repos.entry(info.path.clone()).or_default();
+        if rh.meta.stale() || rh.meta.error.is_some() {
+            rh.meta = Loadable {
+                loading: true,
+                ..Default::default()
+            };
+            let (slug, token, repo) = (
+                info.slug.clone().unwrap_or_default(),
+                info.token.clone().unwrap_or_default(),
+                info.path.clone(),
+            );
+            spawn(&self.tx, &self.ctx, move || Msg::Meta {
+                repo,
+                result: github::pr_meta(&token, &slug).map_err(err),
+            });
+        }
         if base_auto {
             // ask for the real default branch; `poll` swaps it in
             let rh = self.repos.entry(info.path.clone()).or_default();
@@ -586,98 +718,432 @@ impl Hub {
             return out;
         };
         let mut close = false;
-        let mut submit = false;
+        let mut submit: Option<bool> = None; // Some(draft)
+        let rh = self.repos.entry(f.repo.clone()).or_default();
+        // an open pull request from the picked branch already?
+        let existing: Option<u64> = rh.pulls.value.as_ref().and_then(|v| {
+            v.iter()
+                .find(|p| p.state == "open" && p.head.ref_name == f.head)
+                .map(|p| p.number)
+        });
+        let meta = rh.meta.value.clone();
+        let meta_loading = rh.meta.loading;
+        if let Some(rx) = &f.ai {
+            match rx.try_recv() {
+                Ok(Ok((title, body))) => {
+                    f.title = title;
+                    f.body = body;
+                    f.title_auto = false;
+                    f.body_auto = false;
+                    f.preview = true;
+                    f.ai = None;
+                }
+                Ok(Err(e)) => {
+                    f.ai_error = Some(e);
+                    f.ai = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => f.ai = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(250))
+                }
+            }
+        }
+
+        // commits / files / merge check for the picked branches (recomputed when they change)
+        if f.compare
+            .as_ref()
+            .is_none_or(|(h, b, _)| *h != f.head || *b != f.base)
+        {
+            let base = vec![format!("{}/{}", f.remote, f.base), f.base.clone()];
+            let head = vec![f.head.clone(), format!("{}/{}", f.remote, f.head)];
+            let c = crate::prform::compare(&f.repo, &base, &head);
+            if f.prefill {
+                if let Ok(c) = &c {
+                    let tpl = f
+                        .template
+                        .and_then(|i| f.templates.get(i))
+                        .map(|t| t.1.as_str());
+                    let (title, body) = crate::prform::suggest(c, &title_from_branch(&f.head), tpl);
+                    if f.title_auto {
+                        f.title = title;
+                    }
+                    if f.body_auto {
+                        f.body = body;
+                    }
+                }
+            }
+            f.compare = Some((f.head.clone(), f.base.clone(), c));
+        }
+
+        let screen = ctx.content_rect();
         egui::Modal::new(egui::Id::unique("hub_new_pr")).show(ctx, |ui| {
-            ui.set_width(560.0);
+            let width = (screen.width() - 80.0).clamp(560.0, 1000.0);
+            ui.set_width(width);
             let p = pal(ui);
+            // ---- header
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(egui::special_emojis::GITHUB.to_string())
-                        .size(22.0)
-                        .color(p.text_strong),
-                );
-                ui.label(
-                    RichText::new("New pull request")
-                        .size(18.0)
-                        .strong()
-                        .color(p.text_strong),
-                );
+                ui.label(RichText::new(egui::special_emojis::GITHUB.to_string()).size(22.0).color(p.text_strong));
+                ui.label(RichText::new("Open a pull request").size(18.0).strong().color(p.text_strong));
+                ui.label(RichText::new(format!("{} · {}", f.slug, f.remote)).color(p.faint));
             });
-            ui.label(
-                RichText::new(format!("{}  ·  {}  →  {}", f.slug, f.head, f.base)).color(p.subtext),
-            );
-            ui.add_space(10.0);
-            egui::Grid::new("new_pr_grid")
-                .num_columns(2)
-                .spacing([10.0, 8.0])
-                .show(ui, |ui| {
-                    ui.label("Into:");
-                    egui::ComboBox::from_id_salt("new_pr_base")
-                        .selected_text(f.base.as_str())
-                        .width(260.0)
+            ui.add_space(8.0);
+            // ---- branches: base ← head, like GitHub
+            let mut head_changed = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("base:").color(p.subtext));
+                egui::ComboBox::from_id_salt("new_pr_base")
+                    .selected_text(RichText::new(f.base.as_str()).monospace())
+                    .width(240.0)
+                    .height(360.0)
+                    .show_ui(ui, |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut f.base_filter).hint_text("🔍  Filter branches").desired_width(f32::INFINITY));
+                        let q = f.base_filter.trim().to_lowercase();
+                        for b in f.remote_branches.iter().filter(|b| **b != f.head && (q.is_empty() || b.to_lowercase().contains(&q))) {
+                            let label = if f.default_branch.as_deref() == Some(b.as_str()) { format!("{b}   (default)") } else { b.clone() };
+                            if ui.selectable_label(f.base == *b, label).clicked() {
+                                f.base = b.clone();
+                                f.base_auto = false;
+                                ui.close();
+                            }
+                        }
+                    });
+                ui.label(RichText::new("←").size(16.0).color(p.faint));
+                ui.label(RichText::new("compare:").color(p.subtext));
+                if f.heads.is_empty() {
+                    ui.label(RichText::new(&f.head).monospace().color(p.accent_hover));
+                } else {
+                    let cur = f.heads.iter().find(|h| h.name == f.head).cloned();
+                    let shown = match &cur {
+                        Some(h) if h.push && !h.on_remote => format!("{}  (local — pushed first)", h.name),
+                        Some(h) if h.push => format!("{}  (↑ pushed first)", h.name),
+                        _ => f.head.clone(),
+                    };
+                    egui::ComboBox::from_id_salt("new_pr_head")
+                        .selected_text(RichText::new(shown).monospace())
+                        .width(300.0)
+                        .height(360.0)
                         .show_ui(ui, |ui| {
-                            for b in &f.bases {
-                                if ui.selectable_value(&mut f.base, b.clone(), b).clicked() {
-                                    f.base_auto = false;
+                            ui.add(egui::TextEdit::singleline(&mut f.head_filter).hint_text("🔍  Filter branches").desired_width(f32::INFINITY));
+                            let q = f.head_filter.trim().to_lowercase();
+                            let mut section = "";
+                            for (i, h) in f.heads.iter().enumerate().filter(|(_, h)| q.is_empty() || h.name.to_lowercase().contains(&q)) {
+                                let sec = if i == 0 { "CURRENT BRANCH" } else if h.on_remote { "ON THE REMOTE" } else { "LOCAL ONLY — PUSHED FIRST" };
+                                if sec != section {
+                                    section = sec;
+                                    ui.label(RichText::new(sec).small().color(p.faint));
+                                }
+                                let label = if h.push && h.on_remote { format!("{}   ↑ local commits, pushed first", h.name) } else { h.name.clone() };
+                                if ui.selectable_label(f.head == h.name, label).clicked() && f.head != h.name {
+                                    f.head = h.name.clone();
+                                    head_changed = true;
+                                    ui.close();
                                 }
                             }
                         });
-                    ui.end_row();
-                    ui.label("Title:");
-                    let r = ui.add(egui::TextEdit::singleline(&mut f.title).desired_width(420.0));
+                }
+                // merge check
+                match f.compare.as_ref().map(|c| &c.2) {
+                    Some(Ok(c)) if c.commits.is_empty() => {
+                        ui.label(RichText::new("· nothing to compare — the branches are identical").color(p.yellow));
+                    }
+                    Some(Ok(c)) => match c.mergeable {
+                        Some(true) => {
+                            ui.label(RichText::new("✔ Able to merge").strong().color(p.green))
+                                .on_hover_text("These branches can be automatically merged.");
+                        }
+                        Some(false) => {
+                            ui.label(RichText::new("× Can't automatically merge").strong().color(p.red))
+                                .on_hover_text("You can still open it and resolve the conflicts.");
+                        }
+                        None => {}
+                    },
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(format!("· {e}")).small().color(p.faint));
+                    }
+                    None => {}
+                }
+            });
+            if head_changed {
+                if let Some(h) = f.heads.iter().find(|h| h.name == f.head) {
+                    f.needs_push = h.push;
+                }
+                if f.base == f.head {
+                    f.base = pick_base(None, f.default_branch.as_deref(), &f.remote_branches, &f.head);
+                }
+                if f.title_auto && !f.prefill {
+                    f.title = title_from_branch(&f.head);
+                }
+            }
+            if let Some(n) = existing {
+                ui.label(RichText::new(format!("#{n} is already open from {} — creating another one is possible but usually not what you want.", f.head)).color(p.yellow));
+            }
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical()
+                .id_salt("new_pr_body")
+                .max_height((screen.height() - 230.0).max(260.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+
+            // ---- two columns: title + description | reviewers, assignees, labels, milestone
+            let side_w = 250.0;
+            let main_w = (ui.available_width() - side_w - 24.0).max(320.0);
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(vec2(main_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(main_w);
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut f.title)
+                            .hint_text("Title")
+                            .font(egui::FontId::proportional(15.0))
+                            .desired_width(f32::INFINITY)
+                            .margin(vec2(10.0, 7.0)),
+                    );
+                    if r.changed() {
+                        f.title_auto = false;
+                    }
                     if f.focus {
                         r.request_focus();
                         f.focus = false;
                     }
-                    ui.end_row();
-                });
-            ui.add_space(6.0);
-            ui.label("Description:");
-            ui.add(
-                egui::TextEdit::multiline(&mut f.body)
-                    .hint_text("What changed and why (Markdown)")
-                    .desired_rows(8)
-                    .desired_width(f32::INFINITY)
-                    .margin(vec2(10.0, 8.0)),
-            );
-            ui.checkbox(&mut f.draft, "Create as draft");
-            if f.needs_push {
-                ui.label(
-                    RichText::new(format!(
-                        "{} will be {}pushed to {} first.",
-                        f.head,
-                        if f.commit.is_some() {
-                            "committed and "
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let mut idx = usize::from(f.preview);
+                        if theme::segmented(ui, &["Write", "Preview"], &mut idx) {
+                            f.preview = idx == 1;
+                        }
+                        if f.ai.is_some() {
+                            ui.add(egui::Spinner::new().size(14.0));
+                            ui.label(RichText::new("Claude is writing…").color(p.accent_hover));
                         } else {
-                            ""
-                        },
-                        f.remote
-                    ))
-                    .small()
-                    .color(p.faint),
-                );
-            }
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let ok = !f.title.trim().is_empty() && !f.base.is_empty();
-                let label = if f.needs_push {
-                    "Push & create pull request"
-                } else {
-                    "Create pull request"
-                };
-                if theme::primary_button(ui, label, ok).clicked() {
-                    submit = true;
+                            let r = ui
+                                .add_enabled(f.claude.is_some(), egui::Button::new("✨ Suggest"))
+                                .on_hover_text("Claude Code writes the title and description from the commits and the diff (fills in the template)")
+                                .on_disabled_hover_text("Install Claude Code (the `claude` command) to use this");
+                            if r.clicked() {
+                                if let Some(exe) = f.claude.clone() {
+                                    let (tx, rx) = channel();
+                                    let dir = f.repo.clone();
+                                    let base = vec![format!("{}/{}", f.remote, f.base), f.base.clone()];
+                                    let head = vec![f.head.clone(), format!("{}/{}", f.remote, f.head)];
+                                    let tpl = f.template.and_then(|i| f.templates.get(i)).map(|t| t.1.clone());
+                                    let ctx2 = ui.ctx().clone();
+                                    std::thread::spawn(move || {
+                                        let _ = tx.send(crate::aicommit::write_pr(&exe, &dir, &base, &head, tpl.as_deref()));
+                                        ctx2.request_repaint();
+                                    });
+                                    f.ai = Some(rx);
+                                    f.ai_error = None;
+                                }
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            // link an issue: "Closes #n"
+                            let link = ui.button("Link issue").on_hover_text("Add “Closes #n” — merging closes the issue");
+                            egui::Popup::menu(&link).show(|ui| {
+                                ui.set_min_width(320.0);
+                                ui.add(egui::TextEdit::singleline(&mut f.pick_filter).hint_text("🔍  Filter issues").desired_width(f32::INFINITY));
+                                match &meta {
+                                    None => {
+                                        ui.label(RichText::new(if meta_loading { "Loading…" } else { "Couldn't load issues" }).weak());
+                                    }
+                                    Some(m) if m.issues.is_empty() => {
+                                        ui.label(RichText::new("No open issues").weak());
+                                    }
+                                    Some(m) => {
+                                        let q = f.pick_filter.trim().to_lowercase();
+                                        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                                            for (n, title) in m.issues.iter().filter(|(n, t)| q.is_empty() || t.to_lowercase().contains(&q) || n.to_string() == q) {
+                                                if ui.button(format!("#{n}  {title}")).clicked() {
+                                                    if !f.body.is_empty() && !f.body.ends_with('\n') {
+                                                        f.body.push('\n');
+                                                    }
+                                                    f.body.push_str(&format!("\nCloses #{n}\n"));
+                                                    f.body_auto = false;
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
+                            });
+                            if !f.templates.is_empty() {
+                                let name = f.template.and_then(|i| f.templates.get(i)).map(|t| t.0.clone()).unwrap_or_else(|| "None".into());
+                                egui::ComboBox::from_id_salt("new_pr_template")
+                                    .selected_text(format!("Template: {name}"))
+                                    .width(170.0)
+                                    .show_ui(ui, |ui| {
+                                        let mut pick = None;
+                                        if ui.selectable_label(f.template.is_none(), "None").clicked() {
+                                            pick = Some(None);
+                                        }
+                                        for (i, (n, _)) in f.templates.iter().enumerate() {
+                                            if ui.selectable_label(f.template == Some(i), n).clicked() {
+                                                pick = Some(Some(i));
+                                            }
+                                        }
+                                        if let Some(t) = pick {
+                                            f.template = t;
+                                            f.body = t.and_then(|i| f.templates.get(i)).map(|x| x.1.clone()).unwrap_or_default();
+                                            f.body_auto = false;
+                                        }
+                                    });
+                            }
+                        });
+                    });
+                    if let Some(e) = &f.ai_error {
+                        ui.label(RichText::new(format!("✨ {e}")).small().color(p.red));
+                    }
+                    ui.add_space(4.0);
+                    if f.preview {
+                        egui::Frame::new()
+                            .fill(p.input)
+                            .stroke(egui::Stroke::new(1.0, p.border))
+                            .corner_radius(6.0)
+                            .inner_margin(egui::Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.set_min_height(240.0);
+                                if f.body.trim().is_empty() {
+                                    ui.label(RichText::new("Nothing to preview").weak());
+                                } else {
+                                    egui::ScrollArea::vertical().id_salt("new_pr_preview").max_height(360.0).show(ui, |ui| {
+                                        crate::markdown::show(ui, &f.body);
+                                    });
+                                }
+                            });
+                    } else {
+                        let r = ui.add(
+                            egui::TextEdit::multiline(&mut f.body)
+                                .hint_text("Add a description (Markdown)")
+                                .font(egui::TextStyle::Monospace)
+                                .desired_rows(13)
+                                .desired_width(f32::INFINITY)
+                                .margin(vec2(10.0, 8.0)),
+                        );
+                        if r.changed() {
+                            f.body_auto = false;
+                        }
+                    }
+                });
+                ui.add_space(12.0);
+                ui.allocate_ui_with_layout(vec2(side_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(side_w);
+                    let people = meta.as_ref().map(|m| m.people.clone()).unwrap_or_default();
+                    let state = if meta_loading { "Loading…" } else if meta.is_none() { "Couldn't load" } else { "" };
+                    side_picker(ui, "Reviewers", "No reviews requested", &mut f.reviewers, &people, &mut f.pick_filter, state, None, None);
+                    side_picker(ui, "Assignees", "No one", &mut f.assignees, &people, &mut f.pick_filter, state, None, f.login.as_deref());
+                    let labels: Vec<String> = meta.as_ref().map(|m| m.labels.iter().map(|l| l.name.clone()).collect()).unwrap_or_default();
+                    let colors: Vec<(String, Color32)> = meta
+                        .as_ref()
+                        .map(|m| m.labels.iter().map(|l| (l.name.clone(), hex_color(&l.color))).collect())
+                        .unwrap_or_default();
+                    side_picker(ui, "Labels", "None yet", &mut f.labels, &labels, &mut f.pick_filter, state, Some(&colors), None);
+                    // milestone: one of
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Milestone").strong().color(p.subtext));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let r = ui.small_button("⚙");
+                            egui::Popup::menu(&r).show(|ui| {
+                                ui.set_min_width(220.0);
+                                if ui.selectable_label(f.milestone.is_none(), "No milestone").clicked() {
+                                    f.milestone = None;
+                                }
+                                for (n, t) in meta.as_ref().map(|m| m.milestones.clone()).unwrap_or_default() {
+                                    if ui.selectable_label(f.milestone == Some(n), t).clicked() {
+                                        f.milestone = Some(n);
+                                    }
+                                }
+                            });
+                        });
+                    });
+                    let ms = f.milestone.and_then(|n| meta.as_ref()?.milestones.iter().find(|m| m.0 == n).map(|m| m.1.clone()));
+                    ui.label(RichText::new(ms.unwrap_or_else(|| "No milestone".into())).small().color(p.faint));
+                    ui.separator();
+                });
+            });
+
+            // ---- commits and files, like the bottom of GitHub's compare page
+            if let Some((_, _, Ok(c))) = &f.compare {
+                ui.add_space(10.0);
+                ui.separator();
+                let (a, d) = c.files.iter().fold((0, 0), |(a, d), x| (a + x.added, d + x.removed));
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(f.show_commits, format!("⎇ {} commit(s)", c.commits.len())).clicked() {
+                        f.show_commits = !f.show_commits;
+                    }
+                    if ui.selectable_label(f.show_files, format!("{} file(s) changed", c.files.len())).clicked() {
+                        f.show_files = !f.show_files;
+                    }
+                    ui.label(RichText::new(format!("+{a}")).monospace().color(p.green));
+                    ui.label(RichText::new(format!("−{d}")).monospace().color(p.red));
+                    let authors: std::collections::BTreeSet<&str> = c.commits.iter().map(|x| x.author.as_str()).collect();
+                    ui.label(RichText::new(format!("· {} contributor(s)", authors.len())).color(p.faint));
+                });
+                if f.show_commits {
+                    egui::ScrollArea::vertical().id_salt("new_pr_commits").max_height(200.0).show(ui, |ui| {
+                        for cm in &c.commits {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&cm.short).monospace().color(p.faint));
+                                ui.add(egui::Label::new(RichText::new(&cm.subject).color(p.text)).truncate());
+                                ui.label(RichText::new(&cm.author).small().color(p.faint));
+                            });
+                        }
+                    });
                 }
-                if ui
-                    .add(egui::Button::new("Cancel").min_size(vec2(0.0, 28.0)))
-                    .clicked()
-                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                {
+                if f.show_files {
+                    egui::ScrollArea::vertical().id_salt("new_pr_files").max_height(220.0).show(ui, |ui| {
+                        for fl in &c.files {
+                            ui.horizontal(|ui| {
+                                let col = match fl.status {
+                                    'A' => p.green,
+                                    'D' => p.red,
+                                    'R' => p.blue,
+                                    _ => p.yellow,
+                                };
+                                ui.label(RichText::new(fl.status.to_string()).monospace().color(col));
+                                ui.add(egui::Label::new(RichText::new(&fl.path).monospace().color(p.text)).truncate());
+                                ui.label(RichText::new(format!("+{} −{}", fl.added, fl.removed)).monospace().small().color(p.faint));
+                            });
+                        }
+                    });
+                }
+            }
+                });
+            // ---- create (always visible below the scrolling part)
+            ui.add_space(8.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                let ok = !f.title.trim().is_empty() && !f.base.is_empty() && f.base != f.head;
+                let label = if f.needs_push { "Push & create pull request" } else { "Create pull request" };
+                if theme::primary_button(ui, label, ok).clicked() {
+                    submit = Some(false);
+                }
+                let more = ui.add_enabled(ok, egui::Button::new("▾").min_size(vec2(0.0, 28.0)));
+                egui::Popup::menu(&more).show(|ui| {
+                    if ui.button("Create draft pull request").on_hover_text("Can't be merged until it's marked ready for review").clicked() {
+                        submit = Some(true);
+                        ui.close();
+                    }
+                });
+                if ui.add(egui::Button::new("Cancel").min_size(vec2(0.0, 28.0))).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     close = true;
                 }
+                if f.needs_push {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} will be {}pushed to {} first.",
+                            f.head,
+                            if f.commit.is_some() { "committed and " } else { "" },
+                            f.remote
+                        ))
+                        .small()
+                        .color(p.faint),
+                    );
+                }
             });
+
         });
-        if submit {
+        if let Some(draft) = submit {
             let f = self.create.take().unwrap();
             let pr = NewPr {
                 repo: f.repo,
@@ -687,7 +1153,11 @@ impl Hub {
                 body: f.body,
                 head: f.head.clone(),
                 base: f.base,
-                draft: f.draft,
+                draft,
+                reviewers: f.reviewers,
+                assignees: f.assignees,
+                labels: f.labels,
+                milestone: f.milestone,
             };
             if f.needs_push {
                 out.push(HubAction::PushThenCreate {
@@ -1347,8 +1817,45 @@ impl Hub {
         rh.issues.at = Some(Instant::now());
         rh.issues.value = Some(Vec::new());
         rh.asked_default = true;
+        rh.meta = Loadable {
+            value: Some(github::PrMeta {
+                people: vec!["mali".into(), "nok".into(), "krit".into(), "somchai".into()],
+                labels: serde_json::from_value(serde_json::json!([
+                    {"name": "bug", "color": "d73a4a"},
+                    {"name": "enhancement", "color": "a2eeef"},
+                    {"name": "ui", "color": "d876e3"},
+                    {"name": "needs review", "color": "fbca04"}
+                ]))
+                .unwrap(),
+                milestones: vec![(3, "v1.2".into()), (4, "v2.0".into())],
+                issues: vec![
+                    (12, "Prices show without currency".into()),
+                    (15, "Hero image is blurry on retina".into()),
+                ],
+            }),
+            loading: false,
+            error: None,
+            at: Some(Instant::now()),
+        };
         rh.selected = Some(14);
         rh.details.insert(14, detail);
+    }
+
+    /// The open New pull request form, filled in (preview, reviewers, labels, milestone).
+    pub fn demo_form(&mut self) {
+        if let Some(f) = &mut self.create {
+            f.preview = true;
+            f.reviewers = vec!["nok".into()];
+            f.assignees = vec!["mali".into()];
+            f.labels = vec!["enhancement".into(), "ui".into()];
+            f.milestone = Some(3);
+            f.show_commits = true;
+            f.show_files = true;
+            f.body.push_str(
+                "\nCloses #12\n\nSee **the design** in `hero.fig` and https://example.com/spec.\n",
+            );
+            f.body_auto = false;
+        }
     }
 
     pub fn demo_tab(&mut self, repo: &std::path::Path, tab: &str) {
@@ -1368,6 +1875,172 @@ enum Todo {
     State(&'static str),
     Checkout,
     Agent,
+}
+
+/// The "From" list: `head` first, then the remote's branches, then local-only branches. Local
+/// branches whose commits differ from the remote's (or that aren't on it) are pushed first.
+fn head_options(
+    head: &str,
+    needs_push: bool,
+    remote: &[String],
+    locals: &[LocalInfo],
+) -> Vec<HeadOpt> {
+    let mut out: Vec<HeadOpt> = Vec::new();
+    let names = std::iter::once(head)
+        .chain(remote.iter().map(String::as_str))
+        .chain(locals.iter().map(|l| l.name.as_str()));
+    for name in names {
+        if out.iter().any(|h| h.name == name) {
+            continue;
+        }
+        let on_remote = remote.iter().any(|b| b == name);
+        let pushed = locals
+            .iter()
+            .find(|l| l.name == name)
+            .is_none_or(|l| l.pushed);
+        out.push(HeadOpt {
+            name: name.to_string(),
+            on_remote,
+            push: !on_remote || !pushed || (name == head && needs_push),
+        });
+    }
+    out
+}
+
+/// Base for a new pull request: the one asked for, else GitHub's default branch, else a usual
+/// name, else the first remote branch — never the head itself.
+fn pick_base(
+    asked: Option<&str>,
+    default: Option<&str>,
+    branches: &[String],
+    head: &str,
+) -> String {
+    asked
+        .filter(|b| *b != head)
+        .map(String::from)
+        .or_else(|| default.filter(|b| *b != head).map(String::from))
+        .or_else(|| {
+            ["main", "master", "develop"]
+                .iter()
+                .find(|b| **b != head && branches.iter().any(|x| x == *b))
+                .map(|b| b.to_string())
+        })
+        .or_else(|| branches.iter().find(|b| *b != head).cloned())
+        .unwrap_or_else(|| "main".into())
+}
+
+fn hex_color(hex: &str) -> Color32 {
+    let c = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0x8b949e);
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+/// A sidebar section of the new pull request form (Reviewers / Assignees / Labels): heading
+/// with a ⚙ menu of checkable options, and the picked ones below.
+#[allow(clippy::too_many_arguments)]
+fn side_picker(
+    ui: &mut egui::Ui,
+    title: &str,
+    empty: &str,
+    picked: &mut Vec<String>,
+    options: &[String],
+    filter: &mut String,
+    state: &str,
+    colors: Option<&[(String, Color32)]>,
+    yourself: Option<&str>,
+) {
+    let p = pal(ui);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).strong().color(p.subtext));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let r = ui
+                .small_button("⚙")
+                .on_hover_text(format!("Edit {}", title.to_lowercase()));
+            egui::Popup::menu(&r)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_min_width(240.0);
+                    ui.add(
+                        egui::TextEdit::singleline(filter)
+                            .hint_text("🔍  Filter")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if !state.is_empty() {
+                        ui.label(RichText::new(state).weak());
+                    }
+                    let q = filter.trim().to_lowercase();
+                    egui::ScrollArea::vertical()
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            for o in options
+                                .iter()
+                                .filter(|o| q.is_empty() || o.to_lowercase().contains(&q))
+                            {
+                                let mut on = picked.contains(o);
+                                if ui.checkbox(&mut on, o.as_str()).changed() {
+                                    if on {
+                                        picked.push(o.clone());
+                                    } else {
+                                        picked.retain(|x| x != o);
+                                    }
+                                }
+                            }
+                        });
+                });
+        });
+    });
+    if picked.is_empty() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(empty).small().color(p.faint));
+            if let Some(me) = yourself {
+                if ui
+                    .link(RichText::new("— assign yourself").small())
+                    .clicked()
+                {
+                    picked.push(me.to_string());
+                }
+            }
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            let mut drop = None;
+            for (i, name) in picked.iter().enumerate() {
+                let color = colors.and_then(|c| c.iter().find(|x| &x.0 == name).map(|x| x.1));
+                let r = match color {
+                    Some(c) => {
+                        egui::Frame::new()
+                            .fill(theme::alpha(c, 0.25))
+                            .stroke(egui::Stroke::new(1.0, theme::alpha(c, 0.7)))
+                            .corner_radius(9.0)
+                            .inner_margin(egui::Margin::symmetric(7, 1))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(name).small().color(p.text_strong))
+                            })
+                            .response
+                    }
+                    None => {
+                        ui.horizontal(|ui| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                            theme::paint_avatar(ui.painter(), rect.center(), 8.0, name);
+                            ui.label(RichText::new(name).small().color(p.text))
+                        })
+                        .response
+                    }
+                };
+                if r.interact(Sense::click())
+                    .on_hover_text("Click to remove")
+                    .clicked()
+                {
+                    drop = Some(i);
+                }
+            }
+            if let Some(i) = drop {
+                picked.remove(i);
+            }
+        });
+    }
+    ui.separator();
 }
 
 /// The open pull request whose head is `branch`, if the list is loaded.
@@ -1405,9 +2078,10 @@ fn set<T>(l: &mut Loadable<T>, r: Result<T, String>) {
     }
 }
 
+/// The title GitHub suggests for a branch: dashes / underscores become spaces, first letter
+/// upper case, the rest kept (`feature/fix-bug` → `Feature/fix bug`).
 fn title_from_branch(b: &str) -> String {
-    let last = b.rsplit('/').next().unwrap_or(b);
-    let t = last.replace(['-', '_'], " ");
+    let t = b.replace(['-', '_'], " ");
     let mut c = t.chars();
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
@@ -1654,7 +2328,8 @@ fn bubble(ui: &mut egui::Ui, who: &str, when: &str, text: &str, tag: Option<(&st
             ui.label(RichText::new(ago(when)).small().color(p.faint));
         }
     });
-    if !text.trim().is_empty() {
+    // bots' reports are mostly HTML comments; nothing left → no box
+    if !crate::markdown::strip_html(text).trim().is_empty() {
         egui::Frame::new()
             .fill(p.surface0)
             .stroke(Stroke::new(1.0, p.border))
@@ -1662,11 +2337,17 @@ fn bubble(ui: &mut egui::Ui, who: &str, when: &str, text: &str, tag: Option<(&st
             .inner_margin(egui::Margin::symmetric(12, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.add(
-                    egui::Label::new(RichText::new(text).color(p.text))
-                        .wrap()
-                        .selectable(true),
-                );
+                crate::markdown::show(ui, text);
+                if ui.rect_contains_pointer(ui.min_rect().expand(8.0)) {
+                    ui.add_space(2.0);
+                    if ui
+                        .small_button("Copy")
+                        .on_hover_text("Copy the original Markdown")
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(text.to_string());
+                    }
+                }
             });
     }
 }
@@ -1794,9 +2475,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pull_request_from_and_into_choices() {
+        let remote: Vec<String> = ["develop", "feature/a", "main"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let locals = vec![
+            LocalInfo {
+                name: "feature/a".into(),
+                pushed: false,
+            },
+            LocalInfo {
+                name: "main".into(),
+                pushed: true,
+            },
+            LocalInfo {
+                name: "wip".into(),
+                pushed: false,
+            },
+        ];
+        let h = head_options("feature/a", false, &remote, &locals);
+        let got: Vec<(&str, bool, bool)> = h
+            .iter()
+            .map(|x| (x.name.as_str(), x.on_remote, x.push))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("feature/a", true, true), // local commits not on the remote yet
+                ("develop", true, false),  // remote only: nothing to push
+                ("main", true, false),     // same commit on both sides
+                ("wip", false, true),      // local only
+            ]
+        );
+        assert_eq!(
+            pick_base(None, Some("develop"), &remote, "feature/a"),
+            "develop"
+        );
+        assert_eq!(pick_base(None, Some("develop"), &remote, "develop"), "main");
+        assert_eq!(
+            pick_base(Some("feature/a"), None, &remote, "feature/a"),
+            "main"
+        );
+    }
+
+    #[test]
     fn branch_titles() {
-        assert_eq!(title_from_branch("feature/login-timeout"), "Login timeout");
-        assert_eq!(title_from_branch("agent/fix_crash-12ab"), "Fix crash 12ab");
+        assert_eq!(
+            title_from_branch("feature/login-timeout"),
+            "Feature/login timeout"
+        );
+        assert_eq!(title_from_branch("fix_crash-12ab"), "Fix crash 12ab");
     }
 
     #[test]

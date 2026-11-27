@@ -8,6 +8,9 @@
 //! When done, the work is reviewed (worktree opened as a tab), merged, or discarded.
 
 use crate::git;
+mod checkpoint;
+pub mod workspace;
+
 use crate::prompts::{Profile, Snippet};
 use crate::shellenv;
 use crate::theme::{self, pal};
@@ -82,6 +85,7 @@ impl AgentKind {
     }
 
     /// The headless command for one turn, and what to write to its stdin.
+    #[cfg(test)]
     fn command(
         self,
         exe: &Path,
@@ -89,6 +93,18 @@ impl AgentKind {
         cwd: &Path,
         resume: Option<&str>,
         o: &RunOpts,
+    ) -> (Command, Option<String>) {
+        self.command_fork(exe, prompt, cwd, resume, o, false)
+    }
+
+    fn command_fork(
+        self,
+        exe: &Path,
+        prompt: &str,
+        cwd: &Path,
+        resume: Option<&str>,
+        o: &RunOpts,
+        fork: bool,
     ) -> (Command, Option<String>) {
         let run_commands = o.run_commands;
         let mut c = Command::new(exe);
@@ -118,6 +134,9 @@ impl AgentKind {
                 }
                 if let Some(s) = resume {
                     c.args(["--resume", s]);
+                    if fork {
+                        c.arg("--fork-session");
+                    }
                 }
                 // the prompt goes in on stdin: no length limit, nothing interpreted
                 (c, Some(prompt.to_string()))
@@ -535,6 +554,8 @@ enum Msg {
     Stderr(String),
     Failed(String),
     Exited(Option<i32>),
+    /// Taken just before the agent started on this message.
+    Checkpoint(checkpoint::Checkpoint),
 }
 
 struct Runner {
@@ -588,6 +609,40 @@ pub struct Task {
     launch: Option<String>,
     /// The worktree being created for a Terminal-mode chat.
     creating: Option<Receiver<Result<(), String>>>,
+    /// Checkpoints, auto-test, reviewer, fork, auto PR …
+    x: Extra,
+}
+
+/// The newer per-chat features, kept together.
+#[derive(Default)]
+struct Extra {
+    /// Before every message: restore the agent's copy to any of them.
+    checkpoints: Vec<checkpoint::Checkpoint>,
+    /// The state just before the last restore (to undo it).
+    undo: Option<checkpoint::Checkpoint>,
+    /// Said in front of the next message (e.g. "I reverted your changes to …").
+    pending_note: Option<String>,
+    /// Run the tests after every turn and send failures back.
+    auto_test: bool,
+    auto_tries: u32,
+    testing: Option<Receiver<Result<String, String>>>,
+    test_cmd: String,
+    /// Open a draft pull request once it's done.
+    auto_pr: bool,
+    pr_opened: bool,
+    /// A second agent reviewing this one's changes.
+    reviewer: Option<Runner>,
+    review_kind: Option<AgentKind>,
+    review_text: String,
+    review_busy_since: Option<Instant>,
+    /// Claude session to fork on the first message (Fork chat).
+    fork_from: Option<String>,
+    /// The workspace's run command (Terminal tab ▶ Run app).
+    run_cmd: String,
+    /// Copy files / install before the first run.
+    setup: Option<workspace::Setup>,
+    /// The agent program this chat was started with (found again on the PATH after a restart).
+    exe: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -624,6 +679,16 @@ pub struct SavedTask {
     profile: Option<String>,
     #[serde(default)]
     group: Option<u64>,
+    #[serde(default)]
+    checkpoints: Vec<checkpoint::Checkpoint>,
+    #[serde(default)]
+    auto_test: bool,
+    #[serde(default)]
+    auto_pr: bool,
+    #[serde(default)]
+    pr_opened: bool,
+    #[serde(default)]
+    fork_from: Option<String>,
 }
 
 /// One row of the sidebar's AGENTS section.
@@ -669,6 +734,28 @@ pub enum TaskAction {
         title: String,
     },
     Notify(String, bool),
+    /// Commit + push the agent's branch, then open a draft pull request (Auto PR).
+    AutoPr {
+        repo: PathBuf,
+        worktree: PathBuf,
+        branch: String,
+        base: String,
+        title: String,
+        body: String,
+        message: String,
+        commit_first: bool,
+    },
+    /// Put the agent's copy back to a checkpoint (`note` is told to the agent next time).
+    Restore {
+        task: u64,
+        repo: PathBuf,
+        worktree: PathBuf,
+        head: String,
+        snapshot: String,
+        note: String,
+    },
+    /// Edit a file of the repository (agent instructions: CLAUDE.md / AGENTS.md).
+    EditFile(PathBuf, String),
     /// Merge the base branch's new commits into the agent's copy.
     Sync {
         repo: PathBuf,
@@ -677,6 +764,31 @@ pub enum TaskAction {
     },
     /// Show the board of this repository's chats (to compare runs).
     Board,
+}
+
+/// A task written down for later: everything New chat would start it with.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Draft {
+    pub id: u64,
+    pub repo: PathBuf,
+    pub repo_name: String,
+    pub base: String,
+    pub prompt: String,
+    pub kind: AgentKind,
+    #[serde(default)]
+    pub also: Vec<AgentKind>,
+    #[serde(default = "one")]
+    pub copies: usize,
+    pub mode: StartMode,
+    pub model: String,
+    pub plan: bool,
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub auto_pr: bool,
+}
+
+fn one() -> usize {
+    1
 }
 
 /// What the board asks the app to do.
@@ -713,6 +825,8 @@ struct NewTask {
     model: String,
     plan: bool,
     profile: Option<String>,
+    /// Open a draft pull request when it's done.
+    auto_pr: bool,
     installed: Vec<(AgentKind, Option<PathBuf>)>,
     focus: bool,
 }
@@ -731,6 +845,16 @@ pub struct Agents {
     files: HashMap<PathBuf, (Instant, Vec<String>)>,
     /// Several runs were just started: the app shows the board instead of one chat.
     pub show_board: bool,
+    /// Workspace setup per repository (copy files, install, run, test).
+    pub repo_cfg: HashMap<PathBuf, workspace::RepoCfg>,
+    /// Tasks written down for later (the board's "To do" column).
+    pub drafts: Vec<Draft>,
+    /// The workspace-setup dialog: (repository, settings being edited).
+    ws_dialog: Option<(PathBuf, workspace::RepoCfg)>,
+    /// Restore confirmation: (chat, checkpoint index).
+    restore_ask: Option<(u64, usize)>,
+    /// Things for the app to do that came out of `poll` (auto PR …).
+    pending: Vec<TaskAction>,
     new_task: Option<NewTask>,
     ctx: egui::Context,
     notes: Vec<(String, bool)>,
@@ -749,6 +873,8 @@ impl Agents {
         last_kind: Option<AgentKind>,
         profiles: Vec<Profile>,
         snippets: Vec<Snippet>,
+        repo_cfg: HashMap<PathBuf, workspace::RepoCfg>,
+        drafts: Vec<Draft>,
     ) -> Self {
         let next_id = saved.iter().map(|t| t.id).max().unwrap_or(0) + 1;
         let tasks = saved
@@ -766,7 +892,10 @@ impl Agents {
                     s => s,
                 };
                 let worktree_ready = t.worktree.exists();
-                let envs = profile_env(&profiles, t.profile.as_deref(), t.kind);
+                let mut envs = profile_env(&profiles, t.profile.as_deref(), t.kind);
+                envs.extend(workspace::env(&t.repo, &t.worktree, t.id));
+                let test_cmd = repo_cfg.get(&t.repo).map(|c| c.test.clone()).unwrap_or_default();
+                let run_cmd = repo_cfg.get(&t.repo).map(|c| c.run.clone()).unwrap_or_default();
                 let mut task = Task {
                     id: t.id,
                     kind: t.kind,
@@ -799,6 +928,16 @@ impl Agents {
                     mode: t.mode,
                     launch: None,
                     creating: None,
+                    x: Extra {
+                        checkpoints: t.checkpoints,
+                        auto_test: t.auto_test,
+                        auto_pr: t.auto_pr,
+                        pr_opened: t.pr_opened,
+                        fork_from: t.fork_from,
+                        run_cmd,
+                        test_cmd,
+                        ..Default::default()
+                    },
                 };
                 task.refresh_changes();
                 task
@@ -813,6 +952,11 @@ impl Agents {
             snippets,
             files: HashMap::new(),
             show_board: false,
+            repo_cfg,
+            drafts,
+            ws_dialog: None,
+            restore_ask: None,
+            pending: Vec::new(),
             new_task: None,
             ctx: ctx.clone(),
             notes: Vec::new(),
@@ -845,11 +989,23 @@ impl Agents {
                 plan: t.plan,
                 profile: t.profile.clone(),
                 group: t.group,
+                checkpoints: t.x.checkpoints[t.x.checkpoints.len().saturating_sub(40)..].to_vec(),
+                auto_test: t.x.auto_test,
+                auto_pr: t.x.auto_pr,
+                pr_opened: t.x.pr_opened,
+                fork_from: t.x.fork_from.clone(),
             })
             .collect()
     }
 
     pub fn any_running(&self) -> bool {
+        if self
+            .tasks
+            .iter()
+            .any(|t| t.x.reviewer.is_some() || t.x.testing.is_some())
+        {
+            return true;
+        }
         self.tasks.iter().any(|t| t.runner.is_some())
     }
 
@@ -983,17 +1139,23 @@ impl Agents {
         clicked
     }
 
-    /// The page shown when no chat is open: every chat of `repo` as a card; runs of the same
-    /// task side by side. Falls back to the intro when there are none.
+    /// The page shown when no chat is open: a Kanban of this repository's chats (To do →
+    /// Working → Needs you → Review → Done, like Vibe Kanban), with runs of the same task
+    /// compared side by side on top. Falls back to the intro when there's nothing yet.
     pub fn board(&mut self, ui: &mut egui::Ui, repo: &Path) -> Vec<BoardAction> {
         let mut out = Vec::new();
-        if !self.tasks.iter().any(|t| t.repo == repo) {
+        let has_drafts = self.drafts.iter().any(|d| d.repo == repo);
+        if !self.tasks.iter().any(|t| t.repo == repo) && !has_drafts {
             if self.empty_view(ui) {
                 out.push(BoardAction::New);
             }
             return out;
         }
         let installed = self.installed().iter().any(|(_, ok)| *ok);
+        let mut start_draft = None;
+        let mut edit_draft = None;
+        let mut drop_draft = None;
+        let mut workspace = false;
         egui::CentralPanel::default()
             .frame(theme::panel(pal(ui).base, 18, 14))
             .show(ui, |ui| {
@@ -1002,12 +1164,7 @@ impl Agents {
                 let running = mine.iter().filter(|t| t.runner.is_some()).count();
                 let cost: f64 = mine.iter().map(|t| t.cost).sum();
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Agents")
-                            .size(20.0)
-                            .strong()
-                            .color(p.text_strong),
-                    );
+                    ui.label(RichText::new("Agents").size(20.0).strong().color(p.text_strong));
                     let mut info = format!("{} chat(s)", mine.len());
                     if running > 0 {
                         info.push_str(&format!(" · {running} working"));
@@ -1017,10 +1174,13 @@ impl Agents {
                     }
                     ui.label(RichText::new(info).color(p.subtext));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(installed, egui::Button::new("⌨  New terminal session"))
-                            .clicked()
-                        {
+                        if ui.button("📘 Instructions").on_hover_text("CLAUDE.md / AGENTS.md — what every agent should know about this project").clicked() {
+                            out.push(BoardAction::Act(instructions_action(repo)));
+                        }
+                        if ui.button("⚙ Workspace").on_hover_text("Files to copy, install, run and test commands for every agent copy").clicked() {
+                            workspace = true;
+                        }
+                        if ui.add_enabled(installed, egui::Button::new("⌨  New terminal session")).clicked() {
                             self.last_mode = StartMode::Terminal;
                             out.push(BoardAction::New);
                         }
@@ -1031,63 +1191,331 @@ impl Agents {
                     });
                 });
                 ui.add_space(10.0);
-                egui::ScrollArea::vertical()
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        let mut seen = std::collections::HashSet::new();
-                        let mut singles = Vec::new();
-                        for t in &mine {
-                            match t.group {
-                                Some(g) if seen.insert(g) => {
-                                    let runs: Vec<&&Task> =
-                                        mine.iter().filter(|x| x.group == Some(g)).collect();
-                                    let title = runs
-                                        .iter()
-                                        .min_by_key(|x| x.id)
-                                        .map(|x| {
-                                            x.title
-                                                .split(" · ")
-                                                .next()
-                                                .unwrap_or(&x.title)
-                                                .to_string()
-                                        })
-                                        .unwrap_or_default();
-                                    ui.label(
-                                        RichText::new(format!("COMPARE · {title}"))
-                                            .small()
-                                            .strong()
-                                            .color(p.faint),
-                                    );
-                                    ui.add_space(4.0);
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-                                        let mut runs = runs.clone();
-                                        runs.sort_by_key(|x| x.id);
-                                        for t in runs {
-                                            board_card(ui, t, true, &mut out);
-                                        }
-                                    });
-                                    ui.add_space(14.0);
-                                }
-                                Some(_) => {}
-                                None => singles.push(*t),
-                            }
+                egui::ScrollArea::vertical().id_salt("agent_board").auto_shrink(false).show(ui, |ui| {
+                    // runs of one task, side by side
+                    let mut seen = std::collections::HashSet::new();
+                    for t in &mine {
+                        let Some(g) = t.group else { continue };
+                        if !seen.insert(g) {
+                            continue;
                         }
-                        if !singles.is_empty() {
-                            if !seen.is_empty() {
-                                ui.label(RichText::new("CHATS").small().strong().color(p.faint));
-                                ui.add_space(4.0);
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-                                for t in singles {
-                                    board_card(ui, t, false, &mut out);
-                                }
-                            });
+                        let mut runs: Vec<&&Task> = mine.iter().filter(|x| x.group == Some(g)).collect();
+                        if runs.iter().all(|x| x.status == Status::Merged) {
+                            continue;
                         }
+                        runs.sort_by_key(|x| x.id);
+                        let title = runs[0].title.split(" · ").next().unwrap_or(&runs[0].title).to_string();
+                        ui.label(RichText::new(format!("COMPARE · {title}")).small().strong().color(p.faint));
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+                            for t in runs {
+                                board_card(ui, t, true, 250.0, &mut out);
+                            }
+                        });
+                        ui.add_space(14.0);
+                    }
+                    // the Kanban of single chats
+                    let singles: Vec<&&Task> = mine.iter().filter(|t| t.group.is_none()).collect();
+                    let column = |t: &Task| -> usize {
+                        let (f, c) = t.changes;
+                        if t.status == Status::Merged {
+                            4
+                        } else if t.runner.is_some() || t.creating.is_some() || t.x.testing.is_some() {
+                            1
+                        } else if f + c > 0 && t.status != Status::Failed {
+                            3
+                        } else {
+                            2
+                        }
+                    };
+                    let drafts: Vec<Draft> = self.drafts.iter().filter(|d| d.repo == repo).cloned().collect();
+                    let names = ["TO DO", "WORKING", "NEEDS YOU", "REVIEW", "DONE"];
+                    let tips = [
+                        "Tasks saved for later",
+                        "Agents at work",
+                        "Waiting for your reply, or stopped",
+                        "Finished with changes — review, merge or open a PR",
+                        "Merged",
+                    ];
+                    let gap = 10.0;
+                    let col_w = ((ui.available_width() - gap * 4.0) / 5.0).max(190.0);
+                    egui::ScrollArea::horizontal().id_salt("agent_kanban").show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for (ci, name) in names.iter().enumerate() {
+                                let cards: Vec<&&&Task> = singles.iter().filter(|t| column(t) == ci).collect();
+                                let n = if ci == 0 { drafts.len() } else { cards.len() };
+                                ui.allocate_ui_with_layout(vec2(col_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.set_width(col_w);
+                                    egui::Frame::new()
+                                        .fill(theme::alpha(p.crust, 0.6))
+                                        .corner_radius(10.0)
+                                        .inner_margin(egui::Margin::same(8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(col_w - 16.0);
+                                            ui.horizontal(|ui| {
+                                                ui.label(RichText::new(*name).small().strong().color(p.subtext)).on_hover_text(tips[ci]);
+                                                ui.label(RichText::new(n.to_string()).small().color(p.faint));
+                                            });
+                                            ui.add_space(4.0);
+                                            ui.spacing_mut().item_spacing.y = 8.0;
+                                            if ci == 0 {
+                                                for d in &drafts {
+                                                    draft_card(ui, d, col_w - 16.0, &mut start_draft, &mut edit_draft, &mut drop_draft);
+                                                }
+                                                if ui.add_sized([col_w - 16.0, 28.0], egui::Button::new("✚ Add task")).on_hover_text("Write a task now, start it later").clicked() {
+                                                    self.last_mode = StartMode::Chat;
+                                                    out.push(BoardAction::New);
+                                                }
+                                            } else {
+                                                for t in cards {
+                                                    board_card(ui, t, false, col_w - 16.0, &mut out);
+                                                }
+                                                if n == 0 {
+                                                    ui.label(RichText::new("—").color(p.faint));
+                                                }
+                                            }
+                                        });
+                                });
+                            }
+                        });
                     });
+                });
             });
+        if workspace {
+            self.open_workspace_dialog(repo);
+        }
+        if let Some(id) = start_draft {
+            self.start_draft(id);
+        }
+        if let Some(id) = edit_draft {
+            self.edit_draft(id);
+        }
+        if let Some(id) = drop_draft {
+            self.drafts.retain(|d| d.id != id);
+        }
         out
+    }
+
+    /// Save a repository's workspace setup (chats of that repository pick it up).
+    pub fn set_repo_cfg(&mut self, repo: &Path, cfg: workspace::RepoCfg) {
+        for t in self.tasks.iter_mut().filter(|t| t.repo == repo) {
+            t.x.test_cmd = cfg.test.clone();
+            t.x.run_cmd = cfg.run.clone();
+        }
+        self.repo_cfg.insert(repo.to_path_buf(), cfg);
+    }
+
+    pub fn open_workspace_dialog(&mut self, repo: &Path) {
+        self.ws_dialog = Some((repo.to_path_buf(), self.repo_cfg(repo)));
+    }
+
+    /// Fork chat: a new chat that starts from this one's files right now (its own copy and
+    /// branch) and — with Claude Code — its conversation.
+    pub fn fork(&mut self, id: u64) -> Result<u64, String> {
+        let src = self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or("The chat is gone")?;
+        if !src.worktree_ready {
+            return Err("Nothing to fork yet — send the first message".into());
+        }
+        let cp = checkpoint::take(
+            &src.worktree,
+            &src.ref_base(),
+            src.x.checkpoints.len(),
+            src.log.len(),
+        )?;
+        let new_id = self.next_id;
+        let slug = slug(&format!("fork {}", src.title), new_id);
+        let wt = src
+            .worktree
+            .parent()
+            .map(|p| p.join(&slug))
+            .ok_or("bad worktree path")?;
+        let branch = format!("agent/{slug}");
+        let run = |dir: &Path, args: &[&str]| {
+            let out = git::run_git(
+                dir,
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                None,
+            );
+            if out.ok {
+                Ok(())
+            } else {
+                Err(out.text)
+            }
+        };
+        run(
+            &src.repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &branch,
+                &wt.display().to_string(),
+                &cp.snapshot,
+            ],
+        )?;
+        // the snapshot commit holds the uncommitted work: make it uncommitted again
+        run(&wt, &["reset", "-q", "--soft", "HEAD~1"])?;
+        run(&wt, &["reset", "-q"])?;
+        self.next_id += 1;
+        let cfg = self.repo_cfg(&src.repo);
+        let mut envs = profile_env(&self.profiles, src.profile.as_deref(), src.kind);
+        envs.extend(workspace::env(&src.repo, &wt, new_id));
+        let mut log = src.log.clone();
+        let same_session = src.kind == AgentKind::Claude && src.session.is_some();
+        log.push(Line {
+            role: Role::Info,
+            text: if same_session {
+                format!(
+                    "Forked from “{}” — same conversation, its own copy of the files.",
+                    src.title
+                )
+            } else {
+                format!(
+                    "Forked from “{}” — its own copy of the files; {} starts a new conversation.",
+                    src.title,
+                    src.kind.name()
+                )
+            },
+        });
+        let t = Task {
+            id: new_id,
+            kind: src.kind,
+            title: format!("{} (fork)", src.title),
+            repo: src.repo.clone(),
+            worktree: wt,
+            branch,
+            base: src.base.clone(),
+            run_commands: src.run_commands,
+            status: Status::Idle,
+            session: None,
+            log,
+            cost: 0.0,
+            changes: (0, 0),
+            worktree_ready: true,
+            queue: VecDeque::new(),
+            input: String::new(),
+            started: None,
+            runner: None,
+            pane: Pane::Chat,
+            run: crate::runner::RunPanel::embedded(envs.clone()),
+            model: src.model.clone(),
+            plan: src.plan,
+            profile: src.profile.clone(),
+            envs,
+            group: src.group,
+            review: Default::default(),
+            attach: String::new(),
+            renaming: None,
+            mode: StartMode::Chat,
+            launch: None,
+            creating: None,
+            x: Extra {
+                exe: src.x.exe.clone(),
+                fork_from: same_session.then(|| src.session.clone()).flatten(),
+                test_cmd: cfg.test.clone(),
+                run_cmd: cfg.run.clone(),
+                auto_test: src.x.auto_test,
+                setup: Some(workspace::Setup {
+                    root: src.repo.clone(),
+                    copy: cfg.copy.clone(),
+                    cmd: cfg.setup.clone(),
+                }),
+                ..Default::default()
+            },
+        };
+        let mut t = t;
+        t.refresh_changes();
+        self.tasks.push(t);
+        Ok(new_id)
+    }
+
+    /// Plan → parallel agents: one chat per step of a plan (like Kiro's task waves).
+    pub fn fan_out(&mut self, id: u64, steps: Vec<String>) -> usize {
+        let Some(src) = self.tasks.iter().find(|t| t.id == id) else {
+            return 0;
+        };
+        let goal = src
+            .log
+            .iter()
+            .find(|l| l.role == Role::You)
+            .map(|l| l.text.clone())
+            .unwrap_or_default();
+        let plan = steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| format!("{}. {s}", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (repo, base, kind, model, profile) = (
+            src.repo.clone(),
+            src.base.clone(),
+            src.kind,
+            src.model.clone(),
+            src.profile.clone(),
+        );
+        let name = repo
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let Some(exe) = src.exe() else {
+            return 0;
+        };
+        let mut group = None;
+        let mut n = 0;
+        for (i, step) in steps.iter().enumerate() {
+            let prompt = format!(
+                "Overall goal:\n{goal}\n\nThe plan:\n{plan}\n\nYou do step {} only: {step}\nOther agents do the other steps in parallel, so stay inside your step and keep changes small.",
+                i + 1
+            );
+            let f = NewTask {
+                repo: repo.clone(),
+                repo_name: name.clone(),
+                base: base.clone(),
+                prompt,
+                kind,
+                also: Vec::new(),
+                copies: 1,
+                mode: StartMode::Chat,
+                run_commands: true,
+                model: model.clone(),
+                plan: false,
+                profile: profile.clone(),
+                auto_pr: false,
+                installed: Vec::new(),
+                focus: false,
+            };
+            let new = self.create(f, exe.clone());
+            let g = *group.get_or_insert(new);
+            if let Some(t) = self.tasks.iter_mut().find(|t| t.id == new) {
+                t.group = Some(g);
+                t.title = format!("Step {} · {}", i + 1, first_line(step, 50));
+            }
+            n += 1;
+        }
+        if n > 0 {
+            self.show_board = true;
+            self.opened = Some((repo, group.unwrap_or(id)));
+        }
+        n
+    }
+
+    /// The agent's copy was restored to a checkpoint.
+    pub fn restored(&mut self, id: u64, note: String) {
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.push(Role::Info, format!("↶ {note}"));
+            t.x.pending_note = Some(format!(
+                "Note: {note} Continue from the files as they are now."
+            ));
+            t.refresh_changes();
+            t.review.invalidate();
+        }
     }
 
     /// New profile list from Settings; chats re-read their profile's environment.
@@ -1095,6 +1523,7 @@ impl Agents {
         self.profiles = profiles;
         for t in &mut self.tasks {
             t.envs = profile_env(&self.profiles, t.profile.as_deref(), t.kind);
+            t.envs.extend(workspace::env(&t.repo, &t.worktree, t.id));
             t.run.envs = t.envs.clone();
         }
     }
@@ -1111,6 +1540,12 @@ impl Agents {
     }
 
     pub fn remove(&mut self, id: u64) {
+        if let Some(t) = self.tasks.iter().find(|t| t.id == id) {
+            // the checkpoints of a discarded chat can go
+            let mut all = t.x.checkpoints.clone();
+            all.extend(t.x.undo.clone());
+            checkpoint::forget(&t.repo, &all);
+        }
         if let Some(i) = self.tasks.iter().position(|t| t.id == id) {
             let mut t = self.tasks.remove(i);
             t.stop();
@@ -1147,17 +1582,29 @@ impl Agents {
             model: String::new(),
             plan: false,
             profile: None,
+            // "Ask an agent" on an issue: hand back a pull request
+            auto_pr: prompt.starts_with("Resolve GitHub issue #"),
             installed,
             focus: true,
         });
     }
 
     pub fn dialog_ui(&mut self, ctx: &egui::Context) {
+        self.restore_dialog(ctx);
+        self.new_chat_dialog(ctx);
+        self.workspace_dialog(ctx);
+    }
+
+    fn new_chat_dialog(&mut self, ctx: &egui::Context) {
+        let cfg = self.new_task.as_ref().map(|f| self.repo_cfg(&f.repo));
         let Some(f) = &mut self.new_task else {
             return;
         };
+        let cfg = cfg.unwrap_or_default();
         let mut close = false;
         let mut start = false;
+        let mut save = false;
+        let mut edit_ws = false;
         egui::Modal::new(egui::Id::unique("agent_new_task")).show(ctx, |ui| {
             ui.set_width(560.0);
             let p = pal(ui);
@@ -1318,6 +1765,29 @@ impl Agents {
                 };
                 ui.label(RichText::new(how).small().color(if f.kind == AgentKind::Hermes { p.yellow } else { p.subtext }));
             }
+            if total == 1 {
+                ui.checkbox(&mut f.auto_pr, "Open a draft pull request when it's done")
+                    .on_hover_text("Like GitHub's coding agent: commit, push and open a draft PR once it finishes with changes");
+            }
+            // workspace setup of this repository
+            ui.horizontal_wrapped(|ui| {
+                let mut parts = Vec::new();
+                if !cfg.copy.is_empty() {
+                    parts.push(format!("copies {}", cfg.copy.join(", ")));
+                }
+                if !cfg.setup.trim().is_empty() {
+                    parts.push(format!("runs `{}`", cfg.setup));
+                }
+                let text = if parts.is_empty() {
+                    "Workspace: nothing to set up".to_string()
+                } else {
+                    format!("Workspace: {}", parts.join(" · "))
+                };
+                ui.label(RichText::new(text).small().color(p.subtext));
+                if ui.link(RichText::new("edit").small()).clicked() {
+                    edit_ws = true;
+                }
+            });
             ui.label(
                 RichText::new(
                     "It works in its own copy of the repository (a git worktree on a new agent/… branch) — \
@@ -1340,6 +1810,13 @@ impl Agents {
                 {
                     start = true;
                 }
+                if ui
+                    .add_enabled(!f.prompt.trim().is_empty(), egui::Button::new("Save for later").min_size(vec2(0.0, 28.0)))
+                    .on_hover_text("Put it in the board's To do column and start it when you're ready")
+                    .clicked()
+                {
+                    save = true;
+                }
                 if ui.add(egui::Button::new("Cancel").min_size(vec2(0.0, 28.0))).clicked()
                     || ui.input(|i| i.key_pressed(egui::Key::Escape))
                 {
@@ -1347,10 +1824,209 @@ impl Agents {
                 }
             });
         });
+        if edit_ws {
+            let repo = f.repo.clone();
+            self.open_workspace_dialog(&repo);
+        }
         if start {
             self.start_new();
+        } else if save {
+            if let Some(f) = self.new_task.take() {
+                let id = self.next_id;
+                self.next_id += 1;
+                self.drafts.push(Draft {
+                    id,
+                    repo: f.repo,
+                    repo_name: f.repo_name,
+                    base: f.base,
+                    prompt: f.prompt,
+                    kind: f.kind,
+                    also: f.also,
+                    copies: f.copies,
+                    mode: f.mode,
+                    model: f.model,
+                    plan: f.plan,
+                    profile: f.profile,
+                    auto_pr: f.auto_pr,
+                });
+                self.show_board = true;
+            }
         } else if close {
             self.new_task = None;
+        }
+    }
+
+    /// Start a saved task (To do column).
+    pub fn start_draft(&mut self, id: u64) {
+        if self.drafts.iter().any(|d| d.id == id) {
+            self.edit_draft(id);
+            self.start_new();
+        }
+    }
+
+    /// Open a saved task in New chat (it leaves the To do column).
+    pub fn edit_draft(&mut self, id: u64) {
+        let Some(i) = self.drafts.iter().position(|d| d.id == id) else {
+            return;
+        };
+        let d = self.drafts.remove(i);
+        let installed: Vec<_> = AgentKind::ALL.iter().map(|k| (*k, k.find())).collect();
+        self.new_task = Some(NewTask {
+            repo: d.repo,
+            repo_name: d.repo_name,
+            base: d.base,
+            prompt: d.prompt,
+            kind: d.kind,
+            also: d.also,
+            copies: d.copies.max(1),
+            mode: d.mode,
+            run_commands: true,
+            model: d.model,
+            plan: d.plan,
+            profile: d.profile,
+            auto_pr: d.auto_pr,
+            installed,
+            focus: true,
+        });
+    }
+
+    fn restore_dialog(&mut self, ctx: &egui::Context) {
+        let Some((id, k)) = self.restore_ask else {
+            return;
+        };
+        let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) else {
+            self.restore_ask = None;
+            return;
+        };
+        let Some(cp) = t.x.checkpoints.get(k).cloned() else {
+            self.restore_ask = None;
+            return;
+        };
+        let msg = t
+            .log
+            .get(cp.log_len)
+            .map(|l| first_line(&l.text, 80))
+            .unwrap_or_default();
+        let mut go = None;
+        egui::Modal::new(egui::Id::unique("agent_restore")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            let p = pal(ui);
+            ui.label(RichText::new("↶ Restore the agent's files?").size(17.0).strong().color(p.text_strong));
+            ui.add_space(6.0);
+            ui.label(format!("The agent's copy goes back to how it was just before “{msg}”."));
+            ui.label(
+                RichText::new("Everything it changed after that is undone (commits too). The state right now is saved first, so you can undo this.")
+                    .color(p.subtext),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(egui::Button::new(RichText::new("Restore").strong().color(p.on_accent)).fill(p.red).stroke(egui::Stroke::NONE))
+                    .clicked()
+                {
+                    go = Some(true);
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    go = Some(false);
+                }
+            });
+        });
+        match go {
+            Some(true) => {
+                self.restore_ask = None;
+                match checkpoint::take(
+                    &t.worktree,
+                    &t.ref_base(),
+                    t.x.checkpoints.len() + 1000,
+                    t.log.len(),
+                ) {
+                    Ok(undo) => t.x.undo = Some(undo),
+                    Err(e) => t.push(
+                        Role::Info,
+                        format!("(couldn't save the current state: {e})"),
+                    ),
+                }
+                self.pending.push(TaskAction::Restore {
+                    task: t.id,
+                    repo: t.repo.clone(),
+                    worktree: t.worktree.clone(),
+                    head: cp.head,
+                    snapshot: cp.snapshot,
+                    note: format!("The files were put back to how they were before “{msg}”."),
+                });
+            }
+            Some(false) => self.restore_ask = None,
+            None => {}
+        }
+    }
+
+    fn workspace_dialog(&mut self, ctx: &egui::Context) {
+        let Some((repo, cfg)) = &mut self.ws_dialog else {
+            return;
+        };
+        let mut done: Option<bool> = None;
+        let mut detect = false;
+        egui::Modal::new(egui::Id::unique("agent_workspace")).show(ctx, |ui| {
+            ui.set_width(560.0);
+            let p = pal(ui);
+            ui.label(RichText::new("Workspace setup").size(17.0).strong().color(p.text_strong));
+            ui.label(
+                RichText::new(format!(
+                    "For every agent copy of {} — like Conductor's setup / run scripts. Each chat gets its own port in $FOXGIT_PORT; $FOXGIT_ROOT_PATH is this repository.",
+                    repo.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+                ))
+                .small()
+                .color(p.subtext),
+            );
+            ui.add_space(8.0);
+            egui::Grid::new("ws_grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                ui.label("Copy files");
+                let mut text = cfg.copy.join("\n");
+                if ui
+                    .add(egui::TextEdit::multiline(&mut text).hint_text(".env\n.env.local").desired_rows(3).desired_width(380.0))
+                    .on_hover_text("Files that aren't in git but the app needs (one per line)")
+                    .changed()
+                {
+                    cfg.copy = text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+                }
+                ui.end_row();
+                ui.label("Setup");
+                ui.add(egui::TextEdit::singleline(&mut cfg.setup).hint_text("pnpm install").desired_width(380.0))
+                    .on_hover_text("Runs once in each new copy, before the agent starts");
+                ui.end_row();
+                ui.label("Run app");
+                ui.add(egui::TextEdit::singleline(&mut cfg.run).hint_text("pnpm run dev -- --port $FOXGIT_PORT").desired_width(380.0))
+                    .on_hover_text("Terminal tab → ▶ Run app");
+                ui.end_row();
+                ui.label("Tests");
+                ui.add(egui::TextEdit::singleline(&mut cfg.test).hint_text("pnpm test").desired_width(380.0))
+                    .on_hover_text("Run tests, and Auto-test after every turn");
+                ui.end_row();
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if theme::primary_button(ui, "Save", true).clicked() {
+                    done = Some(true);
+                }
+                if ui.button("Detect again").clicked() {
+                    detect = true;
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    done = Some(false);
+                }
+            });
+        });
+        if detect {
+            *cfg = workspace::detect(repo);
+        }
+        match done {
+            Some(true) => {
+                if let Some((repo, cfg)) = self.ws_dialog.take() {
+                    self.set_repo_cfg(&repo, cfg);
+                }
+            }
+            Some(false) => self.ws_dialog = None,
+            None => {}
         }
     }
 
@@ -1394,6 +2070,7 @@ impl Agents {
                     },
                     plan: f.plan,
                     profile: if ki == 0 { f.profile.clone() } else { None },
+                    auto_pr: f.auto_pr && total == 1,
                     installed: Vec::new(),
                     focus: false,
                 };
@@ -1495,6 +2172,7 @@ impl Agents {
                 mode: StartMode::Chat,
                 launch: None,
                 creating: None,
+                x: Extra::default(),
             };
             t.refresh_changes();
             agents.tasks.push(t);
@@ -1555,7 +2233,47 @@ impl Agents {
             Status::Idle,
             0.07,
         );
+        let waiting = mk(
+            self,
+            AgentKind::Hermes,
+            "Why is checkout slow on mobile?",
+            &[],
+            &[
+                (Role::You, "Why is checkout slow on mobile?"),
+                (Role::Agent, "Two things stand out:\n\n1. Images load at full size\n2. The cart re-renders on every keystroke\n\nWant me to fix both?"),
+            ],
+            Status::Idle,
+            0.02,
+        );
+        if pane == "plan" {
+            if let Some(w) = self.tasks.iter_mut().find(|t| t.id == waiting) {
+                w.plan = true;
+            }
+            return Some(waiting);
+        }
+        let did = self.next_id;
+        self.next_id += 1;
+        self.drafts.push(Draft {
+            id: did,
+            repo: repo.to_path_buf(),
+            repo_name: name.into(),
+            base: base.into(),
+            prompt: "Add rate limiting tests for the public API".into(),
+            kind: AgentKind::Claude,
+            also: vec![AgentKind::Hermes],
+            copies: 1,
+            mode: StartMode::Chat,
+            model: String::new(),
+            plan: false,
+            profile: None,
+            auto_pr: true,
+        });
         let t = self.tasks.iter_mut().find(|t| t.id == single)?;
+        t.x.review_text = "1. `src/orders.rs:7` — the test only calls `list()`; it never checks the result. Assert on what it returns.\n2. `src/orders.rs:1` — `list()` returns nothing; tests can't catch a regression. Return the orders.".into();
+        t.x.review_kind = Some(AgentKind::Hermes);
+        t.x.test_cmd = "cargo test".into();
+        t.x.auto_test = true;
+        t.x.auto_pr = true;
         match pane {
             "changes" => t.pane = Pane::Changes,
             "terminal" => t.pane = Pane::Terminal,
@@ -1590,7 +2308,15 @@ impl Agents {
             t if t.is_empty() => format!("{} in the terminal", f.kind.name()),
             t => t,
         };
-        let envs = profile_env(&self.profiles, f.profile.as_deref(), f.kind);
+        let mut envs = profile_env(&self.profiles, f.profile.as_deref(), f.kind);
+        envs.extend(workspace::env(&f.repo, &worktree, id));
+        let cfg = self.repo_cfg(&f.repo);
+        let setup =
+            (!cfg.copy.is_empty() || !cfg.setup.trim().is_empty()).then(|| workspace::Setup {
+                root: f.repo.clone(),
+                copy: cfg.copy.clone(),
+                cmd: cfg.setup.clone(),
+            });
         let mut task = Task {
             id,
             kind: f.kind,
@@ -1623,6 +2349,14 @@ impl Agents {
             mode: f.mode,
             launch: None,
             creating: None,
+            x: Extra {
+                exe: Some(exe.clone()),
+                auto_pr: f.auto_pr,
+                test_cmd: cfg.test.clone(),
+                run_cmd: cfg.run.clone(),
+                setup,
+                ..Default::default()
+            },
         };
         if terminal_mode {
             // make its copy of the repository now, then run the agent's own interface in it
@@ -1644,8 +2378,14 @@ impl Agents {
                 task.base.clone(),
                 self.ctx.clone(),
             );
+            let (setup, envs) = (task.x.setup.take(), task.envs.clone());
             std::thread::spawn(move || {
-                let _ = tx.send(create_worktree(&repo, &wt, &branch, &base));
+                let r = create_worktree(&repo, &wt, &branch, &base).map(|_| {
+                    if let Some(s) = setup {
+                        let _ = s.apply(&wt, &envs);
+                    }
+                });
+                let _ = tx.send(r);
                 ctx.request_repaint();
             });
             task.creating = Some(rx);
@@ -1660,6 +2400,7 @@ impl Agents {
 
     /// Read what the agents printed. Returns toasts (text, ok).
     pub fn poll(&mut self) -> Vec<(String, bool)> {
+        let ctx = self.ctx.clone();
         for t in &mut self.tasks {
             if let Some(rx) = &t.creating {
                 if let Ok(r) = rx.try_recv() {
@@ -1673,6 +2414,46 @@ impl Agents {
                             t.launch = None;
                             t.status = Status::Failed;
                             t.push(Role::Error, e);
+                        }
+                    }
+                }
+            }
+            t.poll_review();
+            // Auto-test: the tests ran after the agent's turn
+            if let Some(rx) = &t.x.testing {
+                if let Ok(r) = rx.try_recv() {
+                    t.x.testing = None;
+                    match r {
+                        Ok(_) => {
+                            t.push(Role::Info, format!("✔ Tests pass (`{}`)", t.x.test_cmd));
+                            t.x.auto_tries = 0;
+                            if let Some(a) = t.auto_pr_action() {
+                                self.pending.push(a);
+                            }
+                        }
+                        Err(out) if t.x.auto_tries < 3 => {
+                            t.x.auto_tries += 1;
+                            t.push(
+                                Role::Info,
+                                format!(
+                                    "✗ Tests failed — sending the output back (try {} of 3)",
+                                    t.x.auto_tries
+                                ),
+                            );
+                            let msg = format!(
+                                "The tests failed (`{}`):\n```\n{out}\n```\nFix the code so they pass. Don't weaken, skip or delete tests.",
+                                t.x.test_cmd
+                            );
+                            t.say(msg, &ctx);
+                        }
+                        Err(_) => {
+                            t.push(
+                                Role::Error,
+                                "Tests still fail after 3 tries — over to you.".into(),
+                            );
+                            t.x.auto_tries = 0;
+                            self.notes
+                                .push((format!("“{}”: tests still fail", t.title), false));
                         }
                     }
                 }
@@ -1692,6 +2473,7 @@ impl Agents {
                         }
                         t.apply(ev);
                     }
+                    Msg::Checkpoint(cp) => t.x.checkpoints.push(cp),
                     // CLIs print their session id on stderr; that's not chat material
                     Msg::Stderr(line) if line.to_lowercase().starts_with("session") => {}
                     Msg::Stderr(line) => t.push(Role::Info, line),
@@ -1733,8 +2515,8 @@ impl Agents {
                 }
                 // messages typed meanwhile go next
                 if let Some(next) = t.queue.pop_front() {
-                    if let Some(exe) = t.kind.find() {
-                        t.send(next, exe, &self.ctx);
+                    if let Some(exe) = t.exe() {
+                        t.send(next, exe, &ctx);
                         continue;
                     }
                 }
@@ -1742,6 +2524,31 @@ impl Agents {
                     continue;
                 }
                 let (files, commits) = t.changes;
+                // after a good turn: run the tests (Auto-test), or open the PR (auto PR)
+                if ok && files + commits > 0 && !t.plan {
+                    if t.x.auto_test && !t.x.test_cmd.trim().is_empty() {
+                        t.push(
+                            Role::Info,
+                            format!("Running the tests: `{}`…", t.x.test_cmd),
+                        );
+                        let (tx, rx) = channel();
+                        let (wt, cmd, envs, ctx2) = (
+                            t.worktree.clone(),
+                            t.x.test_cmd.clone(),
+                            t.envs.clone(),
+                            ctx.clone(),
+                        );
+                        std::thread::spawn(move || {
+                            let _ = tx.send(workspace::run_shell(&wt, &cmd, &envs));
+                            ctx2.request_repaint();
+                        });
+                        t.x.testing = Some(rx);
+                        continue;
+                    }
+                    if let Some(a) = t.auto_pr_action() {
+                        self.pending.push(a);
+                    }
+                }
                 self.notes.push((
                     if ok {
                         format!(
@@ -1757,6 +2564,19 @@ impl Agents {
             }
         }
         std::mem::take(&mut self.notes)
+    }
+
+    /// What `poll` decided the app should do (auto pull requests …).
+    pub fn take_actions(&mut self) -> Vec<TaskAction> {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// Workspace setup of a repository (saved, or detected).
+    pub fn repo_cfg(&self, repo: &Path) -> workspace::RepoCfg {
+        self.repo_cfg
+            .get(repo)
+            .cloned()
+            .unwrap_or_else(|| workspace::detect(repo))
     }
 
     // ------------------------------------------------------------------ task view
@@ -1781,6 +2601,10 @@ impl Agents {
             .map(|g| self.tasks.iter().filter(|x| x.group == Some(g)).count())
             .unwrap_or(0);
         let mut retry: Option<(PathBuf, String, String, AgentKind)> = None;
+        let mut fork = false;
+        let mut fan: Option<Vec<String>> = None;
+        let mut restore: Option<usize> = None;
+        let mut workspace_for: Option<PathBuf> = None;
         let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) else {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.centered_and_justified(|ui| {
@@ -1838,12 +2662,21 @@ impl Agents {
                             }
                         }
                     }
-                    if group_size > 1
-                        && ui
-                            .link(format!("1 of {group_size} runs · compare"))
-                            .clicked()
-                    {
+                    if group_size > 1 && ui.link(format!("1 of {group_size} runs · compare")).clicked() {
                         out.push(TaskAction::Board);
+                    }
+                    if let Some(u) = t.x.undo.clone() {
+                        if !running && ui.small_button("↶ Undo restore").on_hover_text("Put the files back to how they were before the last restore").clicked() {
+                            t.x.undo = None;
+                            out.push(TaskAction::Restore {
+                                task: t.id,
+                                repo: t.repo.clone(),
+                                worktree: t.worktree.clone(),
+                                head: u.head,
+                                snapshot: u.snapshot,
+                                note: "The last restore was undone; the files are back to how they were.".into(),
+                            });
+                        }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if running {
@@ -1910,6 +2743,25 @@ impl Agents {
                                 t.renaming = Some(t.title.clone());
                                 ui.close();
                             }
+                            if ui
+                                .add_enabled(t.worktree_ready && !running, egui::Button::new("Fork chat"))
+                                .on_hover_text("A new chat from this one's files right now (and, with Claude Code, its conversation) — try another direction without losing this one")
+                                .clicked()
+                            {
+                                fork = true;
+                                ui.close();
+                            }
+                            ui.menu_button("Review with…", |ui| {
+                                for k in AgentKind::ALL {
+                                    if ui.add_enabled(k.find().is_some(), egui::Button::new(k.name())).clicked() {
+                                        match t.start_review(k, &ctx) {
+                                            Ok(()) => t.pane = Pane::Changes,
+                                            Err(e) => out.push(TaskAction::Notify(e, false)),
+                                        }
+                                        ui.close();
+                                    }
+                                }
+                            });
                             ui.menu_button("Retry with another agent", |ui| {
                                 for k in AgentKind::ALL {
                                     if ui.button(k.name()).clicked() {
@@ -1950,6 +2802,15 @@ impl Agents {
                                 if let Err(e) = t.run_tests(&ctx) {
                                     out.push(TaskAction::Notify(e, false));
                                 }
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Workspace setup…").on_hover_text("Files to copy, install, run and test commands for every agent copy").clicked() {
+                                workspace_for = Some(t.repo.clone());
+                                ui.close();
+                            }
+                            if ui.button("Agent instructions…").on_hover_text("CLAUDE.md / AGENTS.md — what every agent should know about this project").clicked() {
+                                out.push(instructions_action(&t.repo));
                                 ui.close();
                             }
                             ui.separator();
@@ -2133,6 +2994,17 @@ impl Agents {
                         });
                     ui.checkbox(&mut t.plan, RichText::new("Plan mode").small())
                         .on_hover_text("Ask for a plan first — it doesn't change files until you say go (untick to let it work)");
+                    let has_tests = !t.x.test_cmd.trim().is_empty();
+                    ui.add_enabled(has_tests, egui::Checkbox::new(&mut t.x.auto_test, RichText::new("Auto-test").small()))
+                        .on_hover_text(format!("After every turn run `{}`; failures go back to the agent (up to 3 times)", t.x.test_cmd))
+                        .on_disabled_hover_text("Set a test command in ⋯ → Workspace setup");
+                    ui.add_enabled(!t.x.pr_opened, egui::Checkbox::new(&mut t.x.auto_pr, RichText::new("Auto PR").small()))
+                        .on_hover_text("When it's done (and the tests pass): commit, push and open a draft pull request")
+                        .on_disabled_hover_text("The pull request is open already");
+                    if t.x.testing.is_some() {
+                        ui.add(egui::Spinner::new().size(12.0));
+                        ui.label(RichText::new("testing…").small().color(p.accent_hover));
+                    }
                     ui.label(RichText::new("Enter sends · Shift+Enter new line").small().color(p.faint));
                 });
                 if !t.attach.is_empty() {
@@ -2187,6 +3059,69 @@ impl Agents {
                 egui::CentralPanel::default()
                     .frame(theme::panel(p.base, 14, 8))
                     .show(ui, |ui| {
+                        // a second agent's review of these changes
+                        let reviewing = t.x.reviewer.is_some();
+                        if reviewing || !t.x.review_text.is_empty() {
+                            let rk = t.x.review_kind.unwrap_or(AgentKind::Claude);
+                            egui::Frame::new()
+                                .fill(p.raised)
+                                .stroke(egui::Stroke::new(1.0, theme::alpha(p.purple, 0.5)))
+                                .corner_radius(8.0)
+                                .inner_margin(egui::Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(format!("🔍 Review by {}", rk.name())).strong().color(p.purple));
+                                        if reviewing {
+                                            ui.add(egui::Spinner::new().size(12.0));
+                                            let secs = t.x.review_busy_since.map(|s| s.elapsed().as_secs()).unwrap_or(0);
+                                            ui.label(RichText::new(format!("reading the changes… {secs}s")).small().color(p.faint));
+                                        }
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if !reviewing && ui.small_button("Dismiss").clicked() {
+                                                t.x.review_text.clear();
+                                            }
+                                            let lgtm = t.x.review_text.trim().eq_ignore_ascii_case("LGTM");
+                                            if !reviewing && !lgtm && !t.x.review_text.trim().is_empty()
+                                                && ui.button(format!("Send to {}", t.kind.name())).on_hover_text("Ask the agent to fix what the reviewer found").clicked()
+                                            {
+                                                let msg = format!(
+                                                    "A reviewer ({}) looked at your changes and found these issues. Fix the real ones and tell me which you skipped and why:\n\n{}",
+                                                    rk.name(),
+                                                    t.x.review_text
+                                                );
+                                                t.x.review_text.clear();
+                                                t.say(msg, &ctx);
+                                                t.pane = Pane::Chat;
+                                            }
+                                        });
+                                    });
+                                    if t.x.review_text.trim().eq_ignore_ascii_case("LGTM") {
+                                        ui.label(RichText::new("✔ LGTM — nothing worth fixing").color(p.green));
+                                    } else if !t.x.review_text.is_empty() {
+                                        egui::ScrollArea::vertical().id_salt("agent_review_text").max_height(220.0).show(ui, |ui| {
+                                            crate::markdown::show(ui, &t.x.review_text);
+                                        });
+                                    }
+                                });
+                            ui.add_space(6.0);
+                        } else if t.worktree_ready && t.changes.0 + t.changes.1 > 0 {
+                            ui.horizontal(|ui| {
+                                ui.menu_button("🔍 Review with…", |ui| {
+                                    for k in AgentKind::ALL {
+                                        if ui.add_enabled(k.find().is_some(), egui::Button::new(k.name())).clicked() {
+                                            if let Err(e) = t.start_review(k, &ctx) {
+                                                out.push(TaskAction::Notify(e, false));
+                                            }
+                                            ui.close();
+                                        }
+                                    }
+                                })
+                                .response
+                                .on_hover_text("A second agent reads the changes and lists real problems (it doesn't edit anything)");
+                            });
+                            ui.add_space(4.0);
+                        }
                         let (wt, base, ready) =
                             (t.worktree.clone(), t.base.clone(), t.worktree_ready);
                         for a in t.review.ui(ui, &wt, &base, ready, running) {
@@ -2217,8 +3152,56 @@ impl Agents {
                             .auto_shrink(false)
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                for l in &t.log {
-                                    chat_line(ui, l, t.kind);
+                                let last_agent = t.log.iter().rposition(|l| l.role == Role::Agent);
+                                let mut approve = false;
+                                for (i, l) in t.log.iter().enumerate() {
+                                    let r = ui.scope(|ui| chat_line(ui, l, t.kind)).response;
+                                    // ↶ restore the files to before this message
+                                    if l.role == Role::You && !running {
+                                        if let Some(k) = t.x.checkpoints.iter().position(|c| c.log_len == i) {
+                                            if ui.rect_contains_pointer(r.rect) {
+                                                let b = egui::Rect::from_min_size(
+                                                    egui::pos2(r.rect.right() - 178.0, r.rect.top()),
+                                                    vec2(176.0, 20.0),
+                                                );
+                                                if ui
+                                                    .put(b, egui::Button::new(RichText::new("↶ Restore files to here").small()))
+                                                    .on_hover_text("Put the agent's copy back to how it was before this message")
+                                                    .clicked()
+                                                {
+                                                    restore = Some(k);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // the plan in the latest answer: approve it, or split it into parallel agents
+                                    if Some(i) == last_agent && !running {
+                                        let steps = plan_steps(&l.text);
+                                        if t.plan || steps.len() >= 2 {
+                                            ui.horizontal(|ui| {
+                                                if t.plan
+                                                    && ui
+                                                        .add(egui::Button::new(RichText::new("✔ Approve plan & go").color(p.on_accent)).fill(p.green).stroke(egui::Stroke::NONE))
+                                                        .on_hover_text("Turn Plan mode off and tell it to go ahead")
+                                                        .clicked()
+                                                {
+                                                    approve = true;
+                                                }
+                                                if steps.len() >= 2
+                                                    && ui
+                                                        .button(format!("⚡ Run the {} steps as parallel agents", steps.len()))
+                                                        .on_hover_text("One chat per step, each in its own copy — compare and merge them on the board")
+                                                        .clicked()
+                                                {
+                                                    fan = Some(steps.clone());
+                                                }
+                                            });
+                                        }
+                                    }
+                                }
+                                if approve {
+                                    t.plan = false;
+                                    t.say("Looks good — go ahead and implement the plan.".into(), &ctx);
                                 }
                                 if running {
                                     ui.add_space(4.0);
@@ -2233,6 +3216,31 @@ impl Agents {
                             });
                     });
             }
+        }
+        if let Some(k) = restore {
+            self.restore_ask = Some((id, k));
+        }
+        if let Some(repo) = workspace_for {
+            self.open_workspace_dialog(&repo);
+        }
+        if fork {
+            match self.fork(id) {
+                Ok(new) => {
+                    self.opened = self
+                        .tasks
+                        .iter()
+                        .find(|t| t.id == new)
+                        .map(|t| (t.repo.clone(), new));
+                }
+                Err(e) => out.push(TaskAction::Notify(e, false)),
+            }
+        }
+        if let Some(steps) = fan {
+            let n = self.fan_out(id, steps);
+            out.push(TaskAction::Notify(
+                format!("Started {n} agents, one per step — they're side by side on the board"),
+                true,
+            ));
         }
         if let Some((repo, base, prompt, kind)) = retry {
             let name = repo
@@ -2260,7 +3268,96 @@ impl Agents {
     }
 }
 
-fn board_card(ui: &mut egui::Ui, t: &Task, compare: bool, out: &mut Vec<BoardAction>) {
+/// Top-level list items of a message (a plan's steps), when there are 2–8 of them.
+fn plan_steps(text: &str) -> Vec<String> {
+    let steps: Vec<String> = crate::markdown::parse(text)
+        .into_iter()
+        .filter_map(|b| match b {
+            crate::markdown::Block::Item(0, _, task, t) if task != Some(true) => Some(t),
+            _ => None,
+        })
+        .collect();
+    if (2..=8).contains(&steps.len()) {
+        steps
+    } else {
+        Vec::new()
+    }
+}
+
+/// Edit the repository's agent instructions (AGENTS.md if there is one, else CLAUDE.md).
+fn instructions_action(repo: &Path) -> TaskAction {
+    let path = ["CLAUDE.md", "AGENTS.md", ".github/copilot-instructions.md"]
+        .iter()
+        .map(|f| repo.join(f))
+        .find(|p| p.exists())
+        .unwrap_or_else(|| repo.join("CLAUDE.md"));
+    let starter = "# Notes for AI agents\n\n## Project\n- What this project is, in one line.\n\n## Commands\n- Install: \n- Run: \n- Test: \n\n## Conventions\n- \n";
+    TaskAction::EditFile(path, starter.to_string())
+}
+
+fn draft_card(
+    ui: &mut egui::Ui,
+    d: &Draft,
+    w: f32,
+    start: &mut Option<u64>,
+    edit: &mut Option<u64>,
+    drop: &mut Option<u64>,
+) {
+    let p = pal(ui);
+    egui::Frame::new()
+        .fill(p.raised)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(w - 20.0);
+            ui.vertical(|ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(first_line(&d.prompt, 90))
+                            .strong()
+                            .color(p.text_strong),
+                    )
+                    .wrap(),
+                );
+                let mut who = std::iter::once(d.kind)
+                    .chain(d.also.iter().copied())
+                    .map(|k| k.name())
+                    .collect::<Vec<_>>()
+                    .join(" + ");
+                if d.copies > 1 {
+                    who.push_str(&format!(" × {}", d.copies));
+                }
+                if d.mode == StartMode::Terminal {
+                    who.push_str(" · terminal");
+                }
+                if d.auto_pr {
+                    who.push_str(" · auto PR");
+                }
+                ui.label(RichText::new(who).small().color(p.faint));
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("▶ Start").small().color(p.on_accent))
+                                .fill(p.accent)
+                                .stroke(egui::Stroke::NONE),
+                        )
+                        .clicked()
+                    {
+                        *start = Some(d.id);
+                    }
+                    if ui.small_button("Edit").clicked() {
+                        *edit = Some(d.id);
+                    }
+                    if ui.small_button("×").on_hover_text("Delete").clicked() {
+                        *drop = Some(d.id);
+                    }
+                });
+            });
+        });
+}
+
+fn board_card(ui: &mut egui::Ui, t: &Task, compare: bool, width: f32, out: &mut Vec<BoardAction>) {
     let p = pal(ui);
     let running = t.runner.is_some();
     let (files, commits) = t.changes;
@@ -2275,7 +3372,7 @@ fn board_card(ui: &mut egui::Ui, t: &Task, compare: bool, out: &mut Vec<BoardAct
         .corner_radius(12.0)
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
-            ui.set_width(if compare { 250.0 } else { 270.0 });
+            ui.set_width(width - 24.0);
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -2310,7 +3407,7 @@ fn board_card(ui: &mut egui::Ui, t: &Task, compare: bool, out: &mut Vec<BoardAct
                     let (a, b) = status_label(t.status, p);
                     (a.to_string(), b)
                 };
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if running {
                         ui.add(egui::Spinner::new().size(11.0));
                     }
@@ -2324,7 +3421,7 @@ fn board_card(ui: &mut egui::Ui, t: &Task, compare: bool, out: &mut Vec<BoardAct
                         ui.label(RichText::new(&t.model).small().color(p.faint));
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(if files + commits == 0 {
                             "no changes yet".to_string()
@@ -2353,38 +3450,69 @@ fn board_card(ui: &mut egui::Ui, t: &Task, compare: bool, out: &mut Vec<BoardAct
                     );
                 }
                 ui.add_space(4.0);
+                let can_merge = !running
+                    && t.worktree_ready
+                    && files + commits > 0
+                    && t.status != Status::Merged;
+                let discard = || {
+                    BoardAction::Act(TaskAction::Discard {
+                        task: t.id,
+                        repo: t.repo.clone(),
+                        worktree: t.worktree.clone(),
+                        branch: t.branch.clone(),
+                    })
+                };
                 ui.horizontal(|ui| {
                     if ui.small_button("Open").clicked() {
                         out.push(BoardAction::Open(t.id));
                     }
-                    let can_merge = !running
-                        && t.worktree_ready
-                        && files + commits > 0
-                        && t.status != Status::Merged;
-                    if ui
-                        .add_enabled(
-                            can_merge,
-                            egui::Button::new(
-                                RichText::new(format!("Merge into {}", t.base)).small(),
-                            ),
-                        )
-                        .clicked()
-                    {
-                        out.push(BoardAction::Act(t.merge_action(false)));
-                    }
-                    if ui
-                        .add_enabled(
-                            !running && t.worktree_ready,
-                            egui::Button::new(RichText::new("Discard…").small()),
-                        )
-                        .clicked()
-                    {
-                        out.push(BoardAction::Act(TaskAction::Discard {
-                            task: t.id,
-                            repo: t.repo.clone(),
-                            worktree: t.worktree.clone(),
-                            branch: t.branch.clone(),
-                        }));
+                    if compare {
+                        // side by side: the choice is right there
+                        if ui
+                            .add_enabled(
+                                can_merge,
+                                egui::Button::new(
+                                    RichText::new(format!("Merge into {}", t.base)).small(),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            out.push(BoardAction::Act(t.merge_action(false)));
+                        }
+                        if ui
+                            .add_enabled(
+                                !running && t.worktree_ready,
+                                egui::Button::new(RichText::new("Discard…").small()),
+                            )
+                            .clicked()
+                        {
+                            out.push(discard());
+                        }
+                    } else {
+                        // Kanban columns are narrow: the rest goes in a menu
+                        let more = ui.small_button("⋯");
+                        egui::Popup::menu(&more).show(|ui| {
+                            if ui
+                                .add_enabled(
+                                    can_merge,
+                                    egui::Button::new(format!("Merge into {}", t.base)),
+                                )
+                                .clicked()
+                            {
+                                out.push(BoardAction::Act(t.merge_action(false)));
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(
+                                    !running && t.worktree_ready,
+                                    egui::Button::new("Discard…"),
+                                )
+                                .clicked()
+                            {
+                                out.push(discard());
+                                ui.close();
+                            }
+                        });
                     }
                 });
             });
@@ -2423,11 +3551,21 @@ fn chat_line(ui: &mut egui::Ui, l: &Line, kind: AgentKind) {
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.add(
-                        egui::Label::new(RichText::new(&l.text).color(p.text_strong))
-                            .wrap()
-                            .selectable(true),
-                    );
+                    if you {
+                        ui.add(
+                            egui::Label::new(RichText::new(&l.text).color(p.text_strong))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    } else {
+                        // the agent writes Markdown: lists, code, tables …
+                        crate::markdown::show(ui, &l.text);
+                        if ui.rect_contains_pointer(ui.min_rect().expand(6.0))
+                            && ui.small_button("Copy").clicked()
+                        {
+                            ui.ctx().copy_text(l.text.clone());
+                        }
+                    }
                 });
         }
         Role::Tool => {
@@ -2496,14 +3634,24 @@ impl Task {
 
     /// Run the agent with this message (creating the worktree first if needed).
     fn send(&mut self, prompt: String, exe: PathBuf, ctx: &egui::Context) {
+        let log_len = self.log.len();
         self.push(Role::You, prompt.clone());
         self.status = Status::Running;
         self.started = Some(Instant::now());
-        let resume = self
+        let mut resume = self
             .kind
             .can_resume()
             .then(|| self.session.clone())
             .flatten();
+        // Fork chat: the first message continues the original chat's session as a new one
+        let fork = resume.is_none() && self.x.fork_from.is_some() && self.kind == AgentKind::Claude;
+        if fork {
+            resume = self.x.fork_from.take();
+        }
+        let prompt = match self.x.pending_note.take() {
+            Some(note) => format!("{note}\n\n{prompt}"),
+            None => prompt,
+        };
         let spec = RunSpec {
             kind: self.kind,
             exe,
@@ -2516,8 +3664,161 @@ impl Task {
             resume,
             opts: self.opts(),
             envs: self.envs.clone(),
+            setup: self.x.setup.take(),
+            checkpoint: Some((self.ref_base(), self.x.checkpoints.len(), log_len)),
+            fork,
         };
         self.runner = Some(spawn_run(spec, ctx.clone()));
+    }
+
+    /// Read the reviewer agent's output.
+    fn poll_review(&mut self) {
+        let msgs: Vec<Msg> = match &self.x.reviewer {
+            Some(r) => r.rx.try_iter().collect(),
+            None => return,
+        };
+        for m in msgs {
+            match m {
+                Msg::Ev(Ev::Say(t)) => {
+                    if !self.x.review_text.is_empty() {
+                        self.x.review_text.push_str("\n\n");
+                    }
+                    self.x.review_text.push_str(&t);
+                }
+                Msg::Ev(Ev::SayDelta(d)) => self.x.review_text.push_str(&d),
+                Msg::Ev(Ev::Result { text: Some(t), .. })
+                    if self.x.review_text.trim().is_empty() =>
+                {
+                    self.x.review_text = t;
+                }
+                Msg::Ev(Ev::Fail(e)) | Msg::Failed(e) => {
+                    self.x.review_text = format!("The review failed: {e}");
+                }
+                Msg::Exited(_) => {
+                    self.x.reviewer = None;
+                    self.x.review_busy_since = None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Commit, push and open a draft pull request — once, when Auto PR is on.
+    fn auto_pr_action(&mut self) -> Option<TaskAction> {
+        if !self.x.auto_pr || self.x.pr_opened {
+            return None;
+        }
+        self.x.pr_opened = true;
+        let summary = self
+            .log
+            .iter()
+            .rev()
+            .find(|l| l.role == Role::Agent)
+            .map(|l| l.text.clone())
+            .unwrap_or_default();
+        let first = self
+            .log
+            .iter()
+            .find(|l| l.role == Role::You)
+            .map(|l| l.text.clone())
+            .unwrap_or_default();
+        let mut body = summary;
+        // "Resolve GitHub issue #12: …" (Ask an agent on an issue)
+        if let Some(n) = first
+            .strip_prefix("Resolve GitHub issue #")
+            .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+            .filter(|n| !n.is_empty())
+        {
+            body.push_str(&format!("\n\nCloses #{n}"));
+        }
+        body.push_str(&format!(
+            "\n\n_Opened by FoxGit when {} finished._",
+            self.kind.name()
+        ));
+        self.push(Role::Info, "Opening a draft pull request…".into());
+        Some(TaskAction::AutoPr {
+            repo: self.repo.clone(),
+            worktree: self.worktree.clone(),
+            branch: self.branch.clone(),
+            base: self.base.clone(),
+            title: self.title.clone(),
+            body,
+            message: format!(
+                "{}\n\nDone with {} in FoxGit.\n",
+                self.title,
+                self.kind.name()
+            ),
+            commit_first: self.uncommitted() > 0,
+        })
+    }
+
+    /// Name for this chat's checkpoint refs.
+    fn ref_base(&self) -> String {
+        format!(
+            "chat-{}-{}",
+            self.id,
+            sanitize(&self.branch.replace('/', "-"))
+        )
+    }
+
+    /// Ask a second agent to review this chat's changes (read-only).
+    fn start_review(&mut self, kind: AgentKind, ctx: &egui::Context) -> Result<(), String> {
+        let exe = kind
+            .find()
+            .ok_or_else(|| format!("{} isn't installed", kind.name()))?;
+        let diff = review_diff(&self.worktree, &self.base);
+        if diff.trim().is_empty() {
+            return Err("No changes to review yet".into());
+        }
+        let task = self
+            .log
+            .iter()
+            .find(|l| l.role == Role::You)
+            .map(|l| l.text.clone())
+            .unwrap_or_default();
+        let prompt = format!(
+            "You are reviewing changes another AI coding agent made for this task:\n<task>\n{task}\n</task>\n\n\
+             Report only real problems: bugs, missed edge cases, security issues, broken or missing tests, \
+             things that don't do what the task asked. For each one: `path:line` — the problem — the fix. \
+             Most important first, at most 12. No praise, no summary of what's fine. Don't edit any file. \
+             If you find nothing worth fixing, answer exactly: LGTM\n\nThe changes (diff against {}):\n{}",
+            self.base,
+            crate::aicommit::cut_text(&diff, 80_000)
+        );
+        let spec = RunSpec {
+            kind,
+            exe,
+            repo: self.repo.clone(),
+            worktree: self.worktree.clone(),
+            branch: self.branch.clone(),
+            base: self.base.clone(),
+            create: false,
+            prompt,
+            resume: None,
+            opts: RunOpts {
+                run_commands: false,
+                model: String::new(),
+                plan: true,
+            },
+            envs: self.envs.clone(),
+            setup: None,
+            checkpoint: None,
+            fork: false,
+        };
+        self.x.reviewer = Some(spawn_run(spec, ctx.clone()));
+        self.x.review_kind = Some(kind);
+        self.x.review_text.clear();
+        self.x.review_busy_since = Some(Instant::now());
+        Ok(())
+    }
+
+    /// The agent program to run for this chat.
+    fn exe(&self) -> Option<PathBuf> {
+        self.x
+            .exe
+            .clone()
+            .filter(|p| p.exists())
+            .or_else(|| self.kind.find())
     }
 
     fn opts(&self) -> RunOpts {
@@ -2536,7 +3837,7 @@ impl Task {
                 Role::You,
                 format!("{msg}\n(queued — sent when the agent finishes this step)"),
             );
-        } else if let Some(exe) = self.kind.find() {
+        } else if let Some(exe) = self.exe() {
             self.send(msg, exe, ctx);
         } else {
             self.push(
@@ -2553,8 +3854,7 @@ impl Task {
         first: Option<&str>,
     ) -> Result<(), String> {
         let exe = self
-            .kind
-            .find()
+            .exe()
             .ok_or_else(|| format!("{} isn't installed", self.kind.name()))?;
         let resume = self
             .kind
@@ -2669,7 +3969,7 @@ impl Task {
             } else {
                 format!("▶  Start {}", self.kind.name())
             };
-            let can = self.kind.find().is_some() && !running;
+            let can = self.exe().is_some() && !running;
             if ui
                 .add_enabled(can, egui::Button::new(label))
                 .on_hover_text(if running {
@@ -2680,6 +3980,18 @@ impl Task {
                 .clicked()
             {
                 if let Err(e) = self.open_agent_terminal(ctx, None) {
+                    note = Some(e);
+                }
+            }
+            let run = self.x.run_cmd.clone();
+            if ui
+                .add_enabled(!run.trim().is_empty(), egui::Button::new("▶  Run app"))
+                .on_hover_text(format!("{run}\n(port for this chat: $FOXGIT_PORT = {})", workspace::port_for(self.id)))
+                .on_disabled_hover_text("Set the run command in ⋯ → Workspace setup")
+                .clicked()
+            {
+                self.run.envs = self.envs.clone();
+                if let Err(e) = self.run.focus_or_start(&self.worktree, ctx, "App", &run) {
                     note = Some(e);
                 }
             }
@@ -2768,6 +4080,49 @@ struct RunSpec {
     opts: RunOpts,
     /// Profile environment (config folder of the CLI).
     envs: Vec<(String, String)>,
+    /// Copy files / install first (a new copy).
+    setup: Option<workspace::Setup>,
+    /// Take a checkpoint first: (ref name base, number, chat lines before the message).
+    checkpoint: Option<(String, usize, usize)>,
+    /// `resume` is another chat's session: fork it (Claude Code `--fork-session`).
+    fork: bool,
+}
+
+/// Everything a chat changed since its base: `git diff <merge-base>` plus new files.
+fn review_diff(worktree: &Path, base: &str) -> String {
+    let run = |args: &[&str]| -> String {
+        let out = git::run_git(
+            worktree,
+            &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+            None,
+        );
+        // run_git prefixes the command line
+        out.text
+            .lines()
+            .filter(|l| !l.starts_with("$ "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mb = run(&["merge-base", "HEAD", base]);
+    let mb = mb.trim();
+    let mut diff = run(&[
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        if mb.is_empty() { base } else { mb },
+    ]);
+    for f in run(&["ls-files", "-o", "--exclude-standard"])
+        .lines()
+        .take(40)
+    {
+        if let Ok(text) = std::fs::read_to_string(worktree.join(f)) {
+            diff.push_str(&format!("\n--- /dev/null\n+++ b/{f} (new file)\n"));
+            for l in text.lines().take(400) {
+                diff.push_str(&format!("+{l}\n"));
+            }
+        }
+    }
+    diff
 }
 
 fn profile_env(profiles: &[Profile], name: Option<&str>, kind: AgentKind) -> Vec<(String, String)> {
@@ -2818,12 +4173,31 @@ fn spawn_run(spec: RunSpec, ctx: egui::Context) -> Runner {
                 return;
             }
         }
-        let (mut cmd, stdin_text) = spec.kind.command(
+        if let Some(setup) = &spec.setup {
+            send(
+                &tx,
+                Msg::Ev(Ev::Note("Setting up the agent's copy…".into())),
+            );
+            match setup.apply(&spec.worktree, &spec.envs) {
+                Ok(note) if !note.is_empty() => send(&tx, Msg::Ev(Ev::Note(note))),
+                Ok(_) => {}
+                // carry on: the agent can often fix a failed install itself
+                Err(e) => send(&tx, Msg::Ev(Ev::Note(e))),
+            }
+        }
+        if let Some((base, n, log_len)) = &spec.checkpoint {
+            match checkpoint::take(&spec.worktree, base, *n, *log_len) {
+                Ok(cp) => send(&tx, Msg::Checkpoint(cp)),
+                Err(e) => send(&tx, Msg::Stderr(format!("(no checkpoint: {e})"))),
+            }
+        }
+        let (mut cmd, stdin_text) = spec.kind.command_fork(
             &spec.exe,
             &spec.prompt,
             &spec.worktree,
             spec.resume.as_deref(),
             &spec.opts,
+            spec.fork,
         );
         cmd.current_dir(&spec.worktree)
             .stdin(if stdin_text.is_some() {
@@ -3162,7 +4536,15 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let ctx = egui::Context::default();
-        let mut agents = Agents::new(&ctx, Vec::new(), None, Vec::new(), Vec::new());
+        let mut agents = Agents::new(
+            &ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            Vec::new(),
+        );
         let wt_root = tempfile::tempdir().unwrap();
         agents.worktree_root = wt_root.path().to_path_buf();
         let id = agents.create(
@@ -3179,6 +4561,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
                 model: String::new(),
                 plan: false,
                 profile: None,
+                auto_pr: false,
                 installed: Vec::new(),
                 focus: false,
             },
@@ -3190,7 +4573,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
             .any(|t| t.id == id && t.runner.is_some()));
         assert!(agents.tasks[0].worktree.starts_with(wt_root.path()));
         let wait = |agents: &mut Agents| {
-            for _ in 0..200 {
+            for _ in 0..800 {
                 agents.poll();
                 if !agents.any_running() {
                     return;
@@ -3281,7 +4664,15 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
         .unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let ctx = egui::Context::default();
-        let mut agents = Agents::new(&ctx, Vec::new(), None, Vec::new(), Vec::new());
+        let mut agents = Agents::new(
+            &ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            Vec::new(),
+        );
         let wt_root = tempfile::tempdir().unwrap();
         agents.worktree_root = wt_root.path().to_path_buf();
         agents.new_task = Some(NewTask {
@@ -3297,6 +4688,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
             model: "haiku".into(),
             plan: false,
             profile: None,
+            auto_pr: false,
             installed: vec![(AgentKind::Claude, Some(exe))],
             focus: false,
         });
@@ -3308,7 +4700,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
         assert_ne!(agents.tasks[0].worktree, agents.tasks[1].worktree);
         assert!(agents.tasks.iter().all(|t| t.model == "haiku"));
         assert!(agents.show_board);
-        for _ in 0..200 {
+        for _ in 0..800 {
             agents.poll();
             if !agents.any_running() {
                 break;
@@ -3319,6 +4711,105 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
             .tasks
             .iter()
             .all(|t| t.worktree.exists() && t.status == Status::Idle));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn auto_test_sends_failures_back_until_they_pass_and_checkpoints_each_turn() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        for a in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@example.com"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+        ] {
+            let out = git::run_git(
+                r,
+                &a.iter().map(|x| x.to_string()).collect::<Vec<_>>(),
+                None,
+            );
+            assert!(out.ok, "{}", out.text);
+        }
+        // a fake agent: first turn writes broken.txt; when told the tests failed, writes fixed.txt
+        let bin = tempfile::tempdir().unwrap();
+        let exe = bin.path().join("claude");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *'tests failed'*) echo ok > fixed.txt;; *) echo x > broken.txt;; esac\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = egui::Context::default();
+        let mut cfg = HashMap::new();
+        cfg.insert(
+            r.to_path_buf(),
+            workspace::RepoCfg {
+                test: "test -f fixed.txt".into(),
+                ..Default::default()
+            },
+        );
+        let mut agents = Agents::new(
+            &ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            cfg,
+            Vec::new(),
+        );
+        let wt_root = tempfile::tempdir().unwrap();
+        agents.worktree_root = wt_root.path().to_path_buf();
+        let id = agents.create(
+            NewTask {
+                repo: r.to_path_buf(),
+                repo_name: "demo".into(),
+                base: "main".into(),
+                prompt: "make it".into(),
+                kind: AgentKind::Claude,
+                also: Vec::new(),
+                copies: 1,
+                mode: StartMode::Chat,
+                run_commands: false,
+                model: String::new(),
+                plan: false,
+                profile: None,
+                auto_pr: true,
+                installed: Vec::new(),
+                focus: false,
+            },
+            exe,
+        );
+        agents.tasks[0].x.auto_test = true;
+        for _ in 0..400 {
+            agents.poll();
+            if !agents.any_running()
+                && agents.tasks[0]
+                    .log
+                    .iter()
+                    .any(|l| l.text.starts_with("✔ Tests pass"))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+        let log: Vec<&str> = t.log.iter().map(|l| l.text.as_str()).collect();
+        assert!(
+            log.iter().any(|l| l.starts_with("✗ Tests failed")),
+            "{log:#?}"
+        );
+        assert!(
+            log.iter().any(|l| l.starts_with("✔ Tests pass")),
+            "{log:#?}"
+        );
+        assert!(t.worktree.join("fixed.txt").exists());
+        // one checkpoint per message (the first one and the "tests failed" one)
+        assert_eq!(t.x.checkpoints.len(), 2, "{log:#?}");
+        // tests pass → Auto PR asks the app to push and open the pull request
+        let acts = agents.take_actions();
+        assert!(matches!(acts.as_slice(), [TaskAction::AutoPr { .. }]));
     }
 
     #[test]
@@ -3426,6 +4917,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
             mode: StartMode::Chat,
             launch: None,
             creating: None,
+            x: Extra::default(),
         };
         t.apply(Ev::SayDelta("Hel".into()));
         t.apply(Ev::SayDelta("lo".into()));
