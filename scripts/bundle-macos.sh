@@ -71,17 +71,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-if [[ -n "${MACOS_SIGN_IDENTITY:-}" ]]; then
-  codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$APP"
-  echo "Signed with: $MACOS_SIGN_IDENTITY"
-else
-  # Ad-hoc signature: required on Apple Silicon, and lets macOS remember Keychain access.
-  codesign --force --sign - "$APP"
-  echo "Ad-hoc signed (set MACOS_SIGN_IDENTITY for a Developer ID signature)"
-fi
-codesign --verify --strict "$APP"
-echo "Built $APP ($(lipo -archs "$APP/Contents/MacOS/foxgit"))"
-
 notarize() {
   local file=$1
   if [[ -n "${MACOS_NOTARY_PROFILE:-}" ]]; then
@@ -93,6 +82,28 @@ notarize() {
     return 1
   fi
 }
+
+if [[ -n "${MACOS_SIGN_IDENTITY:-}" ]]; then
+  codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$APP"
+  echo "Signed with: $MACOS_SIGN_IDENTITY"
+  # Notarize the app itself too and staple the ticket to it: FoxGit's updater (and anyone
+  # copying the app out of the .dmg) gets an app that opens without a network check.
+  ZIP=$(mktemp -d)/FoxGit.zip
+  ditto -c -k --keepParent "$APP" "$ZIP"
+  if notarize "$ZIP"; then
+    xcrun stapler staple "$APP"
+    echo "Notarized and stapled $APP"
+  else
+    echo "App not notarized (no notary credentials set)"
+  fi
+  rm -rf "$(dirname "$ZIP")"
+else
+  # Ad-hoc signature: required on Apple Silicon, and lets macOS remember Keychain access.
+  codesign --force --sign - "$APP"
+  echo "Ad-hoc signed (set MACOS_SIGN_IDENTITY for a Developer ID signature)"
+fi
+codesign --verify --strict "$APP"
+echo "Built $APP ($(lipo -archs "$APP/Contents/MacOS/foxgit"))"
 
 if [[ $DMG == 1 ]]; then
   OUT=target/release/FoxGit-${VERSION}-macos.dmg

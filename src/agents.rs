@@ -643,6 +643,8 @@ struct Extra {
     setup: Option<workspace::Setup>,
     /// The agent program this chat was started with (found again on the PATH after a restart).
     exe: Option<PathBuf>,
+    /// Its work goes onto this existing branch (see `PushTarget`).
+    push_to: Option<PushTarget>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -689,6 +691,8 @@ pub struct SavedTask {
     pr_opened: bool,
     #[serde(default)]
     fork_from: Option<String>,
+    #[serde(default)]
+    push_to: Option<PushTarget>,
 }
 
 /// One row of the sidebar's AGENTS section.
@@ -734,6 +738,15 @@ pub enum TaskAction {
         title: String,
     },
     Notify(String, bool),
+    /// Commit the agent's work and push it onto an existing branch of the remote (`PushTarget`).
+    PushTo {
+        repo: PathBuf,
+        worktree: PathBuf,
+        branch: String,
+        target: PushTarget,
+        message: String,
+        commit_first: bool,
+    },
     /// Commit + push the agent's branch, then open a draft pull request (Auto PR).
     AutoPr {
         repo: PathBuf,
@@ -829,6 +842,28 @@ struct NewTask {
     auto_pr: bool,
     installed: Vec<(AgentKind, Option<PathBuf>)>,
     focus: bool,
+    /// Push the work onto this existing branch (a pull request's) instead of opening a new PR.
+    target: Option<PushTarget>,
+}
+
+/// Where an agent chat's work goes instead of a new pull request: an existing branch on the
+/// remote — a pull request's head (Address review) or the branch whose CI failed (Fix with
+/// agent). The chat starts from `remote/branch`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PushTarget {
+    pub remote: String,
+    pub branch: String,
+    #[serde(default)]
+    pub pr: Option<u64>,
+}
+
+impl PushTarget {
+    fn label(&self) -> String {
+        match self.pr {
+            Some(n) => format!("Push to #{n}"),
+            None => format!("Push to {}", self.branch),
+        }
+    }
 }
 
 pub struct Agents {
@@ -934,6 +969,7 @@ impl Agents {
                         auto_pr: t.auto_pr,
                         pr_opened: t.pr_opened,
                         fork_from: t.fork_from,
+                        push_to: t.push_to,
                         run_cmd,
                         test_cmd,
                         ..Default::default()
@@ -994,6 +1030,7 @@ impl Agents {
                 auto_pr: t.x.auto_pr,
                 pr_opened: t.x.pr_opened,
                 fork_from: t.x.fork_from.clone(),
+                push_to: t.x.push_to.clone(),
             })
             .collect()
     }
@@ -1490,6 +1527,7 @@ impl Agents {
                 auto_pr: false,
                 installed: Vec::new(),
                 focus: false,
+                target: None,
             };
             let new = self.create(f, exe.clone());
             let g = *group.get_or_insert(new);
@@ -1554,6 +1592,16 @@ impl Agents {
 
     // ------------------------------------------------------------------ new task dialog
 
+    /// New chat that works on an existing branch of the remote and pushes back onto it.
+    pub fn open_new_on(&mut self, repo: &Path, repo_name: &str, prompt: &str, target: PushTarget) {
+        let base = format!("{}/{}", target.remote, target.branch);
+        self.open_new(repo, repo_name, &base, prompt);
+        if let Some(f) = &mut self.new_task {
+            f.auto_pr = false;
+            f.target = Some(target);
+        }
+    }
+
     /// Open the "New agent chat" dialog (`prompt` prefills the first message).
     pub fn open_new(&mut self, repo: &Path, repo_name: &str, base: &str, prompt: &str) {
         let installed: Vec<_> = AgentKind::ALL.iter().map(|k| (*k, k.find())).collect();
@@ -1586,6 +1634,7 @@ impl Agents {
             auto_pr: prompt.starts_with("Resolve GitHub issue #"),
             installed,
             focus: true,
+            target: None,
         });
     }
 
@@ -1887,6 +1936,7 @@ impl Agents {
             auto_pr: d.auto_pr,
             installed,
             focus: true,
+            target: None,
         });
     }
 
@@ -2073,6 +2123,7 @@ impl Agents {
                     auto_pr: f.auto_pr && total == 1,
                     installed: Vec::new(),
                     focus: false,
+                    target: f.target.clone(),
                 };
                 let id = self.create(one, exe.clone());
                 if total > 1 {
@@ -2352,6 +2403,7 @@ impl Agents {
             x: Extra {
                 exe: Some(exe.clone()),
                 auto_pr: f.auto_pr,
+                push_to: f.target.clone(),
                 test_cmd: cfg.test.clone(),
                 run_cmd: cfg.run.clone(),
                 setup,
@@ -2882,7 +2934,7 @@ impl Agents {
                                 });
                             }
                         });
-                        ui.add_enabled_ui(!running && has_work && t.status != Status::Merged, |ui| {
+                        ui.add_enabled_ui(!running && has_work && t.status != Status::Merged && t.x.push_to.is_none(), |ui| {
                             let merge = theme::primary_button(ui, &format!("Merge into {}", t.base), true)
                                 .on_hover_text("Commit the agent's changes on its branch, then merge the branch");
                             if merge.clicked() {
@@ -2896,19 +2948,44 @@ impl Agents {
                                 }
                             });
                         });
-                        let push = t.push_action();
-                        ui.add_enabled_ui(!running && has_work && push.is_some(), |ui| {
-                            let r = ui.button("Push & PR").on_hover_text(if push.is_some() {
-                                "Commit the agent's work, push its branch and open a pull request"
-                            } else {
-                                "Add a remote to this repository first"
-                            });
-                            if r.clicked() {
-                                if let Some(a) = push {
-                                    out.push(a);
+                        if let Some(target) = t.x.push_to.clone() {
+                            ui.add_enabled_ui(!running && has_work, |ui| {
+                                let r = ui
+                                    .button(RichText::new(format!("⬆ {}", target.label())).strong())
+                                    .on_hover_text(format!(
+                                        "Commit the agent's work and push it onto {}/{}",
+                                        target.remote, target.branch
+                                    ));
+                                if r.clicked() {
+                                    out.push(TaskAction::PushTo {
+                                        repo: t.repo.clone(),
+                                        worktree: t.worktree.clone(),
+                                        branch: t.branch.clone(),
+                                        message: format!(
+                                            "{}\n\nDone with {} in FoxGit.\n",
+                                            t.title,
+                                            t.kind.name()
+                                        ),
+                                        commit_first: t.uncommitted() > 0,
+                                        target,
+                                    });
                                 }
-                            }
-                        });
+                            });
+                        } else {
+                            let push = t.push_action();
+                            ui.add_enabled_ui(!running && has_work && push.is_some(), |ui| {
+                                let r = ui.button("Push & PR").on_hover_text(if push.is_some() {
+                                    "Commit the agent's work, push its branch and open a pull request"
+                                } else {
+                                    "Add a remote to this repository first"
+                                });
+                                if r.clicked() {
+                                    if let Some(a) = push {
+                                        out.push(a);
+                                    }
+                                }
+                            });
+                        }
                         ui.add_enabled_ui(t.worktree_ready, |ui| {
                             if ui.button("Open as tab").on_hover_text("Open the agent's copy as a repository tab — stage, discard or edit like any repository").clicked() {
                                 out.push(TaskAction::Review(t.worktree.clone()));
@@ -4564,6 +4641,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
                 auto_pr: false,
                 installed: Vec::new(),
                 focus: false,
+                target: None,
             },
             exe.clone(),
         );
@@ -4691,6 +4769,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
             auto_pr: false,
             installed: vec![(AgentKind::Claude, Some(exe))],
             focus: false,
+            target: None,
         });
         agents.start_new();
         assert_eq!(agents.tasks.len(), 2);
@@ -4778,6 +4857,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
                 auto_pr: true,
                 installed: Vec::new(),
                 focus: false,
+                target: None,
             },
             exe,
         );

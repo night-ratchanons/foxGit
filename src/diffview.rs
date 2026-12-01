@@ -196,6 +196,15 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
                         }
                     }
                 }
+                if ui
+                    .button("History")
+                    .on_hover_text(
+                        "Every commit that changed this file, and Blame: who changed each line",
+                    )
+                    .clicked()
+                {
+                    actions.push(Action::FileHistory(path.clone(), false));
+                }
                 ui.separator();
                 if ui.small_button("+").on_hover_text("More context").clicked() {
                     tab.context_lines = (tab.context_lines + 3).min(100);
@@ -495,6 +504,35 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
                     LineKind::Meta => ("", weak),
                 };
                 let text = format!("{prefix}{}", line.text.replace('\t', "    "));
+                // word diff: what changed inside the line
+                if let Some(ranges) = diff.words.get(i).filter(|r| !r.is_empty()) {
+                    let strong = if line.kind == LineKind::Added {
+                        alpha(pl.green, if dark { 0.38 } else { 0.30 })
+                    } else {
+                        alpha(pl.red, if dark { 0.38 } else { 0.30 })
+                    };
+                    let x_at = |byte: usize| {
+                        let before = format!(
+                            "{prefix}{}",
+                            line.text.get(..byte).unwrap_or("").replace('\t', "    ")
+                        );
+                        painter
+                            .layout_no_wrap(before, font.clone(), Color32::WHITE)
+                            .size()
+                            .x
+                    };
+                    for r in ranges {
+                        let (x0, x1) = (x_at(r.start), x_at(r.end));
+                        painter.rect_filled(
+                            Rect::from_min_max(
+                                pos2(rect.left() + gutter + x0, rect.top() + 1.0),
+                                pos2(rect.left() + gutter + x1, rect.bottom() - 1.0),
+                            ),
+                            2.0,
+                            strong,
+                        );
+                    }
+                }
                 painter.text(
                     pos2(rect.left() + gutter, rect.center().y),
                     egui::Align2::LEFT_CENTER,

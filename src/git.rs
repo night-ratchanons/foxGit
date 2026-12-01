@@ -176,6 +176,8 @@ pub struct FileDiff {
     pub truncated: bool,
     pub added: usize,
     pub removed: usize,
+    /// Per line: byte ranges of `text` that changed against its paired line (word diff).
+    pub words: Vec<Vec<std::ops::Range<usize>>>,
 }
 
 impl FileDiff {
@@ -717,6 +719,7 @@ impl Repo {
         if let Some(last) = fd.hunks.last_mut() {
             last.end = fd.lines.len();
         }
+        fd.words = crate::wordiff::for_lines(&fd.lines);
         if let Err(err) = res {
             if !stopped {
                 return Err(e(err));
@@ -754,6 +757,46 @@ pub struct CmdOutput {
 }
 
 /// Run `git <args>` inside `dir`, optionally feeding `stdin`.
+/// Split a command line like a shell does (quotes, backslash escapes), for the Git console.
+pub fn split_args(s: &str) -> std::result::Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut have = false;
+    let mut quote: Option<char> = None;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                have = true;
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some('\''), c) => cur.push(c),
+            (_, '\\') => match chars.next() {
+                Some(n) => cur.push(n),
+                None => return Err("A line can't end with \\".into()),
+            },
+            (None, c) if c.is_whitespace() => {
+                if have {
+                    out.push(std::mem::take(&mut cur));
+                    have = false;
+                }
+            }
+            (_, c) => {
+                cur.push(c);
+                have = true;
+            }
+        }
+    }
+    if quote.is_some() {
+        return Err("A quote isn't closed".into());
+    }
+    if have {
+        out.push(cur);
+    }
+    Ok(out)
+}
+
 pub fn run_git(dir: &Path, args: &[String], stdin: Option<&[u8]>) -> CmdOutput {
     run_git_ext(dir, args, stdin, false)
 }
@@ -837,7 +880,7 @@ pub fn run_git_ext(
 }
 
 /// A write operation, executed on a background thread.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Op {
     Stage(Vec<String>),
     StageAll,
@@ -935,6 +978,9 @@ pub enum Op {
         remote: String,
         message: String,
         commit_first: bool,
+        /// Push onto this branch of the remote (a pull request's head) instead of a branch of
+        /// the same name.
+        dest: Option<String>,
     },
     /// Bring the base branch's new commits into an agent's worktree (`git merge <base>`).
     AgentSync {
@@ -953,6 +999,37 @@ pub enum Op {
         worktree: String,
         branch: String,
         delete_branch: bool,
+    },
+    /// A command typed in the Git console (`git <args>`).
+    Raw(Vec<String>),
+    /// `git rebase -i <base>` with this todo (`{MSG0}` … = files holding `messages`).
+    RebaseInteractive {
+        base: String,
+        todo: String,
+        messages: Vec<String>,
+    },
+    /// Recreate deleted branches at their old tips (Undo).
+    RestoreBranches(Vec<(String, String)>),
+    /// Delete several local branches (`-D`: squash-merged ones aren't "merged" to git).
+    DeleteBranches(Vec<String>),
+    /// Delete branches on a remote.
+    DeleteRemoteBranches {
+        remote: String,
+        names: Vec<String>,
+    },
+    /// Restack stacked pull requests: rebase the commits of `top` after `upstream` onto `onto`
+    /// with `--update-refs` (local branches in between move along), then force-push `push` with
+    /// lease. Ends on `top`.
+    Restack {
+        remote: String,
+        top: String,
+        onto: String,
+        upstream: String,
+        /// Fetch this pull request's head first (a merged parent whose branch may be gone).
+        fetch_pr: Option<u64>,
+        /// Local branches to create from the remote's first.
+        create: Vec<String>,
+        push: Vec<String>,
     },
     /// Fetch pull request `number` from GitHub into the local branch `pr/<number>` and switch to it.
     CheckoutPr {
@@ -1079,10 +1156,33 @@ impl Op {
                 format!("{} {branch}", if *squash { "Squash" } else { "Merge" })
             }
             Op::AgentCleanup { branch, .. } => format!("Discard {branch}"),
+            Op::AgentPush {
+                branch,
+                dest: Some(d),
+                remote,
+                ..
+            } => format!("Push {branch} to {remote}/{d}"),
             Op::AgentPush { branch, .. } => format!("Push {branch}"),
             Op::AgentSync { base, .. } => format!("Update agent's copy from {base}"),
             Op::AgentRestore { .. } => "Restore agent's copy to a checkpoint".into(),
             Op::CheckoutPr { number, .. } => format!("Checkout pull request #{number}"),
+            Op::Restack { top, onto, .. } => format!("Restack {top} onto {onto}"),
+            Op::RebaseInteractive { base, .. } => {
+                format!("Interactive rebase onto {}", &base[..7.min(base.len())])
+            }
+            Op::Raw(args) => format!("git {}", args.join(" ")),
+            Op::RestoreBranches(list) => match list.len() {
+                1 => format!("Restore branch {}", list[0].0),
+                n => format!("Restore {n} branches"),
+            },
+            Op::DeleteBranches(names) => match names.len() {
+                1 => format!("Delete branch {}", names[0]),
+                n => format!("Delete {n} branches"),
+            },
+            Op::DeleteRemoteBranches { remote, names } => match names.len() {
+                1 => format!("Delete {remote}/{}", names[0]),
+                n => format!("Delete {n} branches on {remote}"),
+            },
             Op::ResolveWith { paths, theirs } => format!(
                 "Resolve {} file(s) using {}",
                 paths.len(),
@@ -1297,6 +1397,7 @@ impl Op {
                 remote,
                 message,
                 commit_first,
+                dest,
             } => {
                 let mut v = Vec::new();
                 if *commit_first {
@@ -1306,7 +1407,17 @@ impl Op {
                         Some(message.clone().into_bytes()),
                     ));
                 }
-                v.push((s(&["push", "-u", remote, branch]), None));
+                match dest {
+                    Some(d) => v.push((
+                        s(&[
+                            "push",
+                            remote,
+                            &format!("refs/heads/{branch}:refs/heads/{d}"),
+                        ]),
+                        None,
+                    )),
+                    None => v.push((s(&["push", "-u", remote, branch]), None)),
+                }
                 v
             }
             Op::AgentSync { worktree, base } => {
@@ -1335,6 +1446,100 @@ impl Op {
                 let mut v = vec![(s(&["worktree", "remove", "--force", worktree]), None)];
                 if *delete_branch {
                     v.push((s(&["branch", "-D", branch]), None));
+                }
+                v
+            }
+            Op::Raw(args) => vec![(args.clone(), None)],
+            Op::RebaseInteractive {
+                base,
+                todo,
+                messages,
+            } => {
+                // the files stay: a rebase stopped on a conflict still needs them on Continue
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let tmp = std::env::temp_dir()
+                    .join(format!("foxgit-rebase-{}-{nanos}", std::process::id()));
+                let quote =
+                    |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
+                let mut text = todo.clone();
+                let written = std::fs::create_dir_all(&tmp).and_then(|_| {
+                    for (i, m) in messages.iter().enumerate() {
+                        let f = tmp.join(format!("msg{i}.txt"));
+                        std::fs::write(&f, format!("{}\n", m.trim_end()))?;
+                        text = text.replace(&format!("{{MSG{i}}}"), &quote(&f));
+                    }
+                    std::fs::write(tmp.join("todo"), &text)
+                });
+                if let Err(e) = written {
+                    return CmdOutput {
+                        ok: false,
+                        text: format!("Could not write the rebase plan: {e}"),
+                    };
+                }
+                vec![(
+                    vec![
+                        "-c".into(),
+                        format!("sequence.editor=cp {}", quote(&tmp.join("todo"))),
+                        "rebase".into(),
+                        "-i".into(),
+                        "--autostash".into(),
+                        base.clone(),
+                    ],
+                    None,
+                )]
+            }
+            Op::RestoreBranches(list) => list
+                .iter()
+                .map(|(name, sha)| (s(&["branch", name, sha]), None))
+                .collect(),
+            Op::DeleteBranches(names) => {
+                let mut c = s(&["branch", "-D"]);
+                c.extend(names.iter().cloned());
+                vec![(c, None)]
+            }
+            Op::DeleteRemoteBranches { remote, names } => {
+                let mut c = s(&["push", remote, "--delete"]);
+                c.extend(names.iter().cloned());
+                vec![(c, None)]
+            }
+            Op::Restack {
+                remote,
+                top,
+                onto,
+                upstream,
+                fetch_pr,
+                create,
+                push,
+            } => {
+                let mut v = Vec::new();
+                if let Some(n) = fetch_pr {
+                    v.push((s(&["fetch", remote, &format!("pull/{n}/head")]), None));
+                }
+                for b in create {
+                    v.push((s(&["branch", "--track", b, &format!("{remote}/{b}")]), None));
+                }
+                v.push((
+                    s(&[
+                        "rebase",
+                        "--autostash",
+                        "--update-refs",
+                        "--onto",
+                        onto,
+                        upstream,
+                        top,
+                    ]),
+                    None,
+                ));
+                if !push.is_empty() {
+                    let mut c = s(&["push", "--force-with-lease", remote]);
+                    c.extend(
+                        push.iter()
+                            .map(|b| format!("refs/heads/{b}:refs/heads/{b}")),
+                    );
+                    v.push((c, None));
                 }
                 v
             }
@@ -1851,6 +2056,7 @@ mod tests {
             remote: "origin".into(),
             message: "Agent work\n".into(),
             commit_first: true,
+            dest: None,
         }
         .run(d);
         assert!(out.ok, "{}", out.text);
@@ -1858,6 +2064,169 @@ mod tests {
         assert_eq!(remote.trim(), "Agent work");
         let up = git_out(d, &["rev-parse", "--abbrev-ref", "agent/push@{upstream}"]);
         assert_eq!(up.trim(), "origin/agent/push");
+    }
+
+    /// Address review / Fix CI: the agent starts from origin/<pr branch> and pushes onto it.
+    #[test]
+    fn agent_push_onto_an_existing_remote_branch() {
+        let t = setup();
+        let d = t.path();
+        let bare = tempfile::tempdir().unwrap();
+        git(bare.path(), &["init", "-q", "--bare"]);
+        let url = bare.path().display().to_string();
+        git(d, &["remote", "add", "origin", &url]);
+        git(d, &["push", "-q", "origin", "main:feature/pr"]);
+        git(d, &["fetch", "-q", "origin"]);
+        let wt_dir = tempfile::tempdir().unwrap();
+        let wt = wt_dir.path().join("task");
+        let wts = wt.display().to_string();
+        git(
+            d,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "agent/fix",
+                &wts,
+                "origin/feature/pr",
+            ],
+        );
+        fs::write(wt.join("fix.txt"), "fixed\n").unwrap();
+        let op = Op::AgentPush {
+            worktree: wts,
+            branch: "agent/fix".into(),
+            remote: "origin".into(),
+            message: "Address review\n".into(),
+            commit_first: true,
+            dest: Some("feature/pr".into()),
+        };
+        assert_eq!(op.title(), "Push agent/fix to origin/feature/pr");
+        let out = op.run(d);
+        assert!(out.ok, "{}", out.text);
+        let remote = git_out(bare.path(), &["log", "-1", "--format=%s", "feature/pr"]);
+        assert_eq!(remote.trim(), "Address review");
+        // no agent/fix branch on the remote, no upstream set
+        assert!(git_out(bare.path(), &["branch", "--list", "agent/fix"])
+            .trim()
+            .is_empty());
+    }
+
+    #[test]
+    fn restack_after_the_parent_was_squash_merged() {
+        let t = setup();
+        let d = t.path();
+        let bare = tempfile::tempdir().unwrap();
+        git(bare.path(), &["init", "-q", "--bare"]);
+        git(
+            d,
+            &[
+                "remote",
+                "add",
+                "origin",
+                &bare.path().display().to_string(),
+            ],
+        );
+        // main ← part-1 ← part-2 ← part-3
+        for (b, from) in [
+            ("part-1", "main"),
+            ("part-2", "part-1"),
+            ("part-3", "part-2"),
+        ] {
+            git(d, &["checkout", "-q", "-b", b, from]);
+            fs::write(d.join(format!("{b}.txt")), format!("{b}\n")).unwrap();
+            git(d, &["add", "."]);
+            git(d, &["commit", "-q", "-m", b]);
+        }
+        git(
+            d,
+            &["push", "-q", "origin", "main", "part-1", "part-2", "part-3"],
+        );
+        git(d, &["fetch", "-q", "origin"]);
+        let old_part1 = git_out(d, &["rev-parse", "part-1"]).trim().to_string();
+        // part-1 is squash-merged on the remote's main
+        git(d, &["checkout", "-q", "main"]);
+        git(d, &["merge", "-q", "--squash", "part-1"]);
+        git(d, &["commit", "-q", "-m", "Part 1 (#1)"]);
+        git(d, &["push", "-q", "origin", "main"]);
+        git(d, &["fetch", "-q", "origin"]);
+        // part-2 has no local branch (created from the remote's)
+        git(d, &["branch", "-D", "part-2"]);
+        let op = Op::Restack {
+            remote: "origin".into(),
+            top: "part-3".into(),
+            onto: "origin/main".into(),
+            upstream: old_part1,
+            fetch_pr: None,
+            create: vec!["part-2".into()],
+            push: vec!["part-2".into(), "part-3".into()],
+        };
+        assert_eq!(op.title(), "Restack part-3 onto origin/main");
+        let out = op.run(d);
+        if out.text.contains("update-refs") && !out.ok {
+            return; // git < 2.38
+        }
+        assert!(out.ok, "{}", out.text);
+        let log = |r: &str| git_out(bare.path(), &["log", "--format=%s", r]);
+        assert_eq!(
+            log("part-3").lines().take(4).collect::<Vec<_>>(),
+            ["part-3", "part-2", "Part 1 (#1)", "Merge branch 'feature'"]
+        );
+        assert_eq!(
+            log("part-2").lines().take(2).collect::<Vec<_>>(),
+            ["part-2", "Part 1 (#1)"]
+        );
+        assert_eq!(git_out(d, &["branch", "--show-current"]).trim(), "part-3");
+    }
+
+    #[test]
+    fn interactive_rebase_reorders_squashes_rewords_and_drops() {
+        let t = setup();
+        let d = t.path();
+        let base = git_out(d, &["rev-parse", "HEAD"]).trim().to_string();
+        for n in ["one", "two", "three", "four"] {
+            fs::write(d.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+            git(d, &["add", "."]);
+            git(d, &["commit", "-q", "-m", n]);
+        }
+        let repo = git2::Repository::open(d).unwrap();
+        let mut rows = crate::rebase::rows(&repo, git2::Oid::from_str(&base).unwrap()).unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.message.as_str()).collect::<Vec<_>>(),
+            ["one", "two", "three", "four"]
+        );
+        // four first, three fixed up into it with a new message, two dropped, one kept
+        rows.swap(0, 3); // four two three one
+        rows.swap(1, 2); // four three two one
+        rows[0].new_message = Some("Four and three".into());
+        rows[1].act = crate::rebase::Act::Fixup;
+        rows[2].act = crate::rebase::Act::Drop;
+        let (todo, messages) = crate::rebase::todo(&rows).unwrap();
+        let out = Op::RebaseInteractive {
+            base: base.clone(),
+            todo,
+            messages,
+        }
+        .run(d);
+        assert!(out.ok, "{}", out.text);
+        let log = git_out(d, &["log", "--format=%s", &format!("{base}..HEAD")]);
+        assert_eq!(log.lines().collect::<Vec<_>>(), ["one", "Four and three"]);
+        assert!(!d.join("two.txt").exists());
+        assert!(d.join("three.txt").exists() && d.join("four.txt").exists());
+    }
+
+    #[test]
+    fn splits_console_lines() {
+        assert_eq!(
+            split_args(r#"commit -m "fix: the login page" --author='A B <a@b>'"#).unwrap(),
+            ["commit", "-m", "fix: the login page", "--author=A B <a@b>"]
+        );
+        assert_eq!(split_args(r"log a\ b").unwrap(), ["log", "a b"]);
+        assert_eq!(split_args("  status  ").unwrap(), ["status"]);
+        assert_eq!(split_args(r#"commit -m """#).unwrap(), ["commit", "-m", ""]);
+        assert!(split_args("log 'oops").is_err());
+        let t = setup();
+        let out = Op::Raw(split_args("log --format=%s -1").unwrap()).run(t.path());
+        assert!(out.ok && out.text.contains("Merge branch"), "{}", out.text);
     }
 
     #[test]

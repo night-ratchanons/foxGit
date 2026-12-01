@@ -5,6 +5,82 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+### New
+- **GitHub Actions** (GitHub mode → Actions, or ⌘K → "Actions"): the repository's workflow runs
+  (filter by workflow, branch or text; refreshed while something runs), a run's jobs and steps,
+  and each job's log split by step like on github.com — failed step opened at the first error,
+  folded groups, colours, find, times, copy. **Re-run** all jobs, failed jobs or one job,
+  **Cancel**, **Run workflow** (workflow_dispatch, with a form for the workflow's inputs read from
+  its file at the chosen branch), **download artifacts**, and **✨ Fix with agent** — an agent
+  chat that starts with the failing step and the end of its log.
+- **CI after a push**: FoxGit watches the GitHub Actions runs of what you pushed and tells you
+  (a system notification when it's in the background) when CI passes or fails.
+- CI checks of a pull request or of a commit in History have **Open**: the run's jobs and log
+  inside FoxGit.
+- **GitHub inbox** (Projects → Inbox, or 📥 in the toolbar with the number of reviews waiting):
+  pull requests waiting for your review, your own open pull requests with CI / review /
+  conflict badges, and what's assigned to you — from every repository of every connected
+  account. A click opens it in FoxGit when you have the repository (or clone it). A new review
+  request shows a notification.
+- **Inline review** on a pull request's Files tab: line numbers, review conversations under the
+  lines they're about (reply, **Resolve** / Unresolve, resolved ones folded), **＋ comment on any
+  line**, outdated comments per file; the Conversation tab lists the unresolved ones.
+- **✨ Address review**: an agent works through the unresolved review comments on the pull
+  request's own branch, and **Push to #n** puts its commits on the pull request. ✨ Fix with
+  agent on a failed CI run works the same way on the run's branch.
+- **Releases** (GitHub mode → Releases, or ⌘K → "Releases"): the repository's releases with
+  their notes, files (download, copy link, attach, remove) and the commits since the previous
+  release. **New release** suggests the next version (patch / minor / major after the last
+  release), ✨ **Generate notes** asks GitHub for them (merged pull requests, new contributors),
+  **From CHANGELOG.md** takes the version's section (or Unreleased), and it can be a draft, a
+  pre-release or the latest. Publishing creates the tag on GitHub and FoxGit fetches it.
+- **Stacked pull requests**: pull requests based on another one's branch are listed under it, and
+  a pull request in a stack shows the whole chain (main ← #12 ← #13 ← #14) with the branches
+  that are behind the one under them. **Restack** rebases the stack (`git rebase
+  --update-refs`, uncommitted changes stashed) and force-pushes it with `--force-with-lease`;
+  when the pull request under it was squash-merged, **Retarget & restack** points it at the
+  default branch and drops the merged commits. It refuses when a local branch is behind its
+  remote (a force-push would drop commits). A new pull request from a branch built on another
+  open pull request's branch is based on it ("stacked on #12").
+- **Commit & push guard**: before a commit or a push FoxGit looks at what's going out — API keys
+  and tokens in added lines (AWS, GitHub, GitLab, OpenAI, Anthropic, Google, Slack, Stripe,
+  npm, private keys), `.env` / key / credential files, files over 50 MB (GitHub rejects them
+  over 100 MB) and pushes straight to a protected branch — and asks first. Secrets are shown
+  masked; a line with `foxgit:allow` is skipped. Settings → Safety turns it off or sets the
+  protected branches (`main, release/*`).
+- **Clean up branches** (Branches → Clean up branches…, or ⌘K): local branches merged into the
+  default branch or whose upstream is gone (squash-merged pull requests) are picked; ones with
+  no commit for 90 days are listed too, and so are the remote's merged branches (never picked by
+  default). One click deletes them. The current, default, protected and agent branches and
+  branches checked out in a worktree are never offered.
+- **Undo** (⌘Z, Repository → Undo, ⌘K): undoes the last thing — a commit (its changes stay
+  staged), an amend, a merge, a rebase, a pull, a reset, a cherry-pick, switching branches, or
+  deleting branches — after saying exactly which git command it runs, and warns when the commit
+  is already on the remote. **Undo history…** lists everything HEAD went through (the reflog,
+  in words) with **Move here** (`reset --keep`, never overwrites uncommitted changes) and **New
+  branch here…** to recover lost commits.
+- **File history & blame** (History in the diff header): every commit that changed the
+  file — following renames — with its diff, and who last changed each line and when (coloured
+  by age; click a line for its commit).
+- **Interactive rebase** (History → right-click a commit → Interactive rebase…): the commits after
+  it, oldest first — reorder them, pick / squash / fixup / drop, and double-click a message to
+  reword it — then a real `git rebase -i` runs with that plan (uncommitted changes stashed and
+  put back; conflicts stop with Continue / Abort as usual). It asks first when the commits are
+  already on the remote.
+- **Word-level diff**: inside a changed line, the words that changed are highlighted (removed
+  lines paired with the added lines that replace them; works for Thai and other scripts).
+- **Live refresh**: FoxGit watches the open project's files — saving in your editor shows up in
+  Changes right away, and a commit or checkout made in a terminal refreshes History (ignored
+  files such as build output are skipped).
+- **Pick several files** in Staged / Unstaged (⌘/Ctrl-click, Shift-click for a range) and stage,
+  unstage or discard them together (bar above the list, or right-click).
+- **Git console** (📋 in the toolbar, or ⌘K): every git command FoxGit runs with its output —
+  per project, failed ones open, filter, copy — and a line to run your own `git …` in the open
+  project (↑ for the last one).
+- **Conflict radar** (Changes): a warning when files you changed — uncommitted, or committed on
+  your branch since the default branch — are also changed by other open pull requests, with
+  links to them, so you can talk before it turns into a merge conflict.
+
 ## [0.2.0] - 2026-11-27
 
 ### Highlights
@@ -16,6 +92,14 @@ into the GitHub Release notes.
 - **Everything in one window**: conflict resolution, a run panel for the project's scripts,
   search in files, a command palette (⌘K), settings, a dashboard of all projects, quick edit,
   single-instance, and CI status on commits.
+- **Easier install**: one command installs or updates FoxGit (`install.sh` for macOS / Linux,
+  `install.ps1` for Windows; checks SHA-256, no "unidentified developer" prompt on macOS), and a
+  Windows **Setup .exe** (no admin needed, Start menu, uninstall in Settings → Apps, optional
+  "Open in FoxGit" on the folder right-click menu).
+- **Automatic updates**: a new version downloads in the background, is checked (SHA-256, an
+  optional minisign signature, and on macOS the code signature / Developer ID team), and installs
+  when you quit — or right away with **Restart to update**. Settings → Updates turns it off.
+  `FOXGIT_UPDATE_URL` points FoxGit at an in-house mirror.
 
 ### New: everything in one window
 - **GitHub mode** (new rail button): the repository's **pull requests** and **issues**, open or

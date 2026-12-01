@@ -389,6 +389,618 @@ pub fn checks(token: &str, slug: &str, sha: &str) -> Result<Vec<Check>, ApiError
     Ok(out)
 }
 
+// ---------------------------------------------------------------------------
+// GitHub Actions
+// ---------------------------------------------------------------------------
+
+/// One workflow run.
+#[derive(Clone, Debug, Deserialize)]
+pub struct WorkflowRun {
+    pub id: u64,
+    /// The workflow's name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// What GitHub shows as the run's title (commit subject, PR title …).
+    #[serde(default)]
+    pub display_title: String,
+    pub run_number: u64,
+    #[serde(default)]
+    pub run_attempt: Option<u64>,
+    #[serde(default)]
+    pub event: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub conclusion: Option<String>,
+    #[serde(default)]
+    pub head_branch: Option<String>,
+    pub head_sha: String,
+    pub html_url: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub run_started_at: Option<String>,
+    #[serde(default)]
+    pub actor: Option<Who>,
+    /// `.github/workflows/ci.yml`
+    #[serde(default)]
+    pub path: String,
+}
+
+impl WorkflowRun {
+    pub fn state(&self) -> RunState {
+        RunState::of(self.status.as_deref(), self.conclusion.as_deref())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Job {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub conclusion: Option<String>,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub completed_at: Option<String>,
+    #[serde(default)]
+    pub html_url: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<Step>,
+    #[serde(default)]
+    pub runner_name: Option<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+}
+
+impl Job {
+    pub fn state(&self) -> RunState {
+        RunState::of(self.status.as_deref(), self.conclusion.as_deref())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Step {
+    pub name: String,
+    pub number: u64,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub conclusion: Option<String>,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub completed_at: Option<String>,
+}
+
+impl Step {
+    pub fn state(&self) -> RunState {
+        RunState::of(self.status.as_deref(), self.conclusion.as_deref())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Workflow {
+    pub id: u64,
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Artifact {
+    pub name: String,
+    #[serde(default)]
+    pub size_in_bytes: u64,
+    #[serde(default)]
+    pub expired: bool,
+    pub archive_download_url: String,
+}
+
+/// Where a run / job / step is, from GitHub's `status` + `conclusion`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunState {
+    Queued,
+    Running,
+    Success,
+    Failure,
+    Cancelled,
+    Skipped,
+    Neutral,
+}
+
+impl RunState {
+    pub fn of(status: Option<&str>, conclusion: Option<&str>) -> Self {
+        match (status.unwrap_or(""), conclusion) {
+            ("completed", Some("success")) => RunState::Success,
+            (
+                "completed",
+                Some("failure" | "timed_out" | "startup_failure" | "action_required"),
+            ) => RunState::Failure,
+            ("completed", Some("cancelled")) => RunState::Cancelled,
+            ("completed", Some("skipped")) => RunState::Skipped,
+            ("completed", _) => RunState::Neutral,
+            ("in_progress", _) => RunState::Running,
+            // queued, waiting, requested, pending
+            _ => RunState::Queued,
+        }
+    }
+
+    pub fn done(self) -> bool {
+        !matches!(self, RunState::Queued | RunState::Running)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RunState::Queued => "Queued",
+            RunState::Running => "In progress",
+            RunState::Success => "Success",
+            RunState::Failure => "Failed",
+            RunState::Cancelled => "Cancelled",
+            RunState::Skipped => "Skipped",
+            RunState::Neutral => "Neutral",
+        }
+    }
+}
+
+/// Percent-encode a query-string value (branch names may hold `#`, `+`, `&` …).
+pub fn query_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Workflow runs, newest first: of one workflow and/or branch / commit when given.
+pub fn list_runs(
+    token: &str,
+    slug: &str,
+    workflow: Option<u64>,
+    branch: Option<&str>,
+    head_sha: Option<&str>,
+    per_page: u32,
+) -> Result<Vec<WorkflowRun>, ApiError> {
+    #[derive(Deserialize)]
+    struct R {
+        workflow_runs: Vec<WorkflowRun>,
+    }
+    let mut path = match workflow {
+        Some(id) => format!("/repos/{slug}/actions/workflows/{id}/runs?per_page={per_page}"),
+        None => format!("/repos/{slug}/actions/runs?per_page={per_page}"),
+    };
+    if let Some(b) = branch {
+        path.push_str(&format!("&branch={}", query_escape(b)));
+    }
+    if let Some(s) = head_sha {
+        path.push_str(&format!("&head_sha={}", query_escape(s)));
+    }
+    json::<R>(&api_get(token, &path)?).map(|r| r.workflow_runs)
+}
+
+pub fn get_run(token: &str, slug: &str, id: u64) -> Result<WorkflowRun, ApiError> {
+    json(&api_get(
+        token,
+        &format!("/repos/{slug}/actions/runs/{id}"),
+    )?)
+}
+
+pub fn list_workflows(token: &str, slug: &str) -> Result<Vec<Workflow>, ApiError> {
+    #[derive(Deserialize)]
+    struct R {
+        workflows: Vec<Workflow>,
+    }
+    json::<R>(&api_get(
+        token,
+        &format!("/repos/{slug}/actions/workflows?per_page=100"),
+    )?)
+    .map(|r| r.workflows)
+}
+
+/// The jobs of a run's latest attempt.
+pub fn run_jobs(token: &str, slug: &str, id: u64) -> Result<Vec<Job>, ApiError> {
+    #[derive(Deserialize)]
+    struct R {
+        jobs: Vec<Job>,
+    }
+    let mut all = Vec::new();
+    for page in 1..=5 {
+        let batch = json::<R>(&api_get(
+            token,
+            &format!("/repos/{slug}/actions/runs/{id}/jobs?per_page=100&page={page}"),
+        )?)?
+        .jobs;
+        let len = batch.len();
+        all.extend(batch);
+        if len < 100 {
+            break;
+        }
+    }
+    Ok(all)
+}
+
+pub fn run_artifacts(token: &str, slug: &str, id: u64) -> Result<Vec<Artifact>, ApiError> {
+    #[derive(Deserialize)]
+    struct R {
+        artifacts: Vec<Artifact>,
+    }
+    json::<R>(&api_get(
+        token,
+        &format!("/repos/{slug}/actions/runs/{id}/artifacts?per_page=100"),
+    )?)
+    .map(|r| r.artifacts)
+}
+
+/// GET with the token, following GitHub's redirect to the file (job logs, artifacts). ureq
+/// doesn't send the Authorization header on to the storage host.
+fn get_file(
+    token: &str,
+    url: &str,
+    timeout: Duration,
+    accept: &str,
+) -> Result<ureq::http::Response<ureq::Body>, ApiError> {
+    let a: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .user_agent("FoxGit")
+        .build()
+        .into();
+    let mut r = a
+        .get(url)
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("Accept", accept)
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .call()
+        .map_err(net)?;
+    let status = r.status().as_u16();
+    if (200..300).contains(&status) {
+        return Ok(r);
+    }
+    let body = r
+        .body_mut()
+        .with_config()
+        .limit(1 << 20)
+        .read_to_string()
+        .unwrap_or_default();
+    Err(match status {
+        401 => ApiError::Auth(
+            "GitHub rejected the token (401) — it may have expired or been revoked".into(),
+        ),
+        404 => ApiError::Other("Not available (yet) on GitHub (HTTP 404)".into()),
+        410 => ApiError::Other("GitHub no longer keeps it — it expired (HTTP 410)".into()),
+        _ => ApiError::Other(format!("GitHub: {} (HTTP {status})", error_message(&body))),
+    })
+}
+
+/// The plain-text log of a finished job.
+pub fn job_log(token: &str, slug: &str, job_id: u64) -> Result<String, ApiError> {
+    let mut r = get_file(
+        token,
+        &format!("{API}/repos/{slug}/actions/jobs/{job_id}/logs"),
+        Duration::from_secs(120),
+        JSON_ACCEPT,
+    )?;
+    let bytes = r
+        .body_mut()
+        .with_config()
+        .limit(128 << 20)
+        .read_to_vec()
+        .map_err(|e| ApiError::Other(format!("Network error: {e}")))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Save an artifact's zip to `dest`; returns the size.
+pub fn download_artifact(token: &str, url: &str, dest: &std::path::Path) -> Result<u64, ApiError> {
+    save_file(token, url, dest, JSON_ACCEPT)
+}
+
+const JSON_ACCEPT: &str = "application/vnd.github+json";
+
+fn save_file(
+    token: &str,
+    url: &str,
+    dest: &std::path::Path,
+    accept: &str,
+) -> Result<u64, ApiError> {
+    let mut r = get_file(token, url, Duration::from_secs(3600), accept)?;
+    let part = dest.with_extension("part");
+    let io = |e: std::io::Error| ApiError::Other(format!("Could not save the file: {e}"));
+    let mut f = std::fs::File::create(&part).map_err(io)?;
+    let n = std::io::copy(&mut r.body_mut().as_reader(), &mut f).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        io(e)
+    })?;
+    drop(f);
+    std::fs::rename(&part, dest).map_err(io)?;
+    Ok(n)
+}
+
+/// Re-run every job of a run, or only the failed ones.
+pub fn rerun_run(token: &str, slug: &str, id: u64, failed_only: bool) -> Result<(), ApiError> {
+    let what = if failed_only {
+        "rerun-failed-jobs"
+    } else {
+        "rerun"
+    };
+    api_method(
+        token,
+        "POST",
+        &format!("/repos/{slug}/actions/runs/{id}/{what}"),
+        None,
+    )
+    .map(|_| ())
+}
+
+pub fn rerun_job(token: &str, slug: &str, job_id: u64) -> Result<(), ApiError> {
+    api_method(
+        token,
+        "POST",
+        &format!("/repos/{slug}/actions/jobs/{job_id}/rerun"),
+        None,
+    )
+    .map(|_| ())
+}
+
+pub fn cancel_run(token: &str, slug: &str, id: u64) -> Result<(), ApiError> {
+    api_method(
+        token,
+        "POST",
+        &format!("/repos/{slug}/actions/runs/{id}/cancel"),
+        None,
+    )
+    .map(|_| ())
+}
+
+/// Start a `workflow_dispatch` workflow on a branch / tag with its inputs.
+pub fn dispatch_workflow(
+    token: &str,
+    slug: &str,
+    workflow_id: u64,
+    git_ref: &str,
+    inputs: serde_json::Map<String, serde_json::Value>,
+) -> Result<(), ApiError> {
+    api_method(
+        token,
+        "POST",
+        &format!("/repos/{slug}/actions/workflows/{workflow_id}/dispatches"),
+        Some(serde_json::json!({ "ref": git_ref, "inputs": inputs })),
+    )
+    .map(|_| ())
+}
+
+// ---------------------------------------------------------------------------
+// Releases
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Release {
+    pub id: u64,
+    pub tag_name: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub prerelease: bool,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    pub html_url: String,
+    #[serde(default)]
+    pub upload_url: String,
+    #[serde(default)]
+    pub target_commitish: String,
+    #[serde(default)]
+    pub author: Option<Who>,
+    #[serde(default)]
+    pub assets: Vec<ReleaseAsset>,
+}
+
+impl Release {
+    /// The name shown: the title, else the tag.
+    pub fn title(&self) -> &str {
+        self.name
+            .as_deref()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or(&self.tag_name)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ReleaseAsset {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub download_count: u64,
+    /// API URL (works for private repositories with `Accept: application/octet-stream`).
+    pub url: String,
+    #[serde(default)]
+    pub browser_download_url: String,
+}
+
+/// What a new / edited release says.
+#[derive(Clone, Debug, Default)]
+pub struct ReleaseDraft {
+    pub tag_name: String,
+    pub target_commitish: String,
+    pub name: String,
+    pub body: String,
+    pub draft: bool,
+    pub prerelease: bool,
+    pub make_latest: bool,
+}
+
+impl ReleaseDraft {
+    fn json(&self) -> serde_json::Value {
+        let mut v = serde_json::json!({
+            "tag_name": self.tag_name,
+            "name": self.name,
+            "body": self.body,
+            "draft": self.draft,
+            "prerelease": self.prerelease,
+            "make_latest": if self.make_latest && !self.prerelease { "true" } else { "false" },
+        });
+        if !self.target_commitish.is_empty() {
+            v["target_commitish"] = self.target_commitish.clone().into();
+        }
+        v
+    }
+}
+
+pub fn list_releases(token: &str, slug: &str) -> Result<Vec<Release>, ApiError> {
+    json(&api_get(
+        token,
+        &format!("/repos/{slug}/releases?per_page=50"),
+    )?)
+}
+
+/// Creates the tag at `target_commitish` too when it doesn't exist yet.
+pub fn create_release(token: &str, slug: &str, d: &ReleaseDraft) -> Result<Release, ApiError> {
+    json(&api(
+        token,
+        &format!("/repos/{slug}/releases"),
+        Some(d.json()),
+    )?)
+}
+
+pub fn update_release(
+    token: &str,
+    slug: &str,
+    id: u64,
+    d: &ReleaseDraft,
+) -> Result<Release, ApiError> {
+    json(&api_method(
+        token,
+        "PATCH",
+        &format!("/repos/{slug}/releases/{id}"),
+        Some(d.json()),
+    )?)
+}
+
+/// Deletes the release only; its tag stays.
+pub fn delete_release(token: &str, slug: &str, id: u64) -> Result<(), ApiError> {
+    api_method(
+        token,
+        "DELETE",
+        &format!("/repos/{slug}/releases/{id}"),
+        None,
+    )
+    .map(|_| ())
+}
+
+pub fn delete_release_asset(token: &str, slug: &str, id: u64) -> Result<(), ApiError> {
+    api_method(
+        token,
+        "DELETE",
+        &format!("/repos/{slug}/releases/assets/{id}"),
+        None,
+    )
+    .map(|_| ())
+}
+
+/// GitHub's generated release notes (merged pull requests, new contributors, full changelog
+/// link) → (title, body).
+pub fn generate_notes(
+    token: &str,
+    slug: &str,
+    tag: &str,
+    target: &str,
+    previous: Option<&str>,
+) -> Result<(String, String), ApiError> {
+    #[derive(Deserialize)]
+    struct Notes {
+        name: String,
+        body: String,
+    }
+    let mut req = serde_json::json!({ "tag_name": tag });
+    if !target.is_empty() {
+        req["target_commitish"] = target.into();
+    }
+    if let Some(p) = previous.filter(|p| !p.is_empty()) {
+        req["previous_tag_name"] = p.into();
+    }
+    let n: Notes = json(&api(
+        token,
+        &format!("/repos/{slug}/releases/generate-notes"),
+        Some(req),
+    )?)?;
+    Ok((n.name, n.body))
+}
+
+/// Save a release asset (API URL, so private repositories work too); returns the size.
+pub fn download_release_asset(
+    token: &str,
+    url: &str,
+    dest: &std::path::Path,
+) -> Result<u64, ApiError> {
+    save_file(token, url, dest, "application/octet-stream")
+}
+
+/// The upload URL of a release (`…/assets{?name,label}`) for a file name.
+pub fn asset_upload_url(upload_url: &str, name: &str) -> String {
+    let base = upload_url.split('{').next().unwrap_or(upload_url);
+    format!("{base}?name={}", query_escape(name))
+}
+
+/// Attach a file to a release.
+pub fn upload_release_asset(
+    token: &str,
+    upload_url: &str,
+    file: &std::path::Path,
+) -> Result<ReleaseAsset, ApiError> {
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| ApiError::Other("Not a file".into()))?;
+    let bytes =
+        std::fs::read(file).map_err(|e| ApiError::Other(format!("Could not read {name}: {e}")))?;
+    let a: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(3600)))
+        .http_status_as_error(false)
+        .user_agent("FoxGit")
+        .build()
+        .into();
+    let mut r = a
+        .post(&asset_upload_url(upload_url, &name))
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("Accept", JSON_ACCEPT)
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .header("Content-Type", "application/octet-stream")
+        .send(&bytes[..])
+        .map_err(net)?;
+    let status = r.status().as_u16();
+    let body = r
+        .body_mut()
+        .with_config()
+        .limit(1 << 20)
+        .read_to_string()
+        .unwrap_or_default();
+    if (200..300).contains(&status) {
+        return json(&body);
+    }
+    Err(match status {
+        401 => ApiError::Auth(
+            "GitHub rejected the token (401) — it may have expired or been revoked".into(),
+        ),
+        422 => ApiError::Other(format!("{name}: a file with that name is already attached")),
+        _ => ApiError::Other(format!("GitHub: {} (HTTP {status})", error_message(&body))),
+    })
+}
+
 pub fn create_pull(
     token: &str,
     slug: &str,
@@ -408,6 +1020,22 @@ pub fn create_pull(
 }
 
 /// method: "merge" | "squash" | "rebase"
+/// Pull requests matching a query string (`state=closed&head=owner:branch` …).
+pub fn pulls_where(token: &str, slug: &str, query: &str) -> Result<Vec<Pull>, ApiError> {
+    json(&api_get(token, &format!("/repos/{slug}/pulls?{query}"))?)
+}
+
+/// Point a pull request at another base branch.
+pub fn set_base(token: &str, slug: &str, n: u64, base: &str) -> Result<(), ApiError> {
+    api_method(
+        token,
+        "PATCH",
+        &format!("/repos/{slug}/pulls/{n}"),
+        Some(serde_json::json!({ "base": base })),
+    )
+    .map(|_| ())
+}
+
 pub fn merge_pull(token: &str, slug: &str, n: u64, method: &str) -> Result<(), ApiError> {
     api_method(
         token,
@@ -558,6 +1186,217 @@ pub fn default_branch(token: &str, slug: &str) -> Result<String, ApiError> {
         default_branch: String,
     }
     json::<R>(&api_get(token, &format!("/repos/{slug}"))?).map(|r| r.default_branch)
+}
+
+// ---------------------------------------------------------------------------
+// Pull request review threads (inline comments)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreadComment {
+    /// REST id (replies go to it).
+    pub id: u64,
+    pub author: String,
+    pub body: String,
+    pub created: String,
+}
+
+/// An inline review conversation on one line of a pull request's diff.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thread {
+    /// GraphQL node id (resolve / unresolve).
+    pub id: String,
+    pub resolved: bool,
+    pub outdated: bool,
+    pub path: String,
+    /// Line in the current diff (None when outdated).
+    pub line: Option<u64>,
+    pub original_line: Option<u64>,
+    /// "RIGHT" (new side) or "LEFT" (old side).
+    pub side: String,
+    pub comments: Vec<ThreadComment>,
+}
+
+const THREADS_QUERY: &str = r#"
+query($owner: String!, $name: String!, $n: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $n) {
+      reviewThreads(first: 100) {
+        nodes {
+          id isResolved isOutdated path line originalLine diffSide
+          comments(first: 50) { nodes { databaseId body createdAt author { login } } }
+        }
+      }
+    }
+  }
+}
+"#;
+
+pub fn parse_threads(data: &serde_json::Value) -> Vec<Thread> {
+    let nodes = &data["repository"]["pullRequest"]["reviewThreads"]["nodes"];
+    nodes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            Some(Thread {
+                id: t["id"].as_str()?.to_string(),
+                resolved: t["isResolved"].as_bool().unwrap_or(false),
+                outdated: t["isOutdated"].as_bool().unwrap_or(false),
+                path: t["path"].as_str()?.to_string(),
+                line: t["line"].as_u64(),
+                original_line: t["originalLine"].as_u64(),
+                side: t["diffSide"].as_str().unwrap_or("RIGHT").to_string(),
+                comments: t["comments"]["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|c| ThreadComment {
+                        id: c["databaseId"].as_u64().unwrap_or(0),
+                        author: c["author"]["login"].as_str().unwrap_or("ghost").to_string(),
+                        body: c["body"].as_str().unwrap_or("").to_string(),
+                        created: c["createdAt"].as_str().unwrap_or("").to_string(),
+                    })
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+pub fn review_threads(token: &str, slug: &str, n: u64) -> Result<Vec<Thread>, ApiError> {
+    let (owner, name) = slug
+        .split_once('/')
+        .ok_or_else(|| ApiError::Other(format!("Not a repository: {slug}")))?;
+    let data = graphql(
+        token,
+        THREADS_QUERY,
+        serde_json::json!({ "owner": owner, "name": name, "n": n }),
+    )?;
+    Ok(parse_threads(&data))
+}
+
+/// A new inline comment on one line of the diff (`side` "RIGHT" = the new file).
+#[allow(clippy::too_many_arguments)]
+pub fn add_review_comment(
+    token: &str,
+    slug: &str,
+    n: u64,
+    commit_id: &str,
+    path: &str,
+    line: u64,
+    side: &str,
+    body: &str,
+) -> Result<(), ApiError> {
+    api(
+        token,
+        &format!("/repos/{slug}/pulls/{n}/comments"),
+        Some(serde_json::json!({
+            "body": body, "commit_id": commit_id, "path": path, "line": line, "side": side
+        })),
+    )
+    .map(|_| ())
+}
+
+pub fn reply_review_comment(
+    token: &str,
+    slug: &str,
+    n: u64,
+    comment_id: u64,
+    body: &str,
+) -> Result<(), ApiError> {
+    api(
+        token,
+        &format!("/repos/{slug}/pulls/{n}/comments/{comment_id}/replies"),
+        Some(serde_json::json!({ "body": body })),
+    )
+    .map(|_| ())
+}
+
+pub fn resolve_thread(token: &str, thread_id: &str, resolve: bool) -> Result<(), ApiError> {
+    let m = if resolve {
+        "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }"
+    } else {
+        "mutation($id: ID!) { unresolveReviewThread(input: {threadId: $id}) { thread { id } } }"
+    };
+    graphql(token, m, serde_json::json!({ "id": thread_id })).map(|_| ())
+}
+
+/// An open pull request and the files it changes (conflict radar).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrFiles {
+    pub number: u64,
+    pub title: String,
+    pub author: String,
+    pub head: String,
+    pub files: Vec<String>,
+}
+
+const PR_FILES_QUERY: &str = r#"
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: 40, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      nodes { number title headRefName author { login } files(first: 100) { nodes { path } } }
+    }
+  }
+}
+"#;
+
+pub fn parse_pr_files(data: &serde_json::Value) -> Vec<PrFiles> {
+    data["repository"]["pullRequests"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            Some(PrFiles {
+                number: n["number"].as_u64()?,
+                title: n["title"].as_str().unwrap_or("").to_string(),
+                author: n["author"]["login"].as_str().unwrap_or("ghost").to_string(),
+                head: n["headRefName"].as_str().unwrap_or("").to_string(),
+                files: n["files"]["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f["path"].as_str().map(String::from))
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+/// Open pull requests of a repository with their changed files (one GraphQL request).
+pub fn open_pr_files(token: &str, slug: &str) -> Result<Vec<PrFiles>, ApiError> {
+    let (owner, name) = slug
+        .split_once('/')
+        .ok_or_else(|| ApiError::Other(format!("Not a repository: {slug}")))?;
+    let data = graphql(
+        token,
+        PR_FILES_QUERY,
+        serde_json::json!({ "owner": owner, "name": name }),
+    )?;
+    Ok(parse_pr_files(&data))
+}
+
+/// A GraphQL query; returns `data` (GraphQL errors without data are an error).
+pub fn graphql(
+    token: &str,
+    query: &str,
+    variables: serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
+    let body = api(
+        token,
+        "/graphql",
+        Some(serde_json::json!({ "query": query, "variables": variables })),
+    )?;
+    let mut v: serde_json::Value = json(&body)?;
+    let data = v["data"].take();
+    if data.is_null() {
+        let msg = v["errors"][0]["message"]
+            .as_str()
+            .unwrap_or("GraphQL request failed")
+            .to_string();
+        return Err(ApiError::Other(format!("GitHub: {msg}")));
+    }
+    Ok(data)
 }
 
 /// The human part of a GitHub error response, e.g. "name already exists on this account".
@@ -843,6 +1682,61 @@ mod tests {
         )))
         .unwrap();
         println!("check runs: {}", runs["total_count"]);
+
+        // GitHub Actions: runs → jobs (+ steps) → artifacts, workflows
+        #[derive(Deserialize)]
+        struct Runs {
+            workflow_runs: Vec<WorkflowRun>,
+        }
+        let runs: Runs = serde_json::from_str(&get(&format!(
+            "/repos/{slug}/actions/runs?per_page=5&status=completed"
+        )))
+        .unwrap();
+        let run = &runs.workflow_runs[0];
+        println!(
+            "run {} {:?} #{} {:?} {}",
+            run.id,
+            run.name,
+            run.run_number,
+            run.state(),
+            run.display_title
+        );
+        #[derive(Deserialize)]
+        struct Jobs {
+            jobs: Vec<Job>,
+        }
+        let jobs: Jobs =
+            serde_json::from_str(&get(&format!("/repos/{slug}/actions/runs/{}/jobs", run.id)))
+                .unwrap();
+        let job = &jobs.jobs[0];
+        println!(
+            "job {} {:?}, {} step(s), first {:?}",
+            job.name,
+            job.state(),
+            job.steps.len(),
+            job.steps.first().map(|s| (&s.name, s.state()))
+        );
+        #[derive(Deserialize)]
+        struct Arts {
+            artifacts: Vec<Artifact>,
+        }
+        let arts: Arts = serde_json::from_str(&get(&format!(
+            "/repos/{slug}/actions/runs/{}/artifacts",
+            run.id
+        )))
+        .unwrap();
+        println!("{} artifact(s)", arts.artifacts.len());
+        #[derive(Deserialize)]
+        struct Wfs {
+            workflows: Vec<Workflow>,
+        }
+        let wfs: Wfs =
+            serde_json::from_str(&get(&format!("/repos/{slug}/actions/workflows"))).unwrap();
+        println!(
+            "{} workflow(s), first {:?}",
+            wfs.workflows.len(),
+            wfs.workflows.first().map(|w| &w.path)
+        );
     }
 
     use super::*;

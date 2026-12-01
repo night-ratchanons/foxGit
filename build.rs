@@ -1,7 +1,22 @@
-//! Windows: embed the FoxGit icon and version info into foxgit.exe (Explorer, taskbar, Alt+Tab).
+//! - Windows: embed the FoxGit icon and version info into foxgit.exe (Explorer, taskbar, Alt+Tab).
+//! - Update key: when `packaging/update-key.pub` (a minisign public key, made by
+//!   `scripts/update-key.sh`) exists, its key is compiled in as `FOXGIT_UPDATE_PUBKEY` and
+//!   automatic updates then require releases signed by it.
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon/foxgit.ico");
+    println!("cargo:rerun-if-changed=packaging/update-key.pub");
+    if let Ok(text) = std::fs::read_to_string("packaging/update-key.pub") {
+        // minisign .pub: "untrusted comment: …" then the base64 key
+        let key = text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with("untrusted comment:"));
+        match key {
+            Some(k) => println!("cargo:rustc-env=FOXGIT_UPDATE_PUBKEY={k}"),
+            None => println!("cargo:warning=packaging/update-key.pub has no key line"),
+        }
+    }
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();

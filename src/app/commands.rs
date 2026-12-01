@@ -26,12 +26,28 @@ impl FoxGitApp {
             v.push(Item::new("Git", "Push…", Cmd::Push));
             v.push(Item::new("Git", "New branch…", Cmd::NewBranch));
             v.push(Item::new("Git", "Stash changes…", Cmd::Stash));
+            v.push(Item::new("Git", "Clean up branches…", Cmd::CleanupBranches));
+            if let Some(plan) = self.undo_plan() {
+                v.push(Item::new("Git", format!("↶ {}", plan.label), Cmd::Undo));
+            }
+            v.push(Item::new("Git", "Undo history…", Cmd::UndoHistory));
+            v.push(Item::new(
+                "Git",
+                "Git console — commands and output",
+                Cmd::Console,
+            ));
             v.push(Item::new(
                 "Git",
                 "✨ Write commit message with AI",
                 Cmd::AiMessage,
             ));
             v.push(Item::new("GitHub", "New pull request…", Cmd::NewPr));
+            v.push(Item::new("GitHub", "Actions — workflow runs", Cmd::Actions));
+            v.push(Item::new(
+                "GitHub",
+                "Releases — new release…",
+                Cmd::Releases,
+            ));
             v.push(Item::new("Agents", "New agent chat…", Cmd::NewAgent));
             v.push(Item::new("Run", "New terminal", Cmd::NewTerminal));
             v.push(Item::new("Open", "Open in code editor", Cmd::OpenEditor));
@@ -131,6 +147,20 @@ impl FoxGitApp {
                     self.tabs[i].find.focus();
                 }
             }
+            Cmd::Actions => {
+                self.tabs[i].view = View::GitHub;
+                let path = self.tabs[i].path.clone();
+                self.hub.show_actions(&path);
+            }
+            Cmd::Releases => {
+                self.tabs[i].view = View::GitHub;
+                let path = self.tabs[i].path.clone();
+                self.hub.show_releases(&path);
+            }
+            Cmd::CleanupBranches => actions.push(Action::CleanupBranches),
+            Cmd::Undo => actions.push(Action::Undo),
+            Cmd::UndoHistory => actions.push(Action::UndoHistory),
+            Cmd::Console => self.show_log = true,
             Cmd::Fetch => actions.push(Action::Run(Op::Fetch)),
             Cmd::Pull => actions.push(Action::Dialog(Dialog::Pull { rebase: false })),
             Cmd::Push => actions.push(Action::Dialog(push_dialog_for(&self.tabs[i]))),
@@ -189,7 +219,8 @@ impl FoxGitApp {
 
 #[cfg(debug_assertions)]
 impl FoxGitApp {
-    /// Dev only: `FOXGIT_DEMO=search:hello | run:dev | changes | palette | settings | dashboard`
+    /// Dev only: `FOXGIT_DEMO=search:hello | run:dev | changes | palette | settings | dashboard |
+    /// update:ready | hubfake[:files|checks] | actions[:running|dispatch] | releases[:new] | guard | cleanup | undo | undohistory | filehist:<path> | blame:<path> | rebase:<rev> | pick | console | msg:<commit message> …`
     /// puts the window in that state once (screenshots without driving the UI).
     pub(super) fn demo_hook(&mut self, ctx: &egui::Context) {
         if self.demo_done || self.tabs.is_empty() {
@@ -210,6 +241,22 @@ impl FoxGitApp {
                     self.tabs[i].view = View::GitHub;
                     self.hub.demo_fill(&self.tabs[i].path.clone());
                     self.hub.demo_tab(&self.tabs[i].path.clone(), arg);
+                    self.demo_token = true;
+                }
+                "inbox" => {
+                    self.inbox.demo();
+                    self.demo_token = true;
+                    self.open_launcher();
+                    self.launcher.mode = tabs::LauncherMode::Inbox;
+                }
+                "actions" => {
+                    self.tabs[i].view = View::GitHub;
+                    self.hub.demo_actions(&self.tabs[i].path.clone(), arg);
+                    self.demo_token = true;
+                }
+                "releases" => {
+                    self.tabs[i].view = View::GitHub;
+                    self.hub.demo_releases(&self.tabs[i].path.clone(), arg);
                     self.demo_token = true;
                 }
                 "agents" => self.tabs[i].view = View::Agents,
@@ -237,6 +284,21 @@ impl FoxGitApp {
                     self.palette.open(items);
                 }
                 "settings" => self.settings.open = true,
+                // update[:downloading|ready|failed] = toolbar button states, no network
+                "update" => {
+                    self.update = Some(crate::update::Release {
+                        tag_name: "v9.9.9".into(),
+                        html_url: "https://example.invalid/releases".into(),
+                        draft: false,
+                        prerelease: false,
+                        assets: Vec::new(),
+                    });
+                    self.updater.demo(arg);
+                    if arg == "confirm" {
+                        self.updater.demo("ready");
+                        self.update_confirm = true;
+                    }
+                }
                 "agentsfake" => {
                     let (p, n) = (self.tabs[i].path.clone(), self.tabs[i].name.clone());
                     let base = self.tabs[i]
@@ -263,7 +325,85 @@ impl FoxGitApp {
                         self.agents.start_new();
                     }
                 }
+                "cleanup" => self.apply_actions(vec![Action::CleanupBranches], ctx),
+                "undo" => self.apply_actions(vec![Action::Undo], ctx),
+                "msg" => {
+                    self.tabs[i].view = View::FileStatus;
+                    self.tabs[i].commit_msg = arg.to_string();
+                }
+                "console" => {
+                    self.show_log = true;
+                    let (id, path) = (self.tabs[i].id, self.tabs[i].path.clone());
+                    for line in ["status --short --branch", "log --oneline -5"] {
+                        if let Ok(args) = crate::git::split_args(line) {
+                            self.enqueue(Some(id), path.clone(), super::JobKind::Op(Op::Raw(args)));
+                        }
+                    }
+                }
+                // pick = every unstaged file picked (multi-select)
+                "pick" => {
+                    let t = &mut self.tabs[i];
+                    t.view = View::FileStatus;
+                    t.file_sel = (
+                        false,
+                        t.status.unstaged.iter().map(|f| f.path.clone()).collect(),
+                    );
+                }
+                "rebase" => {
+                    let base = self.tabs[i]
+                        .repo
+                        .repo
+                        .revparse_single(arg)
+                        .ok()
+                        .map(|o| o.id().to_string());
+                    if let Some(b) = base {
+                        self.apply_actions(vec![Action::InteractiveRebase(b)], ctx);
+                    }
+                }
+                "filehist" | "blame" => self.apply_actions(
+                    vec![Action::FileHistory(arg.to_string(), k == "blame")],
+                    ctx,
+                ),
+                "undohistory" => self.apply_actions(vec![Action::UndoHistory], ctx),
                 "push" => self.dialog = Some(super::push_dialog_for(&self.tabs[i])),
+                "guard" => {
+                    let f = |what: &str, path: &str, line: Option<usize>, severe: bool| {
+                        crate::guard::Finding {
+                            what: what.into(),
+                            path: path.into(),
+                            line,
+                            severe,
+                        }
+                    };
+                    let found = [
+                        f("GitHub token (ghp_…6789)", "src/config.js", Some(12), true),
+                        f("AWS access key (AKIA…MPLE)", "deploy/env.sh", Some(3), true),
+                        f(
+                            "Environment file (often holds secrets)",
+                            ".env.production",
+                            None,
+                            false,
+                        ),
+                        f(
+                            "Large file (68 MB) — consider Git LFS",
+                            "assets/intro.mp4",
+                            None,
+                            false,
+                        ),
+                        f(
+                            "Pushing straight to the protected branch main",
+                            "",
+                            None,
+                            false,
+                        ),
+                    ];
+                    self.dialog = Some(super::Dialog::Confirm {
+                        title: "Possible secret or blocked file".into(),
+                        text: crate::guard::report(&found, "Push"),
+                        op: Op::Fetch,
+                        danger: true,
+                    });
+                }
                 "edit" => {
                     self.tabs[i].edit =
                         crate::editor::EditState::open(&self.tabs[i].path, arg).ok();

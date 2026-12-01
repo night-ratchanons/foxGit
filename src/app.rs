@@ -81,6 +81,17 @@ pub struct RepoTab {
     pub load_error: Option<String>,
     /// CI checks of the selected commit, filled in by the app from GitHub (`None` = loading).
     pub ci: Option<(git2::Oid, Option<Vec<crate::github::Check>>)>,
+    /// Conflict radar: your files that open pull requests change too.
+    pub radar: Vec<crate::radar::Hit>,
+    /// Files of the branch's own commits, for the radar (computed once per HEAD).
+    radar_branch: Option<(Option<git2::Oid>, Vec<String>)>,
+    /// File watcher (active tab only).
+    watch: Option<crate::watch::Watcher>,
+    /// Team rules from `.foxgit.yml` (`Err` = the file is broken).
+    pub team: Option<Result<crate::teamcfg::TeamConfig, String>>,
+    /// Several files picked in the Staged (true) or Unstaged list (⌘/Shift-click).
+    pub file_sel: (bool, std::collections::BTreeSet<String>),
+    pub file_anchor: Option<(bool, usize)>,
     /// The conflicted file open in File Status, with the sides picked so far.
     pub conflict: Option<crate::conflict::State>,
     /// Terminals running the project's scripts (docked at the bottom).
@@ -130,6 +141,12 @@ impl RepoTab {
             push_after_commit: false,
             load_error: None,
             ci: None,
+            radar: Vec::new(),
+            radar_branch: None,
+            watch: None,
+            team: None,
+            file_sel: (false, std::collections::BTreeSet::new()),
+            file_anchor: None,
             conflict: None,
             run: Default::default(),
             ai_msg: None,
@@ -145,8 +162,14 @@ impl RepoTab {
     }
 
     /// Refresh refs + working copy status + current diff (cheap, synchronous).
+    /// The team config, when the repository has a valid one.
+    pub fn team(&self) -> Option<&crate::teamcfg::TeamConfig> {
+        self.team.as_ref().and_then(|t| t.as_ref().ok())
+    }
+
     pub fn reload_fast(&mut self) {
         self.load_error = None;
+        self.team = crate::teamcfg::load(&self.path);
         match self.repo.refs() {
             Ok(r) => self.refs = r,
             Err(e) => self.load_error = Some(e),
@@ -341,6 +364,8 @@ enum AfterJob {
     CreatePr(Box<hub::NewPr>),
     /// An agent's copy was put back to a checkpoint: tell the agent next time.
     AgentRestored(u64, String),
+    /// Fetched: open New agent chat on an existing remote branch (repo, prompt, target).
+    AgentOn(PathBuf, String, agents::PushTarget),
 }
 
 struct JobDone {
@@ -357,6 +382,8 @@ pub struct LogEntry {
     pub title: String,
     pub ok: bool,
     pub text: String,
+    /// The project it ran in.
+    pub repo: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -461,11 +488,27 @@ pub enum Action {
     /// Start a chat with an AI agent in the active repository.
     /// Open the New agent chat dialog, with an optional first message.
     NewAgentTask(String),
+    /// Show a GitHub Actions run (and job) of the active repository in GitHub mode.
+    OpenRun(u64, Option<u64>),
+    /// Show a pull request of the active repository in GitHub mode.
+    OpenPr(u64),
+    /// Open the Clean up branches window for the active tab.
+    CleanupBranches,
+    /// Ask to undo the last thing (reflog / deleted branches).
+    Undo,
+    UndoHistory,
+    /// History (or blame, when true) of a file of the active tab.
+    FileHistory(String, bool),
+    /// Interactive rebase of the commits after this one.
+    InteractiveRebase(String),
 }
 
 // ---------------------------------------------------------------------------
 // Persistence
 // ---------------------------------------------------------------------------
+
+/// Branches FoxGit deleted in a repository: [(name, tip)] and when (unix seconds).
+type DeletedBranches = (PathBuf, Vec<(String, String)>, i64);
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 struct Saved {
@@ -478,6 +521,12 @@ struct Saved {
     dark: Option<bool>,
     #[serde(default)]
     auto_fetch_min: Option<u32>,
+    /// Commit / push guard (secrets, big files); on unless turned off.
+    #[serde(default)]
+    guard: Option<bool>,
+    /// Branches the guard warns about pushing to straight (comma-separated).
+    #[serde(default)]
+    protected_branches: Option<String>,
     /// Active GitHub login (older versions had only this one account).
     #[serde(default)]
     github_login: Option<String>,
@@ -511,6 +560,9 @@ struct Saved {
     agent_repos: Vec<(PathBuf, agents::workspace::RepoCfg)>,
     #[serde(default)]
     agent_drafts: Vec<agents::Draft>,
+    /// Download and install updates by itself (None = on).
+    #[serde(default)]
+    auto_update: Option<bool>,
 }
 
 /// Result of looking for `git` at startup.
@@ -553,6 +605,10 @@ pub struct FoxGitApp {
 
     log: Vec<LogEntry>,
     show_log: bool,
+    /// Git console: the command being typed, earlier ones, filter.
+    console_input: String,
+    console_history: Vec<String>,
+    console_filter: String,
     toast: Option<(String, bool, Instant)>,
     dialog: Option<Dialog>,
     was_focused: bool,
@@ -564,6 +620,21 @@ pub struct FoxGitApp {
     ask_remember: bool,
     ask_focus: bool,
     cred_cache: HashMap<String, String>,
+
+    /// Clean up branches window.
+    cleanup: Option<crate::cleanup::Cleanup>,
+    /// Undo history window.
+    undo_history: Option<crate::undo::History>,
+    /// File history / blame windows.
+    file_hist: Vec<crate::filehist::FileHistory>,
+    /// Interactive rebase window.
+    rebase: Option<crate::rebase::Editor>,
+    /// Branches FoxGit deleted: (repo, [(name, tip)], unix time) — Undo brings them back.
+    deleted_branches: Vec<DeletedBranches>,
+
+    // commit / push guard
+    guard_on: bool,
+    protected_branches: String,
 
     // auto-fetch
     auto_fetch_min: u32,
@@ -580,10 +651,16 @@ pub struct FoxGitApp {
     update: Option<Release>,
     update_rx: Option<Receiver<update::CheckResult>>,
     last_update_check: i64,
+    /// Download / install state of `update`.
+    updater: update::Updater,
+    auto_update: bool,
+    /// "Restart now?" while agents or git jobs are running.
+    update_confirm: bool,
     publish: Option<PendingPublish>,
     next_tag: u64,
     agents: agents::Agents,
     hub: hub::Hub,
+    inbox: crate::inbox::Inbox,
     palette: crate::palette::Palette,
     settings: settings::SettingsState,
     editor_pref: Option<String>,
@@ -641,6 +718,9 @@ impl FoxGitApp {
             running_tab: None,
             log: Vec::new(),
             show_log: false,
+            console_input: String::new(),
+            console_history: Vec::new(),
+            console_filter: String::new(),
             toast: None,
             dialog: None,
             was_focused: true,
@@ -653,6 +733,13 @@ impl FoxGitApp {
             ask_remember: true,
             ask_focus: true,
             cred_cache: HashMap::new(),
+            cleanup: None,
+            undo_history: None,
+            file_hist: Vec::new(),
+            rebase: None,
+            deleted_branches: Vec::new(),
+            guard_on: saved.guard.unwrap_or(true),
+            protected_branches: saved.protected_branches.clone().unwrap_or_default(),
             auto_fetch_min: saved.auto_fetch_min.unwrap_or(10),
             // first automatic fetch ~30 s after start
             last_auto_fetch: Instant::now()
@@ -679,6 +766,9 @@ impl FoxGitApp {
             update: None,
             update_rx: None,
             last_update_check: saved.last_update_check,
+            updater: update::Updater::default(),
+            auto_update: saved.auto_update.unwrap_or(true),
+            update_confirm: false,
             publish: None,
             next_tag: 1,
             agents: agents::Agents::new(
@@ -691,6 +781,7 @@ impl FoxGitApp {
                 saved.agent_drafts.clone(),
             ),
             hub: hub::Hub::new(&cc.egui_ctx),
+            inbox: crate::inbox::Inbox::default(),
             palette: Default::default(),
             settings: Default::default(),
             editor_pref: saved.editor.clone(),
@@ -708,6 +799,11 @@ impl FoxGitApp {
         app.start_git_check(&cc.egui_ctx);
         if chrono::Utc::now().timestamp() - app.last_update_check > 24 * 3600 {
             app.start_update_check(&cc.egui_ctx, false);
+        }
+        // Started by the updater after installing (update.rs): come to the front and say so.
+        if std::env::var_os("FOXGIT_UPDATED").is_some() {
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            app.notify(format!("FoxGit updated to {}", update::VERSION), true);
         }
         if let Some(log) = crate::crash_log_path().filter(|p| p.exists()) {
             let prev = log.with_file_name("crash-previous.log");
@@ -749,7 +845,7 @@ impl FoxGitApp {
 
     /// `manual` = from the menu: always report the result.
     fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
-        if update::REPO.is_none() || self.update_rx.is_some() {
+        if !update::enabled() || self.update_rx.is_some() {
             return;
         }
         self.last_update_check = chrono::Utc::now().timestamp();
@@ -762,7 +858,7 @@ impl FoxGitApp {
         self.update_rx = Some(rx);
     }
 
-    fn poll_checks(&mut self) {
+    fn poll_checks(&mut self, ctx: &egui::Context) {
         if let GitCheck::Checking(rx) = &self.git_check {
             if let Ok(res) = rx.try_recv() {
                 self.git_check = match res {
@@ -776,13 +872,32 @@ impl FoxGitApp {
                 self.update_rx = None;
                 match res {
                     Ok(Some(rel)) => {
-                        self.notify(
-                            format!(
-                                "FoxGit {} is available — click Update in the toolbar",
-                                rel.version()
-                            ),
-                            true,
+                        let same = self.update.as_ref().map(|r| r.version()) == Some(rel.version());
+                        let busy_or_ready = matches!(
+                            self.updater.stage,
+                            update::Stage::Downloading { .. }
+                                | update::Stage::Ready(_)
+                                | update::Stage::Installing
                         );
+                        if !(same && busy_or_ready) {
+                            if self.auto_update && self.updater.install().automatic() {
+                                // tell the user once it's downloaded and checked
+                                self.updater.start(&rel, ctx);
+                            } else {
+                                self.notify(
+                                    format!(
+                                        "FoxGit {} is available — click Update in the toolbar",
+                                        rel.version()
+                                    ),
+                                    true,
+                                );
+                            }
+                        } else if manual {
+                            self.notify(
+                                update_status_text(&self.updater.stage, rel.version()),
+                                true,
+                            );
+                        }
                         self.update = Some(rel);
                     }
                     Ok(None) if manual => self.notify(
@@ -793,6 +908,94 @@ impl FoxGitApp {
                     _ => {}
                 }
             }
+        }
+    }
+
+    fn poll_updater(&mut self, ctx: &egui::Context) {
+        match self.updater.poll() {
+            Some(Ok(v)) => {
+                let text = format!(
+                    "FoxGit {v} is ready — it installs when you quit, or click Restart to update"
+                );
+                os_notify(ctx, "FoxGit update ready", &text);
+                self.notify(text, true);
+                // Dev only: FOXGIT_DEMO=updatenow restarts into the update right away.
+                #[cfg(debug_assertions)]
+                if std::env::var("FOXGIT_DEMO")
+                    .is_ok_and(|d| d.split(',').any(|p| p == "updatenow"))
+                {
+                    self.restart_to_update(ctx);
+                }
+            }
+            Some(Err(e)) => self.notify(
+                format!("Automatic update failed: {e}. The Update button opens the download page."),
+                false,
+            ),
+            None => {}
+        }
+    }
+
+    /// Toolbar button click: download, restart into the new version, or open the page.
+    fn update_clicked(&mut self, ctx: &egui::Context) {
+        let Some(rel) = self.update.clone() else {
+            return;
+        };
+        let automatic = self.updater.install().automatic();
+        match &self.updater.stage {
+            update::Stage::Ready(_) => {
+                if self.running.is_some() || !self.queue.is_empty() || self.agents.any_running() {
+                    self.update_confirm = true;
+                } else {
+                    self.restart_to_update(ctx);
+                }
+            }
+            update::Stage::Downloading { .. } | update::Stage::Installing => {}
+            update::Stage::Idle if automatic => {
+                self.updater.start(&rel, ctx);
+            }
+            _ => ctx.open_url(egui::OpenUrl::new_tab(rel.page())),
+        }
+    }
+
+    fn restart_to_update(&mut self, ctx: &egui::Context) {
+        self.update_confirm = false;
+        match self.updater.install_now(true) {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => self.notify(format!("Couldn't start the update: {e}"), false),
+        }
+    }
+
+    fn update_confirm_ui(&mut self, ctx: &egui::Context) {
+        if !self.update_confirm {
+            return;
+        }
+        let mut restart = false;
+        let mut later = false;
+        let agents = self.agents.any_running();
+        egui::Modal::new(egui::Id::unique("update_confirm")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading("Restart to update?");
+            ui.add_space(6.0);
+            ui.label(if agents {
+                "Agents are still working. Restarting stops them; their chats and worktrees stay, \
+                 and you can continue them after the restart."
+            } else {
+                "A git job is still running. Restarting now stops it."
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Restart now").clicked() {
+                    restart = true;
+                }
+                if ui.button("Later (installs when you quit)").clicked() {
+                    later = true;
+                }
+            });
+        });
+        if restart {
+            self.restart_to_update(ctx);
+        } else if later || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.update_confirm = false;
         }
     }
 
@@ -901,7 +1104,7 @@ impl FoxGitApp {
                         }
                     });
                     ui.add_space(6.0);
-                    if update::REPO.is_some() && ui.button("Check for updates").clicked() {
+                    if update::enabled() && ui.button("Check for updates").clicked() {
                         check = true;
                     }
                     ui.add_space(8.0);
@@ -984,12 +1187,21 @@ impl FoxGitApp {
         while let Ok(done) = self.job_rx.try_recv() {
             self.running = None;
             self.running_tab = None;
+            let repo = done
+                .tab_id
+                .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+                .map(|t| t.name.clone())
+                .unwrap_or_default();
             self.log.push(LogEntry {
                 when: chrono::Local::now().format("%H:%M:%S").to_string(),
                 title: done.title.clone(),
                 ok: done.ok,
                 text: done.text.clone(),
+                repo,
             });
+            if self.log.len() > 500 {
+                self.log.remove(0);
+            }
             if !done.ok && looks_like_auth_failure(&done.text) {
                 self.cred_cache.clear();
             }
@@ -1027,12 +1239,22 @@ impl FoxGitApp {
                     self.github.invalidate_local();
                 }
             }
+            if done.ok && done.title.starts_with("Push") {
+                self.watch_pushed_ci(done.tab_id, &done.title);
+            }
             match done.after {
                 Some(AfterJob::AgentMerged(id)) if done.ok => self.agents.mark_merged(id),
                 Some(AfterJob::OpenUrl(url)) if done.ok => {
                     ctx.open_url(egui::OpenUrl::new_tab(url));
                 }
                 Some(AfterJob::CreatePr(pr)) if done.ok => self.hub.create_now(*pr),
+                // even when the fetch failed (offline): start from what we have
+                Some(AfterJob::AgentOn(repo, prompt, target)) => {
+                    if let Some(i) = self.tabs.iter().position(|t| t.path == repo) {
+                        let name = self.tabs[i].name.clone();
+                        self.agents.open_new_on(&repo, &name, &prompt, target);
+                    }
+                }
                 Some(AfterJob::AgentRestored(id, note)) if done.ok => {
                     self.agents.restored(id, note)
                 }
@@ -1094,7 +1316,10 @@ impl FoxGitApp {
         for a in actions {
             match a {
                 Action::Run(op) => {
-                    if let Some(tab) = self.tabs.get(self.active) {
+                    self.remember_deleted(&op);
+                    if let Some(d) = self.guard_check(&op) {
+                        self.dialog = Some(d);
+                    } else if let Some(tab) = self.tabs.get(self.active) {
                         let (id, dir) = (tab.id, tab.path.clone());
                         self.enqueue(Some(id), dir, JobKind::Op(op));
                     }
@@ -1127,6 +1352,113 @@ impl FoxGitApp {
                     }
                 }
                 Action::AddRemote => self.open_add_remote(),
+                Action::Undo => match self.undo_plan() {
+                    Some(plan) => {
+                        let mut text = match &plan.op {
+                            Op::ResetTo { commit, mode } if mode == "soft" => format!(
+                                "git reset --soft {} — the commit's changes stay staged.",
+                                &commit[..7.min(commit.len())]
+                            ),
+                            Op::ResetTo { commit, mode } => format!(
+                                "git reset --{mode} {} — uncommitted changes are kept (or it stops).",
+                                &commit[..7.min(commit.len())]
+                            ),
+                            Op::Checkout(b) => format!("git checkout {b}"),
+                            Op::RestoreBranches(list) => list
+                                .iter()
+                                .map(|(n, sha)| format!("git branch {n} {}", &sha[..7.min(sha.len())]))
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                            _ => String::new(),
+                        };
+                        if let Some(w) = &plan.warn {
+                            text.push_str("\n\n⚠ ");
+                            text.push_str(w);
+                        }
+                        text.push_str("\n\nRepository → Undo history… goes further back.");
+                        if matches!(plan.op, Op::RestoreBranches(_)) {
+                            if let Some(tab) = self.tabs.get(self.active) {
+                                let path = tab.path.clone();
+                                if let Some(i) =
+                                    self.deleted_branches.iter().rposition(|d| d.0 == path)
+                                {
+                                    self.deleted_branches.remove(i);
+                                }
+                            }
+                        }
+                        self.dialog = Some(Dialog::Confirm {
+                            title: format!("{}?", plan.label),
+                            text,
+                            op: plan.op,
+                            danger: plan.warn.is_some(),
+                        });
+                    }
+                    None => self.notify("Nothing to undo".into(), false),
+                },
+                Action::FileHistory(path, blame) => {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        self.file_hist
+                            .retain(|f| !(f.repo == tab.path && f.is_for(&path)));
+                        self.file_hist.push(crate::filehist::FileHistory::open(
+                            &tab.path, &path, blame, ctx,
+                        ));
+                    }
+                }
+                Action::InteractiveRebase(base) => {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        match crate::rebase::Editor::open(&tab.path, &base) {
+                            Ok(e) => self.rebase = Some(e),
+                            Err(e) => self.notify(e, false),
+                        }
+                    }
+                }
+                Action::UndoHistory => {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        match crate::undo::History::open(&tab.path) {
+                            Ok(h) => self.undo_history = Some(h),
+                            Err(e) => self.notify(e, false),
+                        }
+                    }
+                }
+                Action::CleanupBranches => {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        let remote = tab.refs.remote_names.first().cloned();
+                        let remote = tab
+                            .refs
+                            .remote_names
+                            .iter()
+                            .find(|r| *r == "origin")
+                            .cloned()
+                            .or(remote);
+                        let mut keep: Vec<String> = self
+                            .protected_branches
+                            .split(',')
+                            .map(|b| b.trim().to_string())
+                            .filter(|b| !b.is_empty())
+                            .collect();
+                        if let Some(t) = tab.team() {
+                            keep.extend(t.protected.iter().cloned());
+                        }
+                        match crate::cleanup::Cleanup::open(&tab.path, remote, &keep) {
+                            Ok(c) => self.cleanup = Some(c),
+                            Err(e) => self.notify(e, false),
+                        }
+                    }
+                }
+                Action::OpenPr(n) => {
+                    if let Some(tab) = self.tabs.get_mut(self.active) {
+                        tab.view = View::GitHub;
+                        let path = tab.path.clone();
+                        self.hub.open_item(&path, n, true);
+                    }
+                }
+                Action::OpenRun(run, job) => {
+                    if let Some(tab) = self.tabs.get_mut(self.active) {
+                        tab.view = View::GitHub;
+                        let path = tab.path.clone();
+                        self.hub.open_run(&path, run, job);
+                    }
+                }
                 Action::NewAgentTask(prompt) => {
                     if let Some(tab) = self.tabs.get(self.active) {
                         if tab.repo.is_head_unborn() {
@@ -1201,6 +1533,28 @@ impl FoxGitApp {
                     }
                 }
                 agents::TaskAction::Notify(text, ok) => self.notify(text, ok),
+                agents::TaskAction::PushTo {
+                    repo,
+                    worktree,
+                    branch,
+                    target,
+                    message,
+                    commit_first,
+                } => {
+                    let tab_id = self.tabs.iter().find(|t| t.path == repo).map(|t| t.id);
+                    self.enqueue(
+                        tab_id,
+                        repo,
+                        JobKind::Op(Op::AgentPush {
+                            worktree: worktree.display().to_string(),
+                            branch,
+                            remote: target.remote,
+                            message,
+                            commit_first,
+                            dest: Some(target.branch),
+                        }),
+                    );
+                }
                 agents::TaskAction::Sync {
                     repo,
                     worktree,
@@ -1267,6 +1621,7 @@ impl FoxGitApp {
                             remote,
                             message,
                             commit_first,
+                            dest: None,
                         },
                         AfterJob::CreatePr(Box::new(pr)),
                     );
@@ -1351,6 +1706,7 @@ impl FoxGitApp {
                         remote,
                         message,
                         commit_first,
+                        dest: None,
                     };
                     match compare_url {
                         Some(url) => self.enqueue_then(tab_id, repo, op, AfterJob::OpenUrl(url)),
@@ -1376,6 +1732,43 @@ impl FoxGitApp {
 
     /// What the GitHub view needs about tab `i`: its GitHub remote (the current branch's
     /// upstream remote, else `origin`, else any GitHub remote), the token for it and the branch.
+    /// After a push: watch the GitHub Actions runs of the pushed commit, so FoxGit can say when
+    /// CI passes or fails. Job titles: "Push" (current branch), "Push <local> to <remote>…",
+    /// "Push <agent branch>".
+    fn watch_pushed_ci(&mut self, tab_id: Option<u64>, title: &str) {
+        let Some(i) = self.tabs.iter().position(|t| Some(t.id) == tab_id) else {
+            return;
+        };
+        let info = self.hub_info(i);
+        let (Some(slug), Some(token)) = (info.slug, info.token) else {
+            return;
+        };
+        let rest = title.strip_prefix("Push").unwrap_or("").trim();
+        let named = rest.split(" to ").next().filter(|b| !b.is_empty());
+        let Ok(repo) = git2::Repository::open(&self.tabs[i].path) else {
+            return;
+        };
+        let (branch, oid) = match named {
+            Some(b) => match repo.find_branch(b, git2::BranchType::Local) {
+                Ok(br) => (b.to_string(), br.get().target()),
+                Err(_) => return,
+            },
+            None => match repo.head() {
+                Ok(h) if h.is_branch() => (h.shorthand().unwrap_or("HEAD").to_string(), h.target()),
+                _ => return,
+            },
+        };
+        if let Some(oid) = oid {
+            self.hub.watch_ci(
+                self.tabs[i].path.clone(),
+                slug,
+                token,
+                branch,
+                oid.to_string(),
+            );
+        }
+    }
+
     fn hub_info(&self, i: usize) -> hub::RepoInfo {
         let tab = &self.tabs[i];
         let refs = &tab.refs;
@@ -1437,6 +1830,9 @@ impl FoxGitApp {
                     }),
                 })
                 .collect(),
+            team_base: tab.team().and_then(|t| t.pr_base.clone()),
+            team_reviewers: tab.team().map(|t| t.pr_reviewers.clone()).unwrap_or_default(),
+            team_labels: tab.team().map(|t| t.pr_labels.clone()).unwrap_or_default(),
         }
     }
 
@@ -1458,6 +1854,24 @@ impl FoxGitApp {
                     }
                 }
                 hub::HubAction::StartAgent { prompt } => actions.push(Action::NewAgentTask(prompt)),
+                hub::HubAction::StartAgentOn {
+                    prompt,
+                    remote,
+                    branch,
+                    pr,
+                } => {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        let (id, dir) = (tab.id, tab.path.clone());
+                        let target = agents::PushTarget { remote, branch, pr };
+                        // fetch first so the chat starts from the branch as it is on GitHub
+                        self.enqueue_then(
+                            Some(id),
+                            dir.clone(),
+                            Op::Fetch,
+                            AfterJob::AgentOn(dir, prompt, target),
+                        );
+                    }
+                }
                 hub::HubAction::PushThenCreate {
                     remote,
                     branch,
@@ -1472,6 +1886,7 @@ impl FoxGitApp {
                             remote,
                             message,
                             commit_first: true,
+                            dest: None,
                         },
                         None => Op::Push {
                             set_upstream: Some((remote, branch)),
@@ -1484,8 +1899,134 @@ impl FoxGitApp {
                 hub::HubAction::Notify(text, ok) => self.notify(text, ok),
                 hub::HubAction::SignIn => self.github.open_signin(),
                 hub::HubAction::AddRemote => actions.push(Action::AddRemote),
+                hub::HubAction::Fetch => actions.push(Action::Run(Op::Fetch)),
+                hub::HubAction::Run(op) => actions.push(Action::Run(op)),
             }
         }
+    }
+
+    /// Watch the active tab's files (a save refreshes Changes; a commit / checkout made outside
+    /// FoxGit refreshes History too). Other tabs refresh when selected.
+    fn watch_files(&mut self, ctx: &egui::Context) {
+        let active = if self.show_launcher {
+            usize::MAX
+        } else {
+            self.active
+        };
+        let busy = self.running.is_some() || !self.queue.is_empty();
+        for (i, t) in self.tabs.iter_mut().enumerate() {
+            if i != active {
+                t.watch = None;
+                continue;
+            }
+            if t.watch.is_none() {
+                t.watch = crate::watch::Watcher::new(&t.path, ctx);
+            }
+            // our own git jobs refresh the tab when they finish; keep the change until then
+            if busy {
+                continue;
+            }
+            let Some(change) = t.watch.as_mut().and_then(|w| w.poll()) else {
+                continue;
+            };
+            t.reload_fast();
+            if change == crate::watch::Change::Git {
+                t.start_history_load(Some(ctx));
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// Commit / push guard: what's about to go out → a confirm dialog when something looks wrong.
+    fn guard_check(&self, op: &Op) -> Option<Dialog> {
+        let tab = self.tabs.get(self.active)?;
+        let repo = &tab.repo.repo;
+        let head = || repo.head().ok().and_then(|h| h.target());
+        let mut protected: Vec<&str> = self
+            .protected_branches
+            .split(',')
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .collect();
+        if let Some(t) = tab.team() {
+            protected.extend(t.protected.iter().map(String::as_str));
+        }
+        let mut found = Vec::new();
+        let mut push_to = None;
+        // the team's commit message rule
+        if let (Op::Commit { message, .. }, Some(t)) = (op, tab.team()) {
+            if let Some(problem) = t.check_message(message) {
+                found.push(crate::guard::Finding {
+                    what: problem,
+                    path: String::new(),
+                    line: None,
+                    severe: false,
+                });
+            }
+        }
+        let action = match op {
+            Op::Commit { push, .. } => {
+                if self.guard_on {
+                    found = crate::guard::scan_staged(repo);
+                    if let (true, Some(h)) = (*push, head()) {
+                        found.extend(crate::guard::scan_unpushed(repo, h));
+                    }
+                }
+                if *push {
+                    push_to = tab.refs.head_name.clone();
+                    "Commit and push"
+                } else {
+                    "Commit"
+                }
+            }
+            Op::Push { .. } => {
+                if let (true, Some(h)) = (self.guard_on, head()) {
+                    found = crate::guard::scan_unpushed(repo, h);
+                }
+                push_to = tab.refs.head_name.clone();
+                "Push"
+            }
+            Op::PushTo {
+                local,
+                remote_branch,
+                ..
+            } => {
+                let tip = repo
+                    .find_reference(&format!("refs/heads/{local}"))
+                    .ok()
+                    .and_then(|r| r.target());
+                if let (true, Some(t)) = (self.guard_on, tip) {
+                    found = crate::guard::scan_unpushed(repo, t);
+                }
+                push_to = Some(remote_branch.clone());
+                "Push"
+            }
+            _ => return None,
+        };
+        if let Some(b) =
+            push_to.filter(|b| protected.iter().any(|p| crate::guard::branch_matches(p, b)))
+        {
+            found.push(crate::guard::Finding {
+                what: format!("Pushing straight to the protected branch {b}"),
+                path: String::new(),
+                line: None,
+                severe: false,
+            });
+        }
+        if found.is_empty() {
+            return None;
+        }
+        let severe = found.iter().any(|f| f.severe);
+        Some(Dialog::Confirm {
+            title: if severe {
+                "Possible secret or blocked file".into()
+            } else {
+                "Check before you go on".into()
+            },
+            text: crate::guard::report(&found, action),
+            op: op.clone(),
+            danger: true,
+        })
     }
 
     fn open_add_remote(&mut self) {
@@ -1648,6 +2189,27 @@ impl FoxGitApp {
                     self.open_launcher();
                     self.launcher.mode = LauncherMode::Overview;
                 }
+                if self.tabs.get(self.active).is_some() && !self.show_launcher {
+                    ui.separator();
+                    let undo = self.undo_plan();
+                    if ui
+                        .add_enabled(
+                            undo.is_some(),
+                            egui::Button::new(match &undo {
+                                Some(p) => format!("↶ {}   ({})", p.label, theme::shortcut("Z")),
+                                None => "↶ Nothing to undo".into(),
+                            }),
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        actions.push(Action::Undo);
+                    }
+                    if ui.button("Undo history…").clicked() {
+                        ui.close();
+                        actions.push(Action::UndoHistory);
+                    }
+                }
                 if let Some(tab) = self.tabs.get(self.active).filter(|_| !self.show_launcher) {
                     let dir = tab.path.clone();
                     ui.separator();
@@ -1722,10 +2284,7 @@ impl FoxGitApp {
                 }
                 ui.separator();
                 if ui
-                    .add_enabled(
-                        update::REPO.is_some(),
-                        egui::Button::new("Check for updates…"),
-                    )
+                    .add_enabled(update::enabled(), egui::Button::new("Check for updates…"))
                     .clicked()
                 {
                     ui.close();
@@ -1838,23 +2397,51 @@ impl FoxGitApp {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if let Some(rel) = &self.update {
+                if let Some((v, page)) = self
+                    .update
+                    .as_ref()
+                    .map(|r| (r.version().to_string(), r.page()))
+                {
                     let p = theme::pal(ui);
-                    let btn = egui::Button::new(
-                        RichText::new(format!("⬆  Update to {}", rel.version()))
-                            .strong()
-                            .color(p.on_accent),
-                    )
-                    .fill(p.green)
-                    .stroke(egui::Stroke::NONE)
-                    .corner_radius(14.0)
-                    .min_size(egui::vec2(0.0, 26.0));
-                    if ui
-                        .add(btn)
-                        .on_hover_text("Open the download page for the new version")
+                    let install = self.updater.install().clone();
+                    let (label, hover) = update_button_text(&self.updater.stage, &v, &install);
+                    let btn = egui::Button::new(RichText::new(label).strong().color(p.on_accent))
+                        .fill(p.green)
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(14.0)
+                        .min_size(egui::vec2(0.0, 26.0));
+                    let resp = ui.add(btn);
+                    let resp = if hover.is_empty() {
+                        resp
+                    } else {
+                        resp.on_hover_text(hover)
+                    };
+                    if resp.clicked() {
+                        let ctx = ui.ctx().clone();
+                        self.update_clicked(&ctx);
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.button(format!("What's new in {v}")).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(&page));
+                            ui.close();
+                        }
+                    });
+                }
+                if self.github.login().is_some() {
+                    let n = self.inbox.review_count();
+                    let inbox_open =
+                        self.show_launcher && self.launcher.mode == LauncherMode::Inbox;
+                    if theme::ghost_button(ui, "📥", "", n, inbox_open)
+                        .on_hover_text(if n > 0 {
+                            format!("Inbox — {n} pull request(s) waiting for your review")
+                        } else {
+                            "Inbox — review requests, your pull requests, assigned".to_string()
+                        })
                         .clicked()
                     {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(&rel.html_url));
+                        self.open_launcher();
+                        self.launcher.mode = LauncherMode::Inbox;
+                        self.inbox.refresh();
                     }
                 }
                 match self.github.toolbar_button(ui) {
@@ -1901,7 +2488,7 @@ impl FoxGitApp {
                     self.palette.open(items);
                 }
                 if theme::ghost_button(ui, "📋", if wide { "Log" } else { "" }, 0, self.show_log)
-                    .on_hover_text("Show git command output")
+                    .on_hover_text("Git console: every command FoxGit runs, and your own")
                     .clicked()
                 {
                     self.show_log = !self.show_log;
@@ -2084,6 +2671,7 @@ impl FoxGitApp {
                                 if self.fetch_manual { "Manual" } else { "Auto" }
                             ),
                             ok,
+                            repo: name.clone(),
                             text: if text.is_empty() {
                                 "$ git fetch --all --prune".into()
                             } else {
@@ -2314,22 +2902,71 @@ impl FoxGitApp {
         let colors = self.tab_colors();
         let mut remote_events = Vec::new();
         let mut dash_events = Vec::new();
+        let mut inbox_events = Vec::new();
         let dash = (self.launcher.mode == LauncherMode::Overview).then(|| self.dashboard_cards());
-        let github = &mut self.github;
+        let inbox_count = self.inbox.review_count();
+        #[allow(unused_mut)]
+        let mut signed_in = self.github.login().is_some();
+        #[cfg(debug_assertions)]
+        {
+            signed_in |= self.demo_token;
+        }
+        let github = std::cell::RefCell::new(&mut self.github);
         let projects = &self.projects;
+        let inbox = &mut self.inbox;
         let events = tabs::launcher(
             ui,
             &mut self.launcher,
             projects,
             &open,
             &colors,
-            &mut |ui, query| remote_events.extend(github.remote_page(ui, query, projects)),
-            &mut |ui| {
-                if let Some((cards, others)) = &dash {
-                    dashboard::ui(ui, cards, others, &mut dash_events);
-                }
+            tabs::LauncherPages {
+                remote: &mut |ui, query| {
+                    remote_events.extend(github.borrow_mut().remote_page(ui, query, projects))
+                },
+                overview: &mut |ui| {
+                    if let Some((cards, others)) = &dash {
+                        dashboard::ui(ui, cards, others, &mut dash_events);
+                    }
+                },
+                inbox: &mut |ui| {
+                    let mut local =
+                        |slug: &str| github.borrow_mut().local_path(slug, projects).is_some();
+                    inbox_events.extend(inbox.ui(ui, signed_in, &mut local));
+                },
+                inbox_count,
             },
         );
+        for e in inbox_events {
+            match e {
+                crate::inbox::Event::Open {
+                    repo,
+                    number,
+                    is_pr,
+                } => {
+                    if let Some(path) = self.github.local_path(&repo, &self.projects) {
+                        let path = PathBuf::from(path);
+                        match self.tabs.iter().position(|t| t.path == path) {
+                            Some(i) => self.select_tab(i),
+                            None => self.open_repo(&path),
+                        }
+                        if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
+                            self.tabs[i].view = View::GitHub;
+                            self.hub.open_item(&path, number, is_pr);
+                        }
+                    }
+                }
+                crate::inbox::Event::Clone { repo } => {
+                    let name = repo.rsplit('/').next().unwrap_or(&repo).to_string();
+                    self.dialog = Some(Dialog::Clone {
+                        url: format!("https://github.com/{repo}.git"),
+                        parent: self.clone_parent.clone(),
+                        name,
+                    });
+                }
+                crate::inbox::Event::SignIn => self.github.open_signin(),
+            }
+        }
         for e in dash_events {
             match e {
                 dashboard::DashEvent::Open(i, v) => {
@@ -2520,31 +3157,291 @@ impl FoxGitApp {
 
     fn log_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_log;
-        egui::Window::new("Git output")
+        let repo = self
+            .tabs
+            .get(self.active)
+            .filter(|_| !self.show_launcher)
+            .map(|t| (t.id, t.path.clone(), t.name.clone()));
+        let mut run: Option<Vec<String>> = None;
+        let mut error: Option<String> = None;
+        egui::Window::new("Git console")
             .open(&mut open)
-            .default_size([640.0, 360.0])
+            .default_size([760.0, 460.0])
             .show(ctx, |ui| {
-                if ui.button("Clear").clicked() {
-                    self.log.clear();
-                }
+                let p = theme::pal(ui);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.console_filter)
+                            .hint_text("🔍  Filter")
+                            .desired_width(220.0),
+                    );
+                    if ui.button("Clear").clicked() {
+                        self.log.clear();
+                    }
+                    ui.label(
+                        RichText::new("Every git command FoxGit runs, with its output.")
+                            .small()
+                            .color(p.faint),
+                    );
+                });
+                ui.separator();
+                let q = self.console_filter.trim().to_lowercase();
+                let input_h = 34.0;
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
                     .auto_shrink(false)
+                    .max_height(ui.available_height() - input_h)
                     .show(ui, |ui| {
-                        let p = theme::pal(ui);
-                        for entry in &self.log {
+                        for (i, entry) in self.log.iter().enumerate() {
+                            if !q.is_empty()
+                                && !entry.title.to_lowercase().contains(&q)
+                                && !entry.text.to_lowercase().contains(&q)
+                                && !entry.repo.to_lowercase().contains(&q)
+                            {
+                                continue;
+                            }
                             let color = if entry.ok { p.green } else { p.red };
-                            ui.label(
-                                RichText::new(format!("[{}] {}", entry.when, entry.title))
-                                    .color(color)
-                                    .strong(),
-                            );
-                            ui.label(RichText::new(&entry.text).monospace().size(12.0));
-                            ui.separator();
+                            let head = RichText::new(format!(
+                                "{} {}  {}{}",
+                                if entry.ok { "✔" } else { "✖" },
+                                entry.when,
+                                entry.title,
+                                if entry.repo.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("  · {}", entry.repo)
+                                }
+                            ))
+                            .color(color);
+                            egui::CollapsingHeader::new(head)
+                                .id_salt(("console", i, &entry.when))
+                                .default_open(!entry.ok || i + 1 == self.log.len())
+                                .show(ui, |ui| {
+                                    let text = if entry.text.len() > 200_000 {
+                                        format!(
+                                            "{}\n… (cut)",
+                                            &entry.text[..entry.text.floor_char_boundary(200_000)]
+                                        )
+                                    } else {
+                                        entry.text.clone()
+                                    };
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button("Copy").clicked() {
+                                            ui.ctx().copy_text(entry.text.clone());
+                                        }
+                                    });
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(text).monospace().size(12.0),
+                                        )
+                                        .selectable(true),
+                                    );
+                                });
                         }
                     });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("git")
+                            .monospace()
+                            .strong()
+                            .color(p.accent_hover),
+                    );
+                    let r = ui.add_enabled(
+                        repo.is_some(),
+                        egui::TextEdit::singleline(&mut self.console_input)
+                            .font(egui::TextStyle::Monospace)
+                            .hint_text(match &repo {
+                                Some((_, _, name)) => {
+                                    format!("status, log --oneline -5 … (runs in {name})")
+                                }
+                                None => "Open a project first".into(),
+                            })
+                            .desired_width(f32::INFINITY),
+                    );
+                    if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                        if let Some(last) = self.console_history.last() {
+                            self.console_input = last.clone();
+                        }
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        let line = self
+                            .console_input
+                            .trim()
+                            .trim_start_matches("git ")
+                            .to_string();
+                        if !line.is_empty() {
+                            match git::split_args(&line) {
+                                Ok(args) => {
+                                    self.console_history.push(line);
+                                    self.console_input.clear();
+                                    run = Some(args);
+                                }
+                                Err(e) => error = Some(e),
+                            }
+                        }
+                        r.request_focus();
+                    }
+                });
             });
         self.show_log = open;
+        if let Some(e) = error {
+            self.notify(e, false);
+        }
+        if let (Some(args), Some((id, path, _))) = (run, repo) {
+            self.enqueue(Some(id), path, JobKind::Op(Op::Raw(args)));
+        }
+    }
+
+    fn cleanup_window(&mut self, ctx: &egui::Context) {
+        let Some(c) = &mut self.cleanup else {
+            return;
+        };
+        let Some(ops) = c.ui(ctx) else {
+            return;
+        };
+        let repo = c.repo.clone();
+        self.cleanup = None;
+        let tab_id = self.tabs.iter().find(|t| t.path == repo).map(|t| t.id);
+        for op in ops {
+            self.remember_deleted(&op);
+            self.enqueue(tab_id, repo.clone(), JobKind::Op(op));
+        }
+    }
+
+    fn rebase_window(&mut self, ctx: &egui::Context) {
+        let Some(ed) = &mut self.rebase else {
+            return;
+        };
+        let Some(result) = ed.ui(ctx) else {
+            return;
+        };
+        let repo = ed.repo.clone();
+        self.rebase = None;
+        let Some(op) = result else {
+            return;
+        };
+        let Some(tab) = self.tabs.iter().find(|t| t.path == repo) else {
+            return;
+        };
+        // rewriting commits a remote already has → say so first
+        let pushed = match &op {
+            Op::RebaseInteractive { todo, .. } => todo
+                .lines()
+                .filter_map(|l| l.split_whitespace().nth(1))
+                .filter_map(|sha| git2::Oid::from_str(sha).ok())
+                .any(|o| crate::undo::on_remote(&tab.repo.repo, o)),
+            _ => false,
+        };
+        if pushed {
+            self.dialog = Some(Dialog::Confirm {
+                title: "Rewrite pushed commits?".into(),
+                text: "Some of these commits are already on the remote. After the rebase, \
+                       pushing needs --force (with lease), and anyone who has them must \
+                       rebase too."
+                    .into(),
+                op,
+                danger: true,
+            });
+        } else {
+            let id = tab.id;
+            self.enqueue(Some(id), repo, JobKind::Op(op));
+        }
+    }
+
+    fn undo_window(&mut self, ctx: &egui::Context) {
+        let Some(h) = &mut self.undo_history else {
+            return;
+        };
+        let Some(todo) = h.ui(ctx) else {
+            return;
+        };
+        let repo = h.repo.clone();
+        self.undo_history = None;
+        if self.tabs.get(self.active).is_none_or(|t| t.path != repo) {
+            return;
+        }
+        match todo {
+            Some(crate::undo::HistoryTodo::Run(op, what)) => {
+                let branch = self.tabs[self.active]
+                    .refs
+                    .head_name
+                    .clone()
+                    .unwrap_or_else(|| "HEAD".into());
+                self.dialog = Some(Dialog::Confirm {
+                    title: format!("Move {branch} back to “{what}”?"),
+                    text: "git reset --keep — commits after it leave the branch (Undo history \
+                           still has them); uncommitted changes are kept, or it stops."
+                        .into(),
+                    op,
+                    danger: true,
+                });
+            }
+            Some(crate::undo::HistoryTodo::NewBranch(sha)) => {
+                self.dialog = Some(Dialog::NewBranch {
+                    name: String::new(),
+                    start_label: sha[..7].to_string(),
+                    start: Some(sha),
+                    checkout: false,
+                });
+            }
+            None => {}
+        }
+    }
+
+    /// Branch deletions are remembered (name → tip) so Undo can bring them back.
+    fn remember_deleted(&mut self, op: &Op) {
+        let names: Vec<String> = match op {
+            Op::DeleteBranch { name, .. } => vec![name.clone()],
+            Op::DeleteBranches(names) => names.clone(),
+            _ => return,
+        };
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let list: Vec<(String, String)> = names
+            .iter()
+            .filter_map(|n| {
+                let b = tab.refs.locals.iter().find(|b| &b.name == n)?;
+                Some((n.clone(), b.target?.to_string()))
+            })
+            .collect();
+        if !list.is_empty() {
+            self.deleted_branches
+                .push((tab.path.clone(), list, chrono::Utc::now().timestamp()));
+            if self.deleted_branches.len() > 50 {
+                self.deleted_branches.remove(0);
+            }
+        }
+    }
+
+    /// What Undo would do now: the newest of the reflog's last entry and a branch deletion.
+    fn undo_plan(&self) -> Option<crate::undo::Plan> {
+        let tab = self.tabs.get(self.active).filter(|_| !self.show_launcher)?;
+        let repo = &tab.repo.repo;
+        let reflog = repo.head().ok().and_then(|h| h.target()).and_then(|head| {
+            crate::undo::plan(&crate::undo::entries(repo, 50), head, |o| {
+                crate::undo::on_remote(repo, o)
+            })
+        });
+        let deleted = self
+            .deleted_branches
+            .iter()
+            .rev()
+            .find(|d| d.0 == tab.path)
+            .map(|(_, list, when)| crate::undo::Plan {
+                label: match list.len() {
+                    1 => format!("Restore branch {}", list[0].0),
+                    n => format!("Restore {n} deleted branches"),
+                },
+                op: Op::RestoreBranches(list.clone()),
+                warn: None,
+                when: *when,
+            });
+        match (reflog, deleted) {
+            (Some(r), Some(d)) => Some(if d.when >= r.when { d } else { r }),
+            (r, d) => r.or(d),
+        }
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
@@ -3022,11 +3919,24 @@ impl FoxGitApp {
             });
 
         if let Some(op) = run {
-            if let Some(tab) = self.tabs.get(self.active) {
-                let (id, dir) = (tab.id, tab.path.clone());
-                self.enqueue(Some(id), dir, JobKind::Op(op));
+            let guarded = if matches!(dialog, Dialog::Push { .. }) {
+                self.guard_check(&op)
+            } else {
+                None
+            };
+            match guarded {
+                Some(d) => {
+                    dialog = d;
+                    keep = true;
+                }
+                None => {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        let (id, dir) = (tab.id, tab.path.clone());
+                        self.enqueue(Some(id), dir, JobKind::Op(op));
+                    }
+                    keep = false;
+                }
             }
-            keep = false;
         }
         if let Some((task, repo, worktree, branch)) = discard_agent {
             // a tab showing the worktree would point at a deleted folder
@@ -3171,6 +4081,14 @@ impl FoxGitApp {
             let items = self.palette_items();
             self.palette.open(items);
         }
+        // ⌘Z = Undo, unless a text field / the terminal has the keyboard
+        let free = ctx.memory(|m| m.focused().is_none())
+            && self.dialog.is_none()
+            && !self.show_launcher
+            && !self.tabs.is_empty();
+        if free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z)) {
+            actions.push(Action::Undo);
+        }
         let (f5, open, new_tab, close, next, prev, num) = ctx.input_mut(|i| {
             use egui::Modifiers as M;
             let cmd = M::COMMAND;
@@ -3272,13 +4190,19 @@ impl eframe::App for FoxGitApp {
             self.open_repo(&p);
         }
         self.pump_jobs(ctx);
+        self.watch_files(ctx);
         self.poll_scan();
         self.poll_ask();
         self.poll_fetch(ctx);
         for (text, ok) in self.github.poll() {
             self.notify(text, ok);
         }
-        self.poll_checks();
+        self.poll_checks(ctx);
+        self.poll_updater(ctx);
+        // FoxGit can stay open for days: look again once a day.
+        if chrono::Utc::now().timestamp() - self.last_update_check > 24 * 3600 {
+            self.start_update_check(ctx, false);
+        }
         self.poll_publish();
         for (text, ok) in self.agents.poll() {
             // an agent finished or stopped: tell the user even when FoxGit is in the background
@@ -3298,6 +4222,15 @@ impl eframe::App for FoxGitApp {
             self.apply_agent_actions(acts);
         }
         for (text, ok) in self.hub.poll() {
+            self.notify(text, ok);
+        }
+        let tokens = self.github.tokens();
+        for text in self.inbox.tick(ctx, &tokens) {
+            os_notify(ctx, "Review requested", &text);
+            self.notify(text, true);
+        }
+        for (text, ok) in self.hub.take_alerts() {
+            os_notify(ctx, if ok { "CI passed" } else { "CI failed" }, &text);
             self.notify(text, ok);
         }
         if let Some(repo) = self.hub.take_created() {
@@ -3393,8 +4326,41 @@ impl eframe::App for FoxGitApp {
             let agent_rows = self.agents.rows_for(&self.tabs[active].path);
             let view = self.tabs[active].view;
             let info = (view == View::GitHub
+                || view == View::FileStatus
                 || (view == View::History && self.tabs[active].selected_commit.is_some()))
             .then(|| self.hub_info(active));
+            // conflict radar in Changes: your files that open pull requests change too
+            if view == View::FileStatus {
+                let prs = info
+                    .as_ref()
+                    .map(|i| self.hub.others_prs(i))
+                    .unwrap_or_default();
+                let remote = info.as_ref().and_then(|i| i.remote.clone());
+                let tab = &mut self.tabs[active];
+                tab.radar = if prs.is_empty() {
+                    Vec::new()
+                } else {
+                    let head = tab.refs.head_oid;
+                    if tab.radar_branch.as_ref().is_none_or(|b| b.0 != head) {
+                        let files = match (&remote, git2::Repository::open(&tab.path)) {
+                            (Some(r), Ok(repo)) => crate::radar::branch_files(&repo, r),
+                            _ => Vec::new(),
+                        };
+                        tab.radar_branch = Some((head, files));
+                    }
+                    let mut local: std::collections::BTreeSet<String> = tab
+                        .status
+                        .staged
+                        .iter()
+                        .chain(&tab.status.unstaged)
+                        .map(|f| f.path.clone())
+                        .collect();
+                    if let Some((_, files)) = &tab.radar_branch {
+                        local.extend(files.iter().cloned());
+                    }
+                    crate::radar::overlap(&local, &prs)
+                };
+            }
             // CI status of the commit selected in History
             if view == View::History {
                 let tab = &self.tabs[active];
@@ -3483,6 +4449,10 @@ impl eframe::App for FoxGitApp {
 
         self.apply_actions(actions, &ctx);
         self.dialogs(&ctx);
+        self.cleanup_window(&ctx);
+        self.undo_window(&ctx);
+        self.rebase_window(&ctx);
+        self.file_hist.retain_mut(|f| f.ui(&ctx));
         if self.show_log {
             self.log_window(&ctx);
         }
@@ -3502,7 +4472,15 @@ impl eframe::App for FoxGitApp {
         self.apply_actions(more, &ctx);
         self.github.dialog_ui(&ctx);
         self.credential_dialog(&ctx);
+        self.update_confirm_ui(&ctx);
         self.toast_ui(&ctx);
+    }
+
+    /// A downloaded update installs once FoxGit has quit.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if matches!(self.updater.stage, update::Stage::Ready(_)) {
+            let _ = self.updater.install_now(false);
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -3517,6 +4495,8 @@ impl eframe::App for FoxGitApp {
             projects: self.projects.clone(),
             dark: Some(self.dark),
             auto_fetch_min: Some(self.auto_fetch_min),
+            guard: Some(self.guard_on),
+            protected_branches: Some(self.protected_branches.clone()),
             github_login: self.github.saved_active(),
             github_accounts: self.github.saved_logins(),
             clone_parent: Some(self.clone_parent.clone()),
@@ -3530,6 +4510,7 @@ impl eframe::App for FoxGitApp {
             snippets: self.agents.snippets.clone(),
             agent_repos: self.agents.repo_cfg.clone().into_iter().collect(),
             agent_drafts: self.agents.drafts.clone(),
+            auto_update: Some(self.auto_update),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
@@ -3538,6 +4519,59 @@ impl eframe::App for FoxGitApp {
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
+
+/// Toolbar update button: (label, hover text).
+fn update_button_text(
+    stage: &update::Stage,
+    v: &str,
+    install: &update::Install,
+) -> (String, String) {
+    use update::Stage;
+    match stage {
+        Stage::Downloading { done, total } => {
+            let pct = if *total > 0 {
+                format!(" {}%", done * 100 / total)
+            } else {
+                String::new()
+            };
+            (
+                format!("⬇  Downloading {v}…{pct}"),
+                "Downloading and checking the update in the background".into(),
+            )
+        }
+        Stage::Ready(_) => (
+            "⬆  Restart to update".into(),
+            format!(
+                "FoxGit {v} is downloaded and checked. Restart now, or it installs by itself \
+                 when you quit FoxGit."
+            ),
+        ),
+        Stage::Installing => ("Updating…".into(), String::new()),
+        Stage::Failed(e) => (
+            format!("⬆  Update to {v}"),
+            format!("Automatic update failed: {e}\nClick to open the download page."),
+        ),
+        Stage::Idle => match install {
+            update::Install::Manual(why) => (
+                format!("⬆  Update to {v}"),
+                format!("Open the download page ({why})"),
+            ),
+            _ => (
+                format!("⬆  Update to {v}"),
+                format!("Download and install FoxGit {v}"),
+            ),
+        },
+    }
+}
+
+fn update_status_text(stage: &update::Stage, v: &str) -> String {
+    match stage {
+        update::Stage::Downloading { .. } => format!("Downloading FoxGit {v}…"),
+        update::Stage::Ready(_) => format!("FoxGit {v} is ready — click Restart to update"),
+        update::Stage::Installing => "Installing the update…".into(),
+        _ => format!("FoxGit {v} is available"),
+    }
+}
 
 /// A system notification + dock bounce, only while FoxGit is not the focused window.
 fn os_notify(ctx: &egui::Context, title: &str, body: &str) {

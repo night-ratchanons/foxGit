@@ -643,6 +643,8 @@ pub enum LauncherEvent {
 pub enum LauncherMode {
     /// Every open project and agent chat at a glance.
     Overview,
+    /// GitHub: review requests, your pull requests, assigned (crate::inbox).
+    Inbox,
     /// Saved projects on this computer.
     Local,
     /// Repositories of the signed-in GitHub account.
@@ -686,15 +688,29 @@ pub fn sorted_projects(projects: &[Project]) -> Vec<Project> {
 
 /// The Projects page. `remote` draws the body of the "Remote" mode (GitHub repositories)
 /// and gets the filter text.
+/// The pages of the Projects tab that other modules draw.
+pub struct LauncherPages<'a> {
+    pub remote: &'a mut dyn FnMut(&mut egui::Ui, &str),
+    pub overview: &'a mut dyn FnMut(&mut egui::Ui),
+    pub inbox: &'a mut dyn FnMut(&mut egui::Ui),
+    /// Review requests (shown on the Inbox button).
+    pub inbox_count: usize,
+}
+
 pub fn launcher(
     ui: &mut egui::Ui,
     st: &mut LauncherState,
     projects: &[Project],
     open_paths: &[String],
     open_colors: &[Color32],
-    remote: &mut dyn FnMut(&mut egui::Ui, &str),
-    overview: &mut dyn FnMut(&mut egui::Ui),
+    pages: LauncherPages<'_>,
 ) -> Vec<LauncherEvent> {
+    let LauncherPages {
+        remote,
+        overview,
+        inbox,
+        inbox_count,
+    } = pages;
     let mut ev = Vec::new();
     let q = st.query.trim().to_lowercase();
     let list: Vec<Project> = sorted_projects(projects)
@@ -717,9 +733,19 @@ pub fn launcher(
         ui.horizontal(|ui| {
             ui.label(RichText::new("Projects").size(26.0).strong().color(p.text_strong));
             ui.add_space(12.0);
-            let modes = [LauncherMode::Overview, LauncherMode::Local, LauncherMode::Remote];
-            let mut idx = modes.iter().position(|m| *m == st.mode).unwrap_or(1);
-            if theme::segmented(ui, &["Dashboard", "Local", "Remote"], &mut idx) {
+            let modes = [
+                LauncherMode::Overview,
+                LauncherMode::Inbox,
+                LauncherMode::Local,
+                LauncherMode::Remote,
+            ];
+            let mut idx = modes.iter().position(|m| *m == st.mode).unwrap_or(2);
+            let inbox_label = if inbox_count > 0 {
+                format!("Inbox ({inbox_count})")
+            } else {
+                "Inbox".to_string()
+            };
+            if theme::segmented(ui, &["Dashboard", &inbox_label, "Local", "Remote"], &mut idx) {
                 st.mode = modes[idx];
                 st.focus_search = true;
             }
@@ -735,6 +761,10 @@ pub fn launcher(
         ui.add_space(14.0);
         if st.mode == LauncherMode::Overview {
             overview(ui);
+            return;
+        }
+        if st.mode == LauncherMode::Inbox {
+            inbox(ui);
             return;
         }
 

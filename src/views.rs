@@ -281,6 +281,18 @@ pub fn sidebar(
                         let tree = branchtree::build(&names);
                         let head = locals.iter().position(|b| b.is_head);
                         local_folder(ui, tab, &tree, 0, &locals, head, actions);
+                        if locals.len() > 1 {
+                            let mut row = SideRow::new(ui, "✂", "Clean up branches…");
+                            row.tree = true;
+                            row.icon_color = p.faint;
+                            row.label_color = p.faint;
+                            if side_row(ui, row)
+                                .on_hover_text("Delete merged, gone and stale branches")
+                                .clicked()
+                            {
+                                actions.push(Action::CleanupBranches);
+                            }
+                        }
                     }
 
                     let remotes = tab.refs.remotes.clone();
@@ -1369,6 +1381,14 @@ fn commit_context_menu(
         }));
         ui.close();
     }
+    if ui
+        .button("Interactive rebase…")
+        .on_hover_text("Reorder, reword, squash or drop the commits after this one")
+        .clicked()
+    {
+        actions.push(Action::InteractiveRebase(oid.into()));
+        ui.close();
+    }
     ui.menu_button(format!("Reset {current} to this commit"), |ui| {
         for (mode, desc, danger) in [
             ("soft", "Soft — keep all changes staged", false),
@@ -1780,7 +1800,13 @@ fn commit_details(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action
                                 if let Some(checks) = tab.ci.as_ref().filter(|(o, _)| *o == oid) {
                                     ui.label(RichText::new("CI").weak());
                                     ui.horizontal(|ui| match &checks.1 {
-                                        Some(list) => crate::hub::checks_summary(ui, list),
+                                        Some(list) => {
+                                            if let Some((run, job)) =
+                                                crate::hub::checks_summary(ui, list)
+                                            {
+                                                actions.push(Action::OpenRun(run, job));
+                                            }
+                                        }
                                         None => {
                                             ui.add(egui::Spinner::new().size(12.0));
                                         }
@@ -1870,6 +1896,194 @@ pub fn file_row(
 // File status view
 // ---------------------------------------------------------------------------
 
+/// Conflict radar: "⚠ open pull requests also change N of your files", folded open on click.
+fn radar_banner(ui: &mut egui::Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
+    if tab.radar.is_empty() {
+        return;
+    }
+    let p = pal(ui);
+    let id = ui.make_persistent_id("radar_open");
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    egui::Frame::new()
+        .fill(theme::alpha(p.orange, 0.10))
+        .stroke(egui::Stroke::new(1.0, theme::alpha(p.orange, 0.4)))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let prs: std::collections::BTreeSet<u64> =
+                tab.radar.iter().flat_map(|h| h.prs.iter().map(|p| p.0)).collect();
+            let r = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "⚠ {} open pull request(s) also change {} of your files",
+                            prs.len(),
+                            tab.radar.len()
+                        ))
+                        .color(p.orange),
+                    )
+                    .sense(egui::Sense::click()),
+                )
+                .on_hover_text("Files you're changing (here or in your branch's commits) that open pull requests change too — talk to them before it turns into a conflict");
+            if r.clicked() {
+                open = !open;
+            }
+            if open {
+                for h in &tab.radar {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&h.path).monospace().small().color(p.text));
+                        for (n, title, author) in &h.prs {
+                            if ui
+                                .link(RichText::new(format!("#{n}")).small())
+                                .on_hover_text(format!("{title} — {author}"))
+                                .clicked()
+                            {
+                                actions.push(Action::OpenPr(*n));
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    ui.data_mut(|d| d.insert_temp(id, open));
+    ui.add_space(4.0);
+}
+
+/// A click on row `i` of the Staged (`staged`) or Unstaged list: plain = show its diff,
+/// ⌘/Ctrl = add / remove it from the picked files, Shift = pick the range from the last click.
+fn file_click(
+    tab: &mut RepoTab,
+    staged: bool,
+    files: &[FileChange],
+    i: usize,
+    mods: egui::Modifiers,
+) {
+    let target = |p: &str| {
+        if staged {
+            DiffTarget::Staged {
+                path: p.to_string(),
+            }
+        } else {
+            DiffTarget::Unstaged {
+                path: p.to_string(),
+            }
+        }
+    };
+    if tab.file_sel.0 != staged {
+        tab.file_sel = (staged, Default::default());
+        tab.file_anchor = None;
+    }
+    // where the diff is now, in this list
+    let current = files
+        .iter()
+        .position(|f| tab.diff_target.as_ref() == Some(&target(&f.path)));
+    if mods.shift {
+        if let Some(a) = tab
+            .file_anchor
+            .filter(|a| a.0 == staged)
+            .map(|a| a.1)
+            .or(current)
+        {
+            let (lo, hi) = (a.min(i), a.max(i).min(files.len().saturating_sub(1)));
+            tab.file_sel.1 = files[lo..=hi].iter().map(|f| f.path.clone()).collect();
+            return;
+        }
+    }
+    if mods.command {
+        if tab.file_sel.1.is_empty() {
+            if let Some(c) = current {
+                tab.file_sel.1.insert(files[c].path.clone());
+            }
+        }
+        let p = files[i].path.clone();
+        if !tab.file_sel.1.remove(&p) {
+            tab.file_sel.1.insert(p);
+        }
+        tab.file_anchor = Some((staged, i));
+        return;
+    }
+    tab.file_sel.1.clear();
+    tab.file_anchor = Some((staged, i));
+    tab.select_diff(target(&files[i].path));
+}
+
+/// The picked files of a list (2 or more), still present.
+fn picked(tab: &RepoTab, staged: bool, files: &[FileChange]) -> Vec<FileChange> {
+    if tab.file_sel.0 != staged || tab.file_sel.1.len() < 2 {
+        return Vec::new();
+    }
+    files
+        .iter()
+        .filter(|f| tab.file_sel.1.contains(&f.path))
+        .cloned()
+        .collect()
+}
+
+fn discard_many(files: &[FileChange]) -> Dialog {
+    let (tracked, untracked) = split_tracked(files);
+    Dialog::Confirm {
+        title: "Discard changes".into(),
+        text: format!(
+            "Discard the changes in {} file(s)?{}\nThis cannot be undone.",
+            files.len(),
+            if untracked.is_empty() {
+                String::new()
+            } else {
+                format!("\n{} untracked file(s) will be deleted.", untracked.len())
+            }
+        ),
+        op: Op::Discard { tracked, untracked },
+        danger: true,
+    }
+}
+
+/// "3 files picked — Stage · Discard… · Clear" above a list.
+fn picked_bar(
+    ui: &mut egui::Ui,
+    tab: &mut RepoTab,
+    staged: bool,
+    sel: &[FileChange],
+    unborn: bool,
+    actions: &mut Vec<Action>,
+) {
+    if sel.is_empty() {
+        return;
+    }
+    let p = pal(ui);
+    let paths: Vec<String> = sel.iter().map(|f| f.path.clone()).collect();
+    egui::Frame::new()
+        .fill(theme::alpha(p.accent, 0.12))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{} files picked", sel.len())).color(p.text_strong));
+                if staged {
+                    if ui.small_button("Unstage").clicked() {
+                        actions.push(Action::Run(Op::Unstage {
+                            paths: paths.clone(),
+                            unborn,
+                        }));
+                        tab.file_sel.1.clear();
+                    }
+                } else {
+                    if ui.small_button("Stage").clicked() {
+                        actions.push(Action::Run(Op::Stage(paths.clone())));
+                        tab.file_sel.1.clear();
+                    }
+                    if ui.small_button("Discard…").clicked() {
+                        actions.push(Action::Dialog(discard_many(sel)));
+                    }
+                }
+                if ui.small_button("Clear").clicked() {
+                    tab.file_sel.1.clear();
+                }
+            });
+        });
+}
+
 pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     // Pick the first changed file so the diff pane isn't empty (or still showing a commit).
     if !matches!(
@@ -1905,6 +2119,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
         .size_range(240.0..=800.0)
         .show(ui, |ui| {
             crate::conflict::banner(ui, tab, actions);
+            radar_banner(ui, tab, actions);
             let unborn = tab.repo.is_head_unborn();
             let half = (ui.available_height() / 2.0 - 30.0).max(80.0);
 
@@ -1933,16 +2148,28 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
                         ui.label(RichText::new("Nothing staged yet").weak());
                     }
                     let files = tab.status.staged.clone();
-                    for f in &files {
+                    let sel = picked(tab, true, &files);
+                    picked_bar(ui, tab, true, &sel, unborn, actions);
+                    let mods = ui.input(|i| i.modifiers);
+                    for (i, f) in files.iter().enumerate() {
                         let target = DiffTarget::Staged { path: f.path.clone() };
-                        let selected = tab.diff_target.as_ref() == Some(&target);
+                        let in_sel = sel.iter().any(|s| s.path == f.path);
+                        let selected = in_sel || (sel.is_empty() && tab.diff_target.as_ref() == Some(&target));
                         let (r, btn) = file_row(ui, f, selected, Some(("−", "Unstage")));
                         if btn || r.double_clicked() {
                             actions.push(Action::Run(Op::Unstage { paths: vec![f.path.clone()], unborn }));
                         } else if r.clicked() {
-                            tab.select_diff(target);
+                            file_click(tab, true, &files, i, mods);
                         }
                         r.context_menu(|ui| {
+                            if in_sel {
+                                if ui.button(format!("Unstage {} files", sel.len())).clicked() {
+                                    let paths = sel.iter().map(|f| f.path.clone()).collect();
+                                    actions.push(Action::Run(Op::Unstage { paths, unborn }));
+                                    ui.close();
+                                }
+                                ui.separator();
+                            }
                             if ui.button("Unstage").clicked() {
                                 actions.push(Action::Run(Op::Unstage { paths: vec![f.path.clone()], unborn }));
                                 ui.close();
@@ -1989,16 +2216,31 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
                         ui.label(RichText::new("Working copy is clean ✔").weak());
                     }
                     let files = tab.status.unstaged.clone();
-                    for f in &files {
+                    let sel = picked(tab, false, &files);
+                    picked_bar(ui, tab, false, &sel, unborn, actions);
+                    let mods = ui.input(|i| i.modifiers);
+                    for (i, f) in files.iter().enumerate() {
                         let target = DiffTarget::Unstaged { path: f.path.clone() };
-                        let selected = tab.diff_target.as_ref() == Some(&target);
+                        let in_sel = sel.iter().any(|s| s.path == f.path);
+                        let selected = in_sel || (sel.is_empty() && tab.diff_target.as_ref() == Some(&target));
                         let (r, btn) = file_row(ui, f, selected, Some(("+", "Stage")));
                         if btn || r.double_clicked() {
                             actions.push(Action::Run(Op::Stage(vec![f.path.clone()])));
                         } else if r.clicked() {
-                            tab.select_diff(target);
+                            file_click(tab, false, &files, i, mods);
                         }
                         r.context_menu(|ui| {
+                            if in_sel {
+                                if ui.button(format!("Stage {} files", sel.len())).clicked() {
+                                    actions.push(Action::Run(Op::Stage(sel.iter().map(|f| f.path.clone()).collect())));
+                                    ui.close();
+                                }
+                                if ui.button(format!("Discard {} files…", sel.len())).clicked() {
+                                    actions.push(Action::Dialog(discard_many(&sel)));
+                                    ui.close();
+                                }
+                                ui.separator();
+                            }
                             if ui.button("Stage").clicked() {
                                 actions.push(Action::Run(Op::Stage(vec![f.path.clone()])));
                                 ui.close();
@@ -2110,13 +2352,22 @@ fn commit_box(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             );
         });
     });
+    // the team's commit message rule, checked as you type
+    let rule = match &tab.team {
+        Some(Ok(t)) => t.check_message(&tab.commit_msg),
+        Some(Err(e)) => Some(e.clone()),
+        None => None,
+    };
     let editor = egui::TextEdit::multiline(&mut tab.commit_msg)
         .hint_text("Commit message (first line = summary)")
         .margin(vec2(10.0, 8.0))
         .desired_width(f32::INFINITY)
         .desired_rows(3);
-    let avail = (ui.available_height() - 36.0).max(40.0);
+    let avail = (ui.available_height() - 36.0 - if rule.is_some() { 18.0 } else { 0.0 }).max(40.0);
     let resp = ui.add_sized([ui.available_width(), avail], editor);
+    if let Some(r) = &rule {
+        ui.label(RichText::new(format!("⚠ {r}")).small().color(pal(ui).orange));
+    }
 
     let can_commit =
         !tab.commit_msg.trim().is_empty() && (!tab.status.staged.is_empty() || tab.amend);

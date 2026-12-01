@@ -17,6 +17,20 @@
      `MACOS_SIGN_IDENTITY` (เช่น `Developer ID Application: Your Name (TEAMID)`),
      `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` (app-specific password จาก appleid.apple.com)
 
+3. **(แนะนำ) Key สำหรับเซ็นอัปเดตอัตโนมัติ** ทำครั้งเดียว
+   ```bash
+   brew install minisign
+   scripts/update-key.sh                    # สร้าง packaging/update-key.pub + ~/.foxgit-release/update.key
+   gh secret set UPDATE_SIGNING_KEY < ~/.foxgit-release/update.key
+   git add packaging/update-key.pub && git commit -m "Update signing key"
+   ```
+   - public key ถูก build เข้าไปในแอป (`build.rs`) ตั้งแต่เวอร์ชันนั้นเป็นต้นไป แอปจะติดตั้งเองเฉพาะอัปเดตที่
+     `SHA256SUMS.txt` มีลายเซ็น (`SHA256SUMS.txt.minisig`) จาก key นี้เท่านั้น
+   - ถ้ามีไฟล์ public key แต่ลืมตั้ง secret workflow จะหยุดไม่ยอมปล่อย release
+   - **เก็บ secret key สำรองไว้ให้ดี** (เช่นใน password manager) ถ้าทำหาย เวอร์ชันที่มี key นี้จะอัปเดตเองไม่ได้อีก
+     ต้องให้ผู้ใช้โหลดเวอร์ชันใหม่เอง
+   - ถ้ายังไม่มี key แอปจะเช็กแค่ SHA-256 (โหลดผ่าน HTTPS จาก GitHub)
+
 ## ทุกครั้งที่ปล่อยเวอร์ชัน
 
 1. แก้ `version` ใน `Cargo.toml` (เช่น `0.2.0`) แล้วรัน `cargo build` ให้ `Cargo.lock` อัปเดต
@@ -30,12 +44,51 @@
    git push origin main v0.2.0
    ```
 5. GitHub Actions (workflow **Release**) จะ build ทั้ง 3 ระบบแล้วสร้าง **draft release** พร้อมไฟล์:
-   `FoxGit-0.2.0-macos.dmg`, `FoxGit-0.2.0-windows-x64.zip`, `foxgit_0.2.0_amd64.deb`,
-   `FoxGit-0.2.0-linux-x64.tar.gz`, `SHA256SUMS.txt`
+   `FoxGit-0.2.0-macos.dmg`, `FoxGit-0.2.0-windows-x64-setup.exe` (ตัวติดตั้ง Inno Setup),
+   `FoxGit-0.2.0-windows-x64.zip` (portable), `foxgit_0.2.0_amd64.deb`,
+   `FoxGit-0.2.0-linux-x64.tar.gz`, `install.sh` / `install.ps1` (คำสั่งติดตั้งบรรทัดเดียว), `SHA256SUMS.txt`
+   และ `SHA256SUMS.txt.minisig` (ถ้าตั้ง key เซ็นอัปเดตไว้)
 6. เปิดหน้า Releases บน GitHub ตรวจ draft แล้วกด **Publish release**
    หลังจากนั้นผู้ใช้เวอร์ชันเก่าจะเห็นปุ่ม Update ภายใน 1 วัน
 
 ทดสอบ build บนเครื่องก่อนปล่อยได้ด้วย `scripts/bundle-macos.sh --universal --dmg` (macOS)
+
+## อัปเดตอัตโนมัติ (`src/update.rs`)
+
+- แอปเช็ก release ล่าสุดวันละครั้ง ถ้าเปิดค้างไว้ก็เช็กซ้ำทุก 24 ชม.
+  เจอเวอร์ชันใหม่จะโหลดใน background แล้วเช็ก SHA-256, ลายเซ็น minisign (ถ้ามี key) และ code signature บน macOS
+  ปุ่มเขียวจะเปลี่ยนเป็น **Restart to update** ถ้าไม่กด จะติดตั้งให้เองตอนปิดแอป
+  ปิดได้ใน Settings → Updates (ปิดแล้วจะโหลดก็ต่อเมื่อกดปุ่ม Update)
+- วิธีติดตั้งขึ้นกับว่าติดตั้งแบบไหน (`update::Install`):
+  - **macOS** สลับ `FoxGit.app` หลังแอปปิด ถ้าขั้นไหนพังจะเก็บตัวเดิมไว้ แล้วเปิดตัวใหม่
+  - **Windows** รัน Setup แบบเงียบ (`/VERYSILENT /RELAUNCH=1`) ตัว portable zip จะเปิดหน้าดาวน์โหลดแทน
+  - **Linux** แทนไฟล์ binary ที่ติดตั้งจาก tar.gz ส่วนที่ติดตั้งจาก `.deb` จะเปิดหน้าดาวน์โหลด
+- ล็อกการติดตั้ง: `<app data>/updates/update.log`
+- **Mirror ในองค์กร**: ตั้ง `FOXGIT_UPDATE_URL` ให้ชี้ไปที่ JSON รูปแบบเดียวกับ GitHub `releases/latest`
+  (`tag_name` + `assets[].name/browser_download_url`) แล้ววางไฟล์ release (รวม `SHA256SUMS.txt` และ `.minisig`) ไว้ข้างกัน
+- ทดสอบบนเครื่อง: debug build รองรับ `FOXGIT_DEMO=update:downloading|ready|failed|confirm` (ดูหน้าตาปุ่ม)
+  และ `FOXGIT_DEMO=updatenow` + `FOXGIT_UPDATE_URL` (ติดตั้งแล้วเปิดใหม่ทันทีที่โหลดเสร็จ)
+
+### เมื่อได้ Apple Developer ID
+
+ใส่ secrets ตามหัวข้อ "Sign + notarize" ด้านบน ที่เหลือเป็นอัตโนมัติ:
+- `scripts/bundle-macos.sh` sign ด้วย hardened runtime แล้ว notarize + staple ทั้งตัวแอปและ `.dmg`
+  (แอปที่ตัวอัปเดตดึงออกจาก `.dmg` จึงมี ticket ติดมาด้วย)
+- ตั้งแต่เวอร์ชันแรกที่ sign ด้วย Developer ID ตัวอัปเดตจะยอมติดตั้งเฉพาะแอปที่ sign โดย **Team ID เดียวกัน**
+  ผ่าน CA ของ Apple เท่านั้น (`codesign -R "anchor apple generic and certificate leaf[subject.OU] = TEAM"`)
+  ส่วนการอัปเดตจากเวอร์ชันที่ยัง ad-hoc ไปเป็นตัวที่ sign แล้วทำได้ปกติ
+- ผลพลอยได้: macOS จะจำสิทธิ์ Keychain ข้ามเวอร์ชันได้ (แอป ad-hoc โดนถาม "Always Allow" ใหม่ทุกครั้งที่อัปเดต)
+
+## ตัวติดตั้ง
+
+- **คำสั่งบรรทัดเดียว** `packaging/install.sh` (macOS / Linux) และ `packaging/install.ps1` (Windows)
+  ตอนปล่อย workflow จะแทน `__FOXGIT_REPO__` ด้วยชื่อ repo แล้วแนบเป็นไฟล์ใน release
+  ลิงก์ `releases/latest/download/install.sh` จึงชี้ไปเวอร์ชันล่าสุดเสมอ ทั้งสองสคริปต์เช็ก `SHA256SUMS.txt` ก่อนติดตั้ง
+  - ใช้ mirror ภายในองค์กรได้ด้วย `FOXGIT_DOWNLOAD_URL=<โฟลเดอร์ที่มีไฟล์ release> FOXGIT_VERSION=0.2.0`
+  - ทดสอบบนเครื่อง: `FOXGIT_DOWNLOAD_URL=http://localhost:8000 FOXGIT_VERSION=x.y.z FOXGIT_APP_DIR=/tmp/apps sh packaging/install.sh`
+- **Windows Setup** `packaging/windows/foxgit.iss` (Inno Setup 6.3+) ติดตั้งแบบ per-user โดยไม่ต้องใช้ admin
+  หน้าแรกเลือก "all users" ได้ มี Start menu, ไอคอนบน desktop (ถ้าเลือก), "Open in FoxGit" ตอนคลิกขวาที่โฟลเดอร์, และ uninstaller
+  ห้ามเปลี่ยน `AppId` เพราะ Windows ใช้มันหาตัวที่ติดตั้งไว้แล้วตอนอัปเดต
 
 ## Icon
 

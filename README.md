@@ -10,25 +10,48 @@
 
 ## ดาวน์โหลดและติดตั้ง
 
-ไปที่หน้า [**Releases**](../../releases/latest) แล้วเลือกไฟล์ตามเครื่อง
+**ง่ายสุด: คำสั่งเดียว** ใช้ได้ทั้งติดตั้งครั้งแรกและอัปเดต ตัวสคริปต์จะโหลดเวอร์ชันล่าสุด เช็ก SHA-256 แล้วติดตั้งให้
+
+macOS / Linux (วางใน Terminal):
+
+```sh
+curl -fsSL https://github.com/night-ratchanons/foxGit/releases/latest/download/install.sh | sh
+```
+
+Windows (วางใน PowerShell ไม่ต้องใช้สิทธิ์ admin):
+
+```powershell
+irm https://github.com/night-ratchanons/foxGit/releases/latest/download/install.ps1 | iex
+```
+
+- macOS: ติดตั้งลง `/Applications` และไม่ขึ้นเตือน "unidentified developer"
+- Windows: ติดตั้งลง `%LOCALAPPDATA%\Programs\FoxGit` มีไอคอนใน Start menu และลบได้จาก Settings → Apps
+- Linux: ติดตั้งลง `~/.local/bin` และเพิ่มเข้าเมนูแอป ไม่ต้องใช้ root
+
+**หรือโหลดไฟล์เอง** จากหน้า [**Releases**](../../releases/latest)
 
 | เครื่อง | ไฟล์ | วิธีติดตั้ง |
 |---|---|---|
 | **macOS** 11 ขึ้นไป (Apple Silicon และ Intel) | `FoxGit-x.y.z-macos.dmg` | เปิดไฟล์ แล้วลาก FoxGit ไปไว้ใน Applications |
-| **Windows** 10/11 (64-bit) | `FoxGit-x.y.z-windows-x64.zip` | แตกไฟล์ แล้วเปิด `FoxGit.exe` (วางไว้โฟลเดอร์ไหนก็ได้) |
+| **Windows** 10/11 (64-bit) | `FoxGit-x.y.z-windows-x64-setup.exe` | ดับเบิลคลิกแล้วกด Install ได้ไอคอนใน Start menu เลือกเพิ่ม "Open in FoxGit" ตอนคลิกขวาที่โฟลเดอร์ได้ |
+| Windows แบบ portable | `FoxGit-x.y.z-windows-x64.zip` | แตกไฟล์ แล้วเปิด `FoxGit.exe` (วางไว้โฟลเดอร์ไหนก็ได้) |
 | **Ubuntu / Debian** | `foxgit_x.y.z_amd64.deb` | `sudo apt install ./foxgit_*.deb` |
 | **Linux อื่น ๆ** (x86-64) | `FoxGit-x.y.z-linux-x64.tar.gz` | แตกไฟล์ แล้วรัน `./install.sh` (ไม่ต้องใช้ root) |
 
 **ต้องมี Git ในเครื่อง** ถ้ายังไม่มี FoxGit จะขึ้นแถบเตือนพร้อมปุ่มดาวน์โหลด
 - macOS: `xcode-select --install` (หรือ `brew install git`)
-- Windows / Linux: https://git-scm.com/downloads
+- Windows: `winget install --id Git.Git -e` (หรือ https://git-scm.com/downloads)
+- Linux: ติดตั้งผ่าน package manager เช่น `sudo apt install git`
 
-**เปิดครั้งแรก**
+**เปิดครั้งแรก** (ถ้าโหลดไฟล์เองจากหน้า Releases ถ้าติดตั้งด้วยคำสั่งข้างบน macOS จะไม่ถามข้อนี้)
 - **macOS** ถ้าขึ้นว่า "cannot be opened / developer cannot be verified" ให้คลิกขวาที่ FoxGit แล้วเลือก **Open** หรือไปที่ System Settings → Privacy & Security → **Open Anyway** (ทำครั้งเดียว)
 - **Windows** ถ้า SmartScreen ขึ้นว่า "Windows protected your PC" ให้กด **More info** → **Run anyway**
 - ถ้าล็อกอิน GitHub ไว้ macOS อาจถามสิทธิ์เข้า Keychain ให้กด **Always Allow**
 
-FoxGit เช็กเวอร์ชันใหม่ให้เองวันละครั้ง ถ้ามีจะมีปุ่ม **Update** สีเขียวขึ้นที่ toolbar
+**อัปเดตอัตโนมัติ** FoxGit เช็กเวอร์ชันใหม่วันละครั้ง ถ้าเจอจะโหลดเก็บไว้ใน background และตรวจไฟล์ก่อน
+แล้วติดตั้งให้ตอนปิดโปรแกรม หรือกด **Restart to update** สีเขียวที่ toolbar เพื่ออัปเดตทันที
+ปิดได้ใน Settings → Updates (ใช้ได้กับ macOS, Windows ที่ติดตั้งด้วย Setup และ Linux ที่ติดตั้งจาก tar.gz
+ถ้าติดตั้งแบบอื่น ปุ่ม Update จะเปิดหน้าดาวน์โหลด)
 
 ## ความสามารถ
 

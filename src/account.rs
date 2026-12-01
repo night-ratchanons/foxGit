@@ -232,6 +232,26 @@ impl GitHub {
         github::set_git_credentials(creds);
     }
 
+    /// (login, token) of every connected account, the active one first.
+    pub fn tokens(&self) -> Vec<(String, String)> {
+        self.logins()
+            .into_iter()
+            .filter_map(|l| {
+                let a = self.accounts.iter().find(|a| a.login == l)?;
+                Some((l, a.token.clone()))
+            })
+            .collect()
+    }
+
+    /// The saved project that is a clone of `owner/name`, if any.
+    pub fn local_path(&mut self, slug: &str, projects: &[Project]) -> Option<String> {
+        let local = self.local.get_or_insert_with(|| local_repo_map(projects));
+        local
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(slug))
+            .map(|(_, v)| v.clone())
+    }
+
     pub fn invalidate_local(&mut self) {
         self.local = None;
     }

@@ -1,6 +1,11 @@
 //! GitHub inside FoxGit: pull requests (list, conversation, files, checks, review, merge, close,
-//! checkout, create) and issues (list, conversation, comment, close, hand to an AI agent), plus
-//! the CI checks of the commit selected in History.
+//! checkout, create) and issues (list, conversation, comment, close, hand to an AI agent), GitHub
+//! Actions (`actions.rs`), plus the CI checks of the commit selected in History.
+
+mod actions;
+mod releases;
+mod review;
+mod stack;
 
 use crate::github::{self, Check, CheckState, Comment, Issue, Pull, PullFile, Review};
 use crate::theme::{self, pal};
@@ -30,6 +35,10 @@ pub struct RepoInfo {
     pub remote_branches: Vec<String>,
     /// Local branches (a new pull request can come from one; it's pushed first when needed).
     pub locals: Vec<LocalInfo>,
+    /// Pull request defaults from the team config (`.foxgit.yml`).
+    pub team_base: Option<String>,
+    pub team_reviewers: Vec<String>,
+    pub team_labels: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -73,6 +82,13 @@ pub enum HubAction {
     StartAgent {
         prompt: String,
     },
+    /// An agent chat on an existing branch of the remote that pushes back onto it.
+    StartAgentOn {
+        prompt: String,
+        remote: String,
+        branch: String,
+        pr: Option<u64>,
+    },
     /// Push the branch first (committing an agent's worktree if `commit` is set), then create the PR.
     PushThenCreate {
         remote: String,
@@ -83,6 +99,10 @@ pub enum HubAction {
     Notify(String, bool),
     SignIn,
     AddRemote,
+    /// Fetch the remote (a release made a tag on GitHub).
+    Fetch,
+    /// Run a git operation (already confirmed).
+    Run(crate::git::Op),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -90,6 +110,8 @@ enum ListKind {
     #[default]
     Pulls,
     Issues,
+    Actions,
+    Releases,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -132,6 +154,9 @@ struct Detail {
     comments: Vec<Comment>,
     reviews: Vec<Review>,
     checks: Option<Vec<Check>>,
+    threads: Option<Vec<github::Thread>>,
+    /// A merged pull request under this one whose commits its branch still has (stacks).
+    below: Option<Pull>,
     loading: bool,
     error: Option<String>,
     loaded: bool,
@@ -155,6 +180,12 @@ struct RepoHub {
     asked_default: bool,
     /// People, labels, milestones and open issues (for a new pull request).
     meta: Loadable<github::PrMeta>,
+    /// Inline review on the Files tab.
+    review: review::ReviewState,
+    /// Open pull requests and their files (conflict radar).
+    pr_files: Loadable<Vec<github::PrFiles>>,
+    /// A restack waiting for the user's OK.
+    stack_plan: Option<stack::Plan>,
 }
 
 struct DetailData {
@@ -164,6 +195,8 @@ struct DetailData {
     comments: Vec<Comment>,
     reviews: Vec<Review>,
     checks: Option<Vec<Check>>,
+    threads: Option<Vec<github::Thread>>,
+    below: Option<Pull>,
 }
 
 enum Msg {
@@ -205,6 +238,12 @@ enum Msg {
         repo: PathBuf,
         name: String,
     },
+    Actions(actions::Event),
+    Releases(releases::Event),
+    PrFiles {
+        repo: PathBuf,
+        result: Result<Vec<github::PrFiles>, String>,
+    },
 }
 
 struct CreateForm {
@@ -224,6 +263,8 @@ struct CreateForm {
     heads: Vec<HeadOpt>,
     head_filter: String,
     base_filter: String,
+    /// The base is this open pull request's branch (a stack) → (number, branch).
+    stacked: Option<(u64, String)>,
     /// The title still follows the head branch (not typed by hand).
     title_auto: bool,
     focus: bool,
@@ -264,6 +305,8 @@ pub struct Hub {
     ctx: egui::Context,
     notes: Vec<(String, bool)>,
     created: Option<PathBuf>,
+    actions: actions::Actions,
+    releases: releases::Releases,
 }
 
 fn spawn(tx: &Sender<Msg>, ctx: &egui::Context, job: impl FnOnce() -> Msg + Send + 'static) {
@@ -285,19 +328,27 @@ impl Hub {
             repos: HashMap::new(),
             commit_checks: HashMap::new(),
             create: None,
-            tx,
             rx,
             ctx: ctx.clone(),
             notes: Vec::new(),
             created: None,
+            actions: actions::Actions::new(tx.clone(), ctx.clone()),
+            releases: releases::Releases::new(tx.clone(), ctx.clone()),
+            tx,
         }
     }
 
     // ------------------------------------------------------------------ background results
 
     pub fn poll(&mut self) -> Vec<(String, bool)> {
+        self.actions.tick();
         while let Ok(m) = self.rx.try_recv() {
             match m {
+                Msg::Actions(e) => self.actions.on_event(e, &mut self.notes),
+                Msg::Releases(e) => self.releases.on_event(e, &mut self.notes),
+                Msg::PrFiles { repo, result } => {
+                    set(&mut self.repos.entry(repo).or_default().pr_files, result);
+                }
                 Msg::Pulls {
                     repo,
                     closed,
@@ -336,6 +387,8 @@ impl Hub {
                             d.comments = x.comments;
                             d.reviews = x.reviews;
                             d.checks = x.checks;
+                            d.threads = x.threads;
+                            d.below = x.below;
                             d.error = None;
                         }
                         Err(e) => d.error = Some(e),
@@ -347,6 +400,7 @@ impl Hub {
                     match result {
                         Ok(text) => {
                             rh.comment.clear();
+                            rh.review.clear();
                             rh.pulls.at = None;
                             rh.issues.at = None;
                             if let Some(n) = n {
@@ -441,6 +495,80 @@ impl Hub {
         Some(l.value.clone())
     }
 
+    /// Open pull requests other than the current branch's, with the files they change
+    /// (refreshed every 10 minutes) — for the conflict radar in Changes.
+    pub fn others_prs(&mut self, info: &RepoInfo) -> Vec<github::PrFiles> {
+        let (Some(slug), Some(token)) = (&info.slug, &info.token) else {
+            return Vec::new();
+        };
+        let rh = self.repos.entry(info.path.clone()).or_default();
+        let l = &mut rh.pr_files;
+        if !l.loading && l.at.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) {
+            l.loading = true;
+            let (slug, token, repo) = (slug.clone(), token.clone(), info.path.clone());
+            spawn(&self.tx, &self.ctx, move || Msg::PrFiles {
+                result: github::open_pr_files(&token, &slug).map_err(err),
+                repo,
+            });
+        }
+        l.value
+            .iter()
+            .flatten()
+            .filter(|p| Some(&p.head) != info.branch.as_ref())
+            .cloned()
+            .collect()
+    }
+
+    /// CI of a watched push ended: (text, passed).
+    pub fn take_alerts(&mut self) -> Vec<(String, bool)> {
+        self.actions.take_alerts()
+    }
+
+    /// Watch the GitHub Actions runs of a pushed commit (`take_alerts` says when they end).
+    pub fn watch_ci(
+        &mut self,
+        repo: PathBuf,
+        slug: String,
+        token: String,
+        branch: String,
+        sha: String,
+    ) {
+        self.actions.watch(repo, slug, token, branch, sha);
+    }
+
+    /// Show a pull request or issue (from the inbox).
+    pub fn open_item(&mut self, repo: &std::path::Path, number: u64, is_pr: bool) {
+        let rh = self.repos.entry(repo.to_path_buf()).or_default();
+        rh.kind = if is_pr {
+            ListKind::Pulls
+        } else {
+            ListKind::Issues
+        };
+        if rh.closed {
+            rh.closed = false;
+            rh.pulls = Loadable::default();
+            rh.issues = Loadable::default();
+        }
+        rh.selected = Some(number);
+        rh.tab = DetailTab::Conversation;
+        rh.details.remove(&number);
+    }
+
+    /// GitHub mode → Actions.
+    pub fn show_releases(&mut self, repo: &std::path::Path) {
+        self.repos.entry(repo.to_path_buf()).or_default().kind = ListKind::Releases;
+    }
+
+    pub fn show_actions(&mut self, repo: &std::path::Path) {
+        self.repos.entry(repo.to_path_buf()).or_default().kind = ListKind::Actions;
+    }
+
+    /// Show a workflow run (and job) in GitHub mode → Actions.
+    pub fn open_run(&mut self, repo: &std::path::Path, run: u64, job: Option<u64>) {
+        self.repos.entry(repo.to_path_buf()).or_default().kind = ListKind::Actions;
+        self.actions.open_run(repo, run, job);
+    }
+
     /// The repository whose pull request was just created (to show it).
     pub fn take_created(&mut self) -> Option<PathBuf> {
         self.created.take()
@@ -500,6 +628,7 @@ impl Hub {
         }
         d.loading = true;
         let (slug, token, repo) = (slug.clone(), token.clone(), info.path.clone());
+        let (remote, default) = (info.remote.clone(), rh.default_branch.clone());
         spawn(&self.tx, &self.ctx, move || {
             let result = (|| -> Result<DetailData, github::ApiError> {
                 if is_pr {
@@ -508,6 +637,15 @@ impl Hub {
                     let comments = github::issue_comments(&token, &slug, n).unwrap_or_default();
                     let reviews = github::pull_reviews(&token, &slug, n).unwrap_or_default();
                     let checks = github::checks(&token, &slug, &pull.head.sha).ok();
+                    let threads = github::review_threads(&token, &slug, n).ok();
+                    let below = stack::merged_below(
+                        &token,
+                        &slug,
+                        &repo,
+                        remote.as_deref(),
+                        default.as_deref(),
+                        &pull,
+                    );
                     Ok(DetailData {
                         pull: Some(pull),
                         issue: None,
@@ -515,6 +653,8 @@ impl Hub {
                         comments,
                         reviews,
                         checks,
+                        threads,
+                        below,
                     })
                 } else {
                     let issue = github::get_issue(&token, &slug, n)?;
@@ -526,6 +666,8 @@ impl Hub {
                         comments,
                         reviews: Vec::new(),
                         checks: None,
+                        threads: None,
+                        below: None,
                     })
                 }
             })();
@@ -640,6 +782,22 @@ impl Hub {
             .repos
             .get(&info.path)
             .and_then(|r| r.default_branch.clone());
+        // built on another open pull request's branch → stack on it
+        let stacked = if base.is_none() && commit.is_none() {
+            self.repos
+                .get(&info.path)
+                .and_then(|r| r.pulls.value.as_ref())
+                .and_then(|pulls| stack::stack_parent(&info.path, &remote, &slug, head, pulls))
+        } else {
+            None
+        };
+        let team_base = info
+            .team_base
+            .as_deref()
+            .filter(|b| *b != head && remote_branches.iter().any(|x| x == b));
+        let base = base
+            .or(stacked.as_ref().map(|(_, b)| b.as_str()))
+            .or(team_base);
         let base_auto = base.is_none() && known.is_none();
         let base = pick_base(base, known.as_deref(), &remote_branches, head);
         self.create = Some(CreateForm {
@@ -657,15 +815,16 @@ impl Hub {
             heads,
             head_filter: String::new(),
             base_filter: String::new(),
+            stacked,
             title_auto: true,
             focus: true,
             base_auto,
             default_branch: known,
             login: info.login.clone(),
             preview: false,
-            reviewers: Vec::new(),
+            reviewers: info.team_reviewers.clone(),
             assignees: Vec::new(),
-            labels: Vec::new(),
+            labels: info.team_labels.clone(),
             milestone: None,
             pick_filter: String::new(),
             prefill: prefill && body.is_empty(),
@@ -807,6 +966,10 @@ impl Hub {
                             }
                         }
                     });
+                if let Some((k, _)) = f.stacked.as_ref().filter(|(_, b)| *b == f.base) {
+                    ui.label(RichText::new(format!("stacked on #{k}")).small().color(p.accent_hover))
+                        .on_hover_text("This branch was built on that pull request's branch — merge it first; FoxGit can restack this one after");
+                }
                 ui.label(RichText::new("←").size(16.0).color(p.faint));
                 ui.label(RichText::new("compare:").color(p.subtext));
                 if f.heads.is_empty() {
@@ -1215,14 +1378,35 @@ impl Hub {
                 }
                 let rh = self.repos.entry(info.path.clone()).or_default();
                 ui.add_space(6.0);
-                let mut idx = usize::from(rh.kind == ListKind::Issues);
-                if theme::segmented(ui, &["Pull requests", "Issues"], &mut idx) {
-                    rh.kind = if idx == 1 {
-                        ListKind::Issues
-                    } else {
-                        ListKind::Pulls
-                    };
+                let mut idx = match rh.kind {
+                    ListKind::Pulls => 0,
+                    ListKind::Issues => 1,
+                    ListKind::Actions => 2,
+                    ListKind::Releases => 3,
+                };
+                if theme::segmented(
+                    ui,
+                    &["Pull requests", "Issues", "Actions", "Releases"],
+                    &mut idx,
+                ) {
+                    rh.kind = [
+                        ListKind::Pulls,
+                        ListKind::Issues,
+                        ListKind::Actions,
+                        ListKind::Releases,
+                    ][idx];
                     rh.selected = None;
+                }
+                if rh.kind == ListKind::Actions {
+                    ui.add_space(6.0);
+                    self.actions.sidebar(ui, info);
+                    return;
+                }
+                if rh.kind == ListKind::Releases {
+                    let default = rh.default_branch.clone();
+                    ui.add_space(6.0);
+                    self.releases.sidebar(ui, info, default.as_deref());
+                    return;
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -1240,6 +1424,7 @@ impl Hub {
                         let loading = match rh.kind {
                             ListKind::Pulls => rh.pulls.loading,
                             ListKind::Issues => rh.issues.loading,
+                            ListKind::Actions | ListKind::Releases => false,
                         };
                         if loading {
                             ui.add(egui::Spinner::new().size(14.0));
@@ -1323,11 +1508,21 @@ impl Hub {
                                         .color(p.faint),
                                     );
                                 }
-                                for pr in list.iter().filter(|x| {
-                                    q.is_empty()
-                                        || x.title.to_lowercase().contains(&q)
-                                        || x.number.to_string() == q
-                                }) {
+                                // stacked pull requests under their parent
+                                let rows: Vec<(usize, usize)> = if q.is_empty() {
+                                    stack::order(&list)
+                                } else {
+                                    (0..list.len()).map(|i| (i, 0)).collect()
+                                };
+                                for (pr, depth) in rows
+                                    .into_iter()
+                                    .map(|(i, d)| (&list[i], d))
+                                    .filter(|(x, _)| {
+                                        q.is_empty()
+                                            || x.title.to_lowercase().contains(&q)
+                                            || x.number.to_string() == q
+                                    })
+                                {
                                     let (icon, color) = pr_icon(pr, p);
                                     let sub = format!(
                                         "{} · {} → {} · {}",
@@ -1336,11 +1531,21 @@ impl Hub {
                                         pr.base.ref_name,
                                         ago(&pr.updated_at)
                                     );
+                                    let title = if depth == 0 {
+                                        format!("#{}  {}", pr.number, pr.title)
+                                    } else {
+                                        format!(
+                                            "{}↳ #{}  {}",
+                                            "   ".repeat(depth - 1),
+                                            pr.number,
+                                            pr.title
+                                        )
+                                    };
                                     if list_row(
                                         ui,
                                         icon,
                                         color,
-                                        &format!("#{}  {}", pr.number, pr.title),
+                                        &title,
                                         &sub,
                                         rh.selected == Some(pr.number),
                                     )
@@ -1351,6 +1556,7 @@ impl Hub {
                                     }
                                 }
                             }
+                            ListKind::Actions | ListKind::Releases => {}
                             ListKind::Issues => {
                                 if let Some(e) = &rh.issues.error {
                                     ui.label(RichText::new(e).color(p.red));
@@ -1404,6 +1610,25 @@ impl Hub {
     // ------------------------------------------------------------------ main area
 
     pub fn main(&mut self, ui: &mut egui::Ui, info: &RepoInfo) -> Vec<HubAction> {
+        if self
+            .repos
+            .get(&info.path)
+            .is_some_and(|r| r.kind == ListKind::Actions)
+            && info.slug.is_some()
+            && info.token.is_some()
+        {
+            return self.actions.main(ui, info);
+        }
+        if let Some(rh) = self
+            .repos
+            .get(&info.path)
+            .filter(|r| r.kind == ListKind::Releases)
+        {
+            if info.slug.is_some() && info.token.is_some() {
+                let default = rh.default_branch.clone();
+                return self.releases.main(ui, info, default.as_deref());
+            }
+        }
         let mut out = Vec::new();
         let selected = self.repos.get(&info.path).and_then(|r| r.selected);
         if let Some(n) = selected {
@@ -1422,8 +1647,31 @@ impl Hub {
             return out;
         };
         let rh = self.repos.entry(info.path.clone()).or_default();
+        if let Some(plan) = stack::confirm(ui.ctx(), &mut rh.stack_plan) {
+            if let Some((k, base)) = plan.retarget.clone() {
+                self.act(
+                    info,
+                    k,
+                    "Retargeting",
+                    format!("#{k} now targets {base}"),
+                    move |tok, slug| github::set_base(tok, slug, k, &base),
+                );
+            }
+            out.push(HubAction::Run(plan.op));
+            let rh = self.repos.entry(info.path.clone()).or_default();
+            rh.details.clear();
+            rh.pulls.at = None;
+        }
+        let rh = self.repos.entry(info.path.clone()).or_default();
         let is_pr = rh.kind == ListKind::Pulls;
         let busy = rh.busy.clone();
+        let open_pulls = if rh.closed {
+            None
+        } else {
+            rh.pulls.value.clone()
+        };
+        let default_branch = rh.default_branch.clone();
+        let mut stack_plan: Option<stack::Plan> = None;
         let d = rh.details.entry(n).or_default();
         if d.loading && !d.loaded {
             egui::CentralPanel::default().show(ui, |ui| {
@@ -1519,7 +1767,9 @@ impl Hub {
                     });
                 }
                 if let Some(checks) = &d.checks {
-                    ui.horizontal(|ui| checks_summary(ui, checks));
+                    if let Some((run, job)) = ui.horizontal(|ui| checks_summary(ui, checks)).inner {
+                        todo.push(Todo::OpenRun(run, job));
+                    }
                 }
                 ui.add_space(6.0);
                 // ---- actions
@@ -1555,6 +1805,29 @@ impl Hub {
                                     }
                                 }
                             });
+                            let open_threads = d
+                                .threads
+                                .as_ref()
+                                .map_or(0, |t| t.iter().filter(|t| !t.resolved).count());
+                            if open_threads > 0
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("✨ Address review")
+                                                .strong()
+                                                .color(p.on_accent),
+                                        )
+                                        .fill(p.accent)
+                                        .stroke(Stroke::NONE)
+                                        .min_size(vec2(0.0, 28.0)),
+                                    )
+                                    .on_hover_text(format!(
+                                        "An agent works through the {open_threads} unresolved review comment(s) on this branch and pushes to the pull request"
+                                    ))
+                                    .clicked()
+                            {
+                                todo.push(Todo::AddressReview);
+                            }
                             if ui.button("✔ Approve").clicked() {
                                 todo.push(Todo::Review("APPROVE"));
                             }
@@ -1657,12 +1930,49 @@ impl Hub {
                 };
                 match tab {
                     DetailTab::Conversation => {
+                        if let Some(pr) = pull.as_ref().filter(|pr| pr.state == "open") {
+                            let chain = stack::chain(open_pulls.as_deref().unwrap_or(&[]), pr);
+                            match stack::card(
+                                ui,
+                                info,
+                                &chain,
+                                pr,
+                                d.below.as_ref(),
+                                default_branch.as_deref(),
+                            ) {
+                                Some(stack::CardTodo::Open(k)) => todo.push(Todo::Open(k)),
+                                Some(stack::CardTodo::Plan(plan)) => stack_plan = Some(*plan),
+                                None => {}
+                            }
+                        }
+                        if let Some(path) =
+                            d.threads.as_deref().and_then(|t| review::summary(ui, t))
+                        {
+                            rh.tab = DetailTab::Files;
+                            rh.open_files.insert(path, true);
+                        }
                         conversation(ui, &author, &body, &d.comments, &d.reviews)
                     }
                     DetailTab::Files => {
-                        files_view(ui, d.files.as_deref().unwrap_or(&[]), &mut rh.open_files)
+                        let open = pull.as_ref().is_some_and(|p| p.state == "open");
+                        for rt in review::files_view(
+                            ui,
+                            d.files.as_deref().unwrap_or(&[]),
+                            d.threads.as_deref().unwrap_or(&[]),
+                            &mut rh.open_files,
+                            &mut rh.review,
+                            open,
+                        ) {
+                            todo.push(Todo::ReviewAct(rt));
+                        }
                     }
-                    DetailTab::Checks => checks_list(ui, d.checks.as_deref().unwrap_or(&[])),
+                    DetailTab::Checks => {
+                        if let Some((run, job)) =
+                            checks_list(ui, d.checks.as_deref().unwrap_or(&[]))
+                        {
+                            todo.push(Todo::OpenRun(run, job));
+                        }
+                    }
                 }
             });
 
@@ -1720,6 +2030,77 @@ impl Hub {
                         });
                     }
                 }
+                Todo::OpenRun(run, job) => self.open_run(&info.path, run, job),
+                Todo::Open(k) => {
+                    let rh = self.repos.entry(info.path.clone()).or_default();
+                    rh.selected = Some(k);
+                    rh.tab = DetailTab::Conversation;
+                }
+                Todo::ReviewAct(rt) => {
+                    let sha = pull
+                        .as_ref()
+                        .map(|p| p.head.sha.clone())
+                        .unwrap_or_default();
+                    match rt {
+                        review::ReviewTodo::Comment {
+                            path,
+                            side,
+                            line,
+                            body,
+                        } => self.act(
+                            info,
+                            n,
+                            "Posting comment",
+                            format!("Commented on {path}:{line}"),
+                            move |tok, slug| {
+                                github::add_review_comment(
+                                    tok, slug, n, &sha, &path, line, &side, &body,
+                                )
+                            },
+                        ),
+                        review::ReviewTodo::Reply { comment, body } => {
+                            self.act(info, n, "Replying", "Replied".into(), move |tok, slug| {
+                                github::reply_review_comment(tok, slug, n, comment, &body)
+                            })
+                        }
+                        review::ReviewTodo::Resolve { thread, resolve } => self.act(
+                            info,
+                            n,
+                            if resolve { "Resolving" } else { "Reopening" },
+                            if resolve {
+                                "Conversation resolved".into()
+                            } else {
+                                "Conversation reopened".into()
+                            },
+                            move |tok, _| github::resolve_thread(tok, &thread, resolve),
+                        ),
+                    }
+                }
+                Todo::AddressReview => {
+                    let threads = self
+                        .repos
+                        .get(&info.path)
+                        .and_then(|r| r.details.get(&n))
+                        .and_then(|d| d.threads.clone())
+                        .unwrap_or_default();
+                    if let Some(pr) = &pull {
+                        let prompt =
+                            review::address_prompt(n, &pr.title, &pr.head.ref_name, &threads);
+                        let same_repo = info.slug.as_deref().is_some_and(|slug| {
+                            pr.head.label.split(':').next() == slug.split('/').next()
+                        });
+                        match (&info.remote, same_repo) {
+                            (Some(remote), true) => out.push(HubAction::StartAgentOn {
+                                prompt,
+                                remote: remote.clone(),
+                                branch: pr.head.ref_name.clone(),
+                                pr: Some(n),
+                            }),
+                            // a fork's branch: the agent works on a new branch instead
+                            _ => out.push(HubAction::StartAgent { prompt }),
+                        }
+                    }
+                }
                 Todo::Agent => {
                     out.push(HubAction::StartAgent {
                         prompt: format!(
@@ -1728,6 +2109,9 @@ impl Hub {
                     });
                 }
             }
+        }
+        if let Some(plan) = stack_plan {
+            self.repos.entry(info.path.clone()).or_default().stack_plan = Some(plan);
         }
         out
     }
@@ -1750,7 +2134,27 @@ impl Hub {
                 "labels": [{"name": "enhancement", "color": "a2eeef"}, {"name": "ui", "color": "d876e3"}]
             })
         };
-        let pulls: Vec<Pull> = serde_json::from_value(serde_json::json!([
+        let stacked = |n: u64, title: &str, head: &str, base: &str, h: i64| {
+            let mut v = pr(n, title, "nok", head, false, h);
+            v["head"]["label"] = format!("example-org:{head}").into();
+            v["base"] = serde_json::json!({"ref": base, "sha": "abc123", "label": format!("example-org:{base}")});
+            v
+        };
+        let mut pulls: Vec<Pull> = serde_json::from_value(serde_json::json!([
+            stacked(
+                16,
+                "Currency picker in settings",
+                "feature/currency-settings",
+                "feature/currency-cart",
+                1
+            ),
+            stacked(
+                15,
+                "Use the currency in the cart",
+                "feature/currency-cart",
+                "feature/currency",
+                1
+            ),
             pr(
                 14,
                 "Show the currency next to prices",
@@ -1777,8 +2181,11 @@ impl Hub {
             ),
         ]))
         .unwrap();
+        if let Some(p) = pulls.iter_mut().find(|p| p.number == 14) {
+            p.head.label = "example-org:feature/currency".into();
+        }
         let detail = Detail {
-            pull: Some(pulls[0].clone()),
+            pull: pulls.iter().find(|p| p.number == 14).cloned(),
             issue: None,
             files: Some(
                 serde_json::from_value(serde_json::json!([
@@ -1803,6 +2210,32 @@ impl Hub {
                 Check { name: "test".into(), state: CheckState::Failure, url: None },
                 Check { name: "deploy preview".into(), state: CheckState::Pending, url: None },
             ]),
+            threads: Some(vec![
+                github::Thread {
+                    id: "T1".into(),
+                    resolved: false,
+                    outdated: false,
+                    path: "src.js".into(),
+                    line: Some(2),
+                    original_line: Some(2),
+                    side: "RIGHT".into(),
+                    comments: vec![
+                        github::ThreadComment { id: 1, author: "mali".into(), body: "Can we take the currency from the user's locale instead of hard-coding `THB`?".into(), created: t(3) },
+                        github::ThreadComment { id: 2, author: "nok".into(), body: "Good idea — `Intl.NumberFormat` can do it.".into(), created: t(2) },
+                    ],
+                },
+                github::Thread {
+                    id: "T2".into(),
+                    resolved: true,
+                    outdated: false,
+                    path: "README.md".into(),
+                    line: Some(5),
+                    original_line: Some(5),
+                    side: "RIGHT".into(),
+                    comments: vec![github::ThreadComment { id: 3, author: "krit".into(), body: "Typo".into(), created: t(5) }],
+                },
+            ]),
+            below: None,
             loading: false,
             error: None,
             loaded: true,
@@ -1858,6 +2291,22 @@ impl Hub {
         }
     }
 
+    /// `FOXGIT_DEMO=actions[:running|dispatch]`: made-up workflow runs and a log.
+    pub fn demo_actions(&mut self, repo: &std::path::Path, arg: &str) {
+        let rh = self.repos.entry(repo.to_path_buf()).or_default();
+        rh.kind = ListKind::Actions;
+        rh.asked_default = true;
+        self.actions.demo(repo, arg);
+    }
+
+    pub fn demo_releases(&mut self, repo: &std::path::Path, arg: &str) {
+        let rh = self.repos.entry(repo.to_path_buf()).or_default();
+        rh.kind = ListKind::Releases;
+        rh.asked_default = true;
+        rh.default_branch = Some("main".into());
+        self.releases.demo(repo, arg);
+    }
+
     pub fn demo_tab(&mut self, repo: &std::path::Path, tab: &str) {
         let rh = self.repos.entry(repo.to_path_buf()).or_default();
         rh.tab = match tab {
@@ -1865,6 +2314,19 @@ impl Hub {
             "checks" => DetailTab::Checks,
             _ => DetailTab::Conversation,
         };
+        if tab == "stack" {
+            rh.default_branch = Some("main".into());
+            let merged: Pull = serde_json::from_value(serde_json::json!({
+                "number": 10, "title": "Prices module", "state": "closed", "user": {"login": "nok"},
+                "html_url": "", "merged_at": "2026-11-29T10:00:00Z",
+                "head": {"ref": "feature/prices", "sha": "abc123", "label": "nok:feature/prices"},
+                "base": {"ref": "main", "sha": "def456", "label": "example:main"},
+            }))
+            .unwrap();
+            if let Some(d) = rh.details.get_mut(&14) {
+                d.below = Some(merged);
+            }
+        }
     }
 }
 
@@ -1875,6 +2337,11 @@ enum Todo {
     State(&'static str),
     Checkout,
     Agent,
+    OpenRun(u64, Option<u64>),
+    ReviewAct(review::ReviewTodo),
+    AddressReview,
+    /// Show another pull request (from the stack card).
+    Open(u64),
 }
 
 /// The "From" list: `head` first, then the remote's branches, then local-only branches. Local
@@ -2190,12 +2657,13 @@ pub fn check_icon(s: CheckState, p: &theme::Palette) -> (&'static str, Color32) 
     }
 }
 
-/// "✔ 5  ✕ 1  ● 2" with a popup listing every check.
-pub fn checks_summary(ui: &mut egui::Ui, checks: &[Check]) {
+/// "✔ 5  ✕ 1  ● 2" with a popup listing every check. Returns the GitHub Actions run (and job)
+/// to show when one of them was clicked.
+pub fn checks_summary(ui: &mut egui::Ui, checks: &[Check]) -> Option<(u64, Option<u64>)> {
     let p = pal(ui);
     if checks.is_empty() {
         ui.label(RichText::new("No CI checks").small().color(p.faint));
-        return;
+        return None;
     }
     let count = |s| checks.iter().filter(|c| c.state == s).count();
     let (ok, bad, wait) = (
@@ -2220,18 +2688,25 @@ pub fn checks_summary(ui: &mut egui::Ui, checks: &[Check]) {
     let r = ui
         .add(egui::Button::new(job).frame(false))
         .on_hover_text("Show every check");
+    let mut open = None;
     egui::Popup::menu(&r).show(|ui| {
-        ui.set_min_width(260.0);
-        checks_list(ui, checks);
+        ui.set_min_width(300.0);
+        open = checks_list(ui, checks);
+        if open.is_some() {
+            ui.close();
+        }
     });
+    open
 }
 
-fn checks_list(ui: &mut egui::Ui, checks: &[Check]) {
+/// Every check; a GitHub Actions one has **Open** (in FoxGit → its run is returned).
+fn checks_list(ui: &mut egui::Ui, checks: &[Check]) -> Option<(u64, Option<u64>)> {
     let p = pal(ui);
     if checks.is_empty() {
         ui.label(RichText::new("No CI checks reported for this commit.").color(p.faint));
-        return;
+        return None;
     }
+    let mut open = None;
     egui::ScrollArea::vertical()
         .id_salt("checks_list")
         .show(ui, |ui| {
@@ -2241,13 +2716,27 @@ fn checks_list(ui: &mut egui::Ui, checks: &[Check]) {
                     ui.label(RichText::new(icon).color(color));
                     ui.label(RichText::new(&c.name).color(p.text));
                     if let Some(u) = &c.url {
-                        if ui.link(RichText::new("details").small()).clicked() {
+                        if let Some(run) = actions::parse_run_url(u) {
+                            if ui
+                                .link(RichText::new("Open").small())
+                                .on_hover_text("Jobs, steps and the log, in FoxGit")
+                                .clicked()
+                            {
+                                open = Some(run);
+                            }
+                        }
+                        if ui
+                            .link(RichText::new("↗").small())
+                            .on_hover_text("Open on the web")
+                            .clicked()
+                        {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(u));
                         }
                     }
                 });
             }
         });
+    open
 }
 
 /// (time, author, text, review verdict) of one conversation entry.
@@ -2349,124 +2838,6 @@ fn bubble(ui: &mut egui::Ui, who: &str, when: &str, text: &str, tag: Option<(&st
                     }
                 }
             });
-    }
-}
-
-fn files_view(ui: &mut egui::Ui, files: &[PullFile], open: &mut HashMap<String, bool>) {
-    let p = pal(ui);
-    if files.is_empty() {
-        ui.label(RichText::new("No changed files reported.").color(p.faint));
-        return;
-    }
-    egui::ScrollArea::both()
-        .id_salt("pr_files")
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            for f in files {
-                let is_open = *open.entry(f.filename.clone()).or_insert(files.len() <= 8);
-                let (rect, resp) = ui.allocate_exact_size(
-                    vec2(ui.available_width().max(400.0), 30.0),
-                    Sense::click(),
-                );
-                let painter = ui.painter();
-                painter.rect_filled(
-                    rect,
-                    6.0,
-                    if resp.hovered() {
-                        p.surface1
-                    } else {
-                        p.surface0
-                    },
-                );
-                theme::paint_caret(
-                    painter,
-                    pos2(rect.left() + 12.0, rect.center().y),
-                    is_open,
-                    p.subtext,
-                );
-                let (letter, c) = match f.status.as_str() {
-                    "added" => ("A", p.green),
-                    "removed" => ("D", p.red),
-                    "renamed" => ("R", p.blue),
-                    _ => ("M", p.yellow),
-                };
-                painter.text(
-                    pos2(rect.left() + 26.0, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    letter,
-                    FontId::monospace(12.0),
-                    c,
-                );
-                painter.text(
-                    pos2(rect.left() + 42.0, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    &f.filename,
-                    FontId::monospace(12.5),
-                    p.text_strong,
-                );
-                painter.text(
-                    pos2(rect.right() - 10.0, rect.center().y),
-                    egui::Align2::RIGHT_CENTER,
-                    format!("+{}  −{}", f.additions, f.deletions),
-                    FontId::monospace(12.0),
-                    p.subtext,
-                );
-                if resp.clicked() {
-                    open.insert(f.filename.clone(), !is_open);
-                }
-                if is_open {
-                    match &f.patch {
-                        Some(patch) => patch_lines(ui, patch),
-                        None => {
-                            ui.label(
-                                RichText::new("  (no text diff — binary or too large)")
-                                    .small()
-                                    .color(p.faint),
-                            );
-                        }
-                    }
-                }
-                ui.add_space(6.0);
-            }
-        });
-}
-
-fn patch_lines(ui: &mut egui::Ui, patch: &str) {
-    let p = pal(ui);
-    let font = FontId::monospace(12.5);
-    let h = ui.fonts_mut(|f| f.row_height(&font)) + 2.0;
-    let lines: Vec<&str> = patch.lines().collect();
-    for (i, l) in lines.iter().enumerate() {
-        if i >= MAX_PATCH_LINES {
-            ui.label(
-                RichText::new(format!(
-                    "  … {} more lines — open on GitHub",
-                    lines.len() - i
-                ))
-                .small()
-                .color(p.faint),
-            );
-            break;
-        }
-        let (bg, fg) = if l.starts_with("@@") {
-            (theme::alpha(p.blue, 0.10), p.blue)
-        } else if l.starts_with('+') {
-            (theme::alpha(p.green, 0.13), p.text)
-        } else if l.starts_with('-') {
-            (theme::alpha(p.red, 0.13), p.text)
-        } else {
-            (Color32::TRANSPARENT, p.text)
-        };
-        let g = ui
-            .painter()
-            .layout_no_wrap(l.replace('\t', "    "), font.clone(), fg);
-        let w = (g.size().x + 20.0).max(ui.available_width());
-        let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-        if bg != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, 0.0, bg);
-        }
-        ui.painter()
-            .galley(pos2(rect.left() + 8.0, rect.top() + 1.0), g, fg);
     }
 }
 

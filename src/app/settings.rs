@@ -199,6 +199,80 @@ impl FoxGitApp {
                         ui.end_row();
                     });
 
+                heading(ui, "SAFETY");
+                egui::Grid::new("settings_grid_g")
+                    .num_columns(2)
+                    .spacing([16.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Commit & push guard");
+                        ui.checkbox(
+                            &mut self.guard_on,
+                            "Check for secrets, key files and big files first",
+                        )
+                        .on_hover_text(
+                            "API keys and tokens in added lines, .env / key files, files over \
+                             50 MB — FoxGit asks before committing or pushing them",
+                        );
+                        ui.end_row();
+                        ui.label("Protected branches");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.protected_branches)
+                                .hint_text("main, release/*")
+                                .desired_width(220.0),
+                        )
+                        .on_hover_text("Ask before pushing straight to these (comma-separated)");
+                        ui.end_row();
+                    });
+
+                heading(ui, "UPDATES");
+                let mut check_now = false;
+                let mut turned_on = false;
+                egui::Grid::new("settings_grid_u")
+                    .num_columns(2)
+                    .spacing([16.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Version");
+                        ui.horizontal(|ui| {
+                            ui.label(crate::update::VERSION);
+                            if crate::update::enabled()
+                                && ui
+                                    .add_enabled(
+                                        self.update_rx.is_none(),
+                                        egui::Button::new("Check now"),
+                                    )
+                                    .clicked()
+                            {
+                                check_now = true;
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Automatic");
+                        turned_on = ui
+                            .checkbox(
+                                &mut self.auto_update,
+                                "Download updates and install them when FoxGit quits",
+                            )
+                            .changed()
+                            && self.auto_update;
+                        ui.end_row();
+                    });
+                let note = if crate::update::enabled() {
+                    self.updater.install().describe()
+                } else {
+                    "This build doesn't check for updates (built on this computer).".into()
+                };
+                ui.label(RichText::new(note).small().color(p.faint));
+                if check_now {
+                    self.start_update_check(ctx, true);
+                }
+                if turned_on && matches!(self.updater.stage, crate::update::Stage::Idle) {
+                    if let Some(rel) = self.update.clone() {
+                        if self.updater.install().automatic() {
+                            self.updater.start(&rel, ctx);
+                        }
+                    }
+                }
+
                 heading(ui, "AGENT PROFILES");
                 ui.label(
                     RichText::new("Separate accounts / settings for an agent CLI (its own config folder). Pick one in New chat.")
