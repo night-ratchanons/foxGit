@@ -5,8 +5,12 @@
 //! sidebar, status bar and menus never touch the disk. The windows (Add submodule, Change URL,
 //! LFS, Track pattern, Sparse checkout) live here too and push ordinary `Action`s.
 
-use crate::app::{Action, Dialog, RepoTab, View};
-use crate::git::{DiffTarget, Op};
+#[cfg(debug_assertions)]
+use crate::app::View;
+use crate::app::{Action, Dialog, RepoTab};
+#[cfg(debug_assertions)]
+use crate::git::DiffTarget;
+use crate::git::Op;
 use crate::lfs::{self, LfsOp};
 use crate::sparse::{self, SparseOp};
 use crate::submodule::{self, SubInfo, SubOp};

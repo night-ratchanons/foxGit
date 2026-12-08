@@ -642,10 +642,12 @@ impl Compare {
         self.reset();
     }
 
+    #[cfg(debug_assertions)]
     pub fn show_commits(&mut self, on: bool) {
         self.commits_tab = on;
     }
 
+    #[cfg(debug_assertions)]
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
     }

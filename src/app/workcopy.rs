@@ -3,7 +3,9 @@
 //! custom action prompt), the Repository menu / palette / Settings entries, saved settings and
 //! the `FOXGIT_DEMO` states.
 
-use super::{Action, Dialog, FoxGitApp, JobKind, View};
+#[cfg(debug_assertions)]
+use super::View;
+use super::{Action, Dialog, FoxGitApp, JobKind};
 use crate::git::{CmdOutput, Op};
 use crate::palette::{Cmd, Item};
 use crate::theme::{self, pal};

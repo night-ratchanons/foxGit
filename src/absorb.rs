@@ -927,6 +927,7 @@ fn plan_list(ui: &mut egui::Ui, a: &mut Analysis, p: &theme::Palette) {
 
 /// Debug `FOXGIT_DEMO=absorb` (the real plan of the staged changes) / `absorbfake` (made-up
 /// hunks against the newest commits, for screenshots).
+#[cfg(debug_assertions)]
 pub fn demo(tab: &mut RepoTab, key: &str, ctx: &egui::Context) {
     if key == "absorb" {
         start(tab, ctx);

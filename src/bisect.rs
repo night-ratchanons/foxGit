@@ -550,6 +550,7 @@ pub fn window(ctx: &egui::Context, tab: &mut RepoTab, actions: &mut Vec<Action>)
 }
 
 /// Debug `FOXGIT_DEMO=bisectrun` opens the Run command… window (with a bisect going on).
+#[cfg(debug_assertions)]
 pub fn demo(tab: &mut RepoTab, key: &str, arg: &str) {
     if key == "bisectrun" {
         tab.bisect.run_open = true;

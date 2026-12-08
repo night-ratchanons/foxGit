@@ -936,6 +936,7 @@ pub fn drag_end(ui: &egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
 /// Debug `FOXGIT_DEMO` hooks: `reword:<rev>` (message editor), `squashsel:<rev>+<rev>…`
 /// (commits picked + the squash editor), `commitsel:<rev>+<rev>…` (picked only),
 /// `rewritemenu:<rev>` (the menu items, shown open).
+#[cfg(debug_assertions)]
 pub fn demo(tab: &mut RepoTab, key: &str, arg: &str) {
     let revs = |t: &RepoTab| -> Vec<Oid> {
         arg.split('+')
