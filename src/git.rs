@@ -1008,6 +1008,8 @@ pub enum Op {
         todo: String,
         messages: Vec<String>,
     },
+    /// New message for HEAD only (`commit --amend --only`: staged changes stay staged).
+    AmendMessage(String),
     /// Recreate deleted branches at their old tips (Undo).
     RestoreBranches(Vec<(String, String)>),
     /// Delete several local branches (`-D`: squash-merged ones aren't "merged" to git).
@@ -1167,9 +1169,13 @@ impl Op {
             Op::AgentRestore { .. } => "Restore agent's copy to a checkpoint".into(),
             Op::CheckoutPr { number, .. } => format!("Checkout pull request #{number}"),
             Op::Restack { top, onto, .. } => format!("Restack {top} onto {onto}"),
+            Op::RebaseInteractive { base, .. } if base == "--root" => {
+                "Interactive rebase from the first commit".into()
+            }
             Op::RebaseInteractive { base, .. } => {
                 format!("Interactive rebase onto {}", &base[..7.min(base.len())])
             }
+            Op::AmendMessage(_) => "Edit commit message".into(),
             Op::Raw(args) => format!("git {}", args.join(" ")),
             Op::RestoreBranches(list) => match list.len() {
                 1 => format!("Restore branch {}", list[0].0),
@@ -1491,6 +1497,18 @@ impl Op {
                     None,
                 )]
             }
+            Op::AmendMessage(message) => vec![(
+                s(&[
+                    "commit",
+                    "--amend",
+                    "--only",
+                    "--allow-empty",
+                    "-q",
+                    "-F",
+                    "-",
+                ]),
+                Some(message.clone().into_bytes()),
+            )],
             Op::RestoreBranches(list) => list
                 .iter()
                 .map(|(name, sha)| (s(&["branch", name, sha]), None))
@@ -2212,6 +2230,177 @@ mod tests {
         assert_eq!(log.lines().collect::<Vec<_>>(), ["one", "Four and three"]);
         assert!(!d.join("two.txt").exists());
         assert!(d.join("three.txt").exists() && d.join("four.txt").exists());
+    }
+
+    /// Plan a quick history edit on the repository as it is now and run it.
+    fn quick_edit(d: &Path, edit: impl Fn(&crate::rewrite::Line) -> crate::rewrite::Edit) {
+        let repo = git2::Repository::open(d).unwrap();
+        let line = crate::rewrite::line(&repo, 300).unwrap();
+        let p = crate::rewrite::plan(&line, &edit(&line)).unwrap();
+        let out = p.op.run(d);
+        assert!(out.ok, "{}", out.text);
+    }
+
+    fn by_subject(line: &crate::rewrite::Line, s: &str) -> git2::Oid {
+        line.rows
+            .iter()
+            .find(|r| r.message.lines().next() == Some(s))
+            .unwrap_or_else(|| panic!("no commit {s}"))
+            .oid
+    }
+
+    fn subjects(d: &Path, n: usize) -> Vec<String> {
+        git_out(d, &["log", "--format=%s", &format!("-{n}")])
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn quick_edits_reword_squash_fixup_drop_move() {
+        use crate::rewrite::Edit;
+        let t = setup();
+        let d = t.path();
+        for n in ["one", "two", "three", "four"] {
+            fs::write(d.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+            git(d, &["add", "."]);
+            git(d, &["commit", "-q", "-m", n]);
+        }
+        let repo = git2::Repository::open(d).unwrap();
+        let line = crate::rewrite::line(&repo, 300).unwrap();
+        // the line stops at the merge below "one"
+        assert_eq!(line.rows.len(), 4);
+        assert!(line.merge.is_some() && line.below == line.merge);
+        assert_eq!(line.pushed_from, None);
+
+        // reword an older commit, with uncommitted work around (autostash)
+        fs::write(d.join("a.txt"), "one\ntwo\nthree\nwip\n").unwrap();
+        let before = git_out(d, &["rev-parse", "HEAD"]).trim().to_string();
+        quick_edit(d, |l| {
+            Edit::Reword(
+                by_subject(l, "two"),
+                "Two, reworded\n\n#123 a line that starts with a hash".into(),
+            )
+        });
+        assert_eq!(
+            subjects(d, 5),
+            [
+                "four",
+                "three",
+                "Two, reworded",
+                "one",
+                "Merge branch 'feature'"
+            ]
+        );
+        assert!(git_out(d, &["log", "-1", "--format=%B", "HEAD~2"]).contains("#123 a line"));
+        assert_eq!(
+            fs::read_to_string(d.join("a.txt")).unwrap(),
+            "one\ntwo\nthree\nwip\n"
+        );
+        // Undo reads the rebase (with the amend inside it) and goes back to before it
+        let repo = git2::Repository::open(d).unwrap();
+        let head = repo.head().unwrap().target().unwrap();
+        let undo = crate::undo::plan(&crate::undo::entries(&repo, 50), head, |_| false).unwrap();
+        assert_eq!(undo.label, "Undo rebase");
+        assert_eq!(
+            undo.op,
+            Op::ResetTo {
+                commit: before,
+                mode: "keep".into()
+            }
+        );
+        git(d, &["checkout", "-q", "--", "a.txt"]);
+
+        // reword HEAD: amend the message only, staged changes stay staged
+        fs::write(d.join("staged.txt"), "s\n").unwrap();
+        git(d, &["add", "staged.txt"]);
+        quick_edit(d, |l| Edit::Reword(by_subject(l, "four"), "Four!".into()));
+        assert_eq!(subjects(d, 1), ["Four!"]);
+        assert_eq!(
+            git_out(d, &["diff", "--cached", "--name-only"]).trim(),
+            "staged.txt"
+        );
+        assert!(git_out(d, &["show", "--name-only", "--format=", "HEAD"])
+            .lines()
+            .all(|l| l != "staged.txt"));
+        git(d, &["rm", "-q", "--cached", "staged.txt"]);
+        fs::remove_file(d.join("staged.txt")).unwrap();
+
+        // squash HEAD into its parent: both messages
+        quick_edit(d, |l| Edit::Squash(by_subject(l, "Four!")));
+        assert_eq!(subjects(d, 2), ["three", "Two, reworded"]);
+        assert_eq!(
+            git_out(d, &["log", "-1", "--format=%B"]).trim(),
+            "three\n\nFour!"
+        );
+        assert!(d.join("four.txt").exists());
+
+        // fixup keeps the parent's message
+        quick_edit(d, |l| Edit::Fixup(by_subject(l, "three")));
+        assert_eq!(subjects(d, 2), ["Two, reworded", "one"]);
+        assert!(d.join("three.txt").exists());
+
+        for n in ["five", "six", "seven"] {
+            fs::write(d.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+            git(d, &["add", "."]);
+            git(d, &["commit", "-q", "-m", n]);
+        }
+        // move up / down / drag
+        quick_edit(d, |l| Edit::MoveUp(by_subject(l, "five")));
+        assert_eq!(subjects(d, 3), ["seven", "five", "six"]);
+        quick_edit(d, |l| Edit::MoveDown(by_subject(l, "seven")));
+        assert_eq!(subjects(d, 3), ["five", "seven", "six"]);
+        quick_edit(d, |l| Edit::Move(by_subject(l, "five"), 3));
+        assert_eq!(subjects(d, 4), ["seven", "six", "Two, reworded", "five"]);
+
+        // drop an older commit, then HEAD
+        quick_edit(d, |l| Edit::Drop(by_subject(l, "Two, reworded")));
+        assert!(!d.join("two.txt").exists());
+        assert_eq!(subjects(d, 3), ["seven", "six", "five"]);
+        quick_edit(d, |l| Edit::Drop(by_subject(l, "seven")));
+        assert_eq!(subjects(d, 2), ["six", "five"]);
+        assert!(!d.join("seven.txt").exists());
+
+        // squash selected, with a new message
+        quick_edit(d, |l| {
+            Edit::SquashMany(
+                vec![by_subject(l, "six"), by_subject(l, "five")],
+                "Five and six".into(),
+            )
+        });
+        assert_eq!(subjects(d, 2), ["Five and six", "one"]);
+        assert!(d.join("five.txt").exists() && d.join("six.txt").exists());
+        assert!(git_out(d, &["status", "--porcelain"]).trim().is_empty());
+    }
+
+    #[test]
+    fn quick_edits_reach_the_root_commit() {
+        use crate::rewrite::Edit;
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        git(d, &["init", "-q", "-b", "main"]);
+        git(d, &["config", "user.name", "Tester"]);
+        git(d, &["config", "user.email", "t@example.com"]);
+        git(d, &["config", "commit.gpgsign", "false"]);
+        for n in ["root", "two", "three"] {
+            fs::write(d.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+            git(d, &["add", "."]);
+            git(d, &["commit", "-q", "-m", n]);
+        }
+        let root = git_out(d, &["rev-list", "--max-parents=0", "HEAD"]);
+        // dropping the second commit keeps the root as it is (`--root`, picked unchanged)
+        quick_edit(d, |l| Edit::Drop(by_subject(l, "two")));
+        assert_eq!(subjects(d, 5), ["three", "root"]);
+        assert_eq!(git_out(d, &["rev-list", "--max-parents=0", "HEAD"]), root);
+        // reword the root, then melt the other commit into it
+        quick_edit(d, |l| Edit::Reword(by_subject(l, "root"), "Start".into()));
+        assert_eq!(subjects(d, 5), ["three", "Start"]);
+        quick_edit(d, |l| Edit::Fixup(by_subject(l, "three")));
+        assert_eq!(subjects(d, 5), ["Start"]);
+        assert!(d.join("three.txt").exists());
+        let repo = git2::Repository::open(d).unwrap();
+        let line = crate::rewrite::line(&repo, 300).unwrap();
+        assert!(crate::rewrite::plan(&line, &Edit::Drop(line.rows[0].oid)).is_err());
     }
 
     #[test]

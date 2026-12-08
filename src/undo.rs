@@ -138,11 +138,12 @@ pub fn plan(entries: &[Entry], head: Oid, pushed: impl Fn(Oid) -> bool) -> Optio
     }
     let rebasing = |x: &str| x.starts_with("rebase") || x.starts_with("pull --rebase");
     if rebasing(m) {
-        // back to before the rebase started
+        // back to before the rebase started (`exec git commit --amend` lines of the todo — a
+        // reworded commit — log as commits in between)
         let start = entries
             .iter()
-            .take_while(|x| rebasing(&x.message))
-            .position(|x| x.message.contains("(start)"))?;
+            .take_while(|x| rebasing(&x.message) || x.message.starts_with("commit"))
+            .position(|x| rebasing(&x.message) && x.message.contains("(start)"))?;
         return Some(Plan {
             label: "Undo rebase".into(),
             op: Op::ResetTo {
@@ -391,6 +392,23 @@ mod tests {
             e(1, 2, "commit: two"),
         ];
         let p = plan(&list, oid(5), never).unwrap();
+        assert_eq!(p.label, "Undo rebase");
+        assert_eq!(
+            p.op,
+            Op::ResetTo {
+                commit: oid(2).to_string(),
+                mode: "keep".into()
+            }
+        );
+        // a reworded commit (exec git commit --amend) in the middle of it
+        let list = [
+            e(5, 6, "rebase (finish): returning to refs/heads/topic"),
+            e(4, 5, "rebase (pick): three"),
+            e(3, 4, "commit (amend): Two, better"),
+            e(2, 3, "rebase (start): checkout 1111111"),
+            e(1, 2, "commit: three"),
+        ];
+        let p = plan(&list, oid(6), never).unwrap();
         assert_eq!(p.label, "Undo rebase");
         assert_eq!(
             p.op,

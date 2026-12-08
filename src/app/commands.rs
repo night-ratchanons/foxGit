@@ -384,6 +384,9 @@ impl FoxGitApp {
                         self.apply_actions(vec![Action::InteractiveRebase(b)], ctx);
                     }
                 }
+                "reword" | "squashsel" | "commitsel" | "rewritemenu" => {
+                    crate::rewrite::demo(&mut self.tabs[i], k, arg)
+                }
                 "filehist" | "blame" => self.apply_actions(
                     vec![Action::FileHistory(arg.to_string(), k == "blame")],
                     ctx,

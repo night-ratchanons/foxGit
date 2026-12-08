@@ -102,6 +102,11 @@ pub struct RepoTab {
     pub find: crate::search::Search,
     /// Quick-edit window for a working-copy file.
     pub edit: Option<crate::editor::EditState>,
+    /// Several commits picked in the History list (⌘/Shift-click), in click order.
+    pub commit_sel: Vec<git2::Oid>,
+    pub commit_anchor: Option<git2::Oid>,
+    /// Quick history edits: editable line, message editor, commit drag & drop.
+    pub rewrite: crate::rewrite::TabState,
 }
 
 impl RepoTab {
@@ -152,6 +157,9 @@ impl RepoTab {
             ai_msg: None,
             find: Default::default(),
             edit: None,
+            commit_sel: Vec::new(),
+            commit_anchor: None,
+            rewrite: Default::default(),
         };
         tab.reload_fast();
         tab.start_history_load(None);
@@ -4474,6 +4482,7 @@ impl eframe::App for FoxGitApp {
         self.settings_window(&ctx, &mut more);
         if !self.show_launcher {
             if let Some(tab) = self.tabs.get_mut(self.active) {
+                crate::rewrite::window(&ctx, tab, &mut more);
                 if let Some((text, ok)) = crate::editor::window(&ctx, tab) {
                     self.notify(text, ok);
                 }

@@ -26,6 +26,7 @@ mod prform;
 mod prompts;
 mod radar;
 mod rebase;
+mod rewrite;
 mod runner;
 mod search;
 mod shellenv;
