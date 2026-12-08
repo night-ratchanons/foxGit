@@ -887,6 +887,9 @@ fn prune(tab: &mut RepoTab, ctx: &egui::Context) {
 // History toolbar: scope, first-parent, Filters popup, pills
 // ---------------------------------------------------------------------------
 
+/// Room the toolbar needs to show the scope and first-parent toggles next to Filters.
+const WIDE: f32 = 420.0;
+
 /// Right end of the History search row: All branches / Current, First-parent, Filters.
 pub fn toolbar(ui: &mut egui::Ui, tab: &mut RepoTab) {
     prune(tab, ui.ctx());
@@ -896,9 +899,16 @@ pub fn toolbar(ui: &mut egui::Ui, tab: &mut RepoTab) {
     let id = egui::Id::unique(("hist_filter_bar", tab.id));
     ui.scope_builder(egui::UiBuilder::new().scope_id(id).layout(layout), |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let n = tab.hist.commit_filters();
+        // narrow: the scope and first-parent toggles live in the Filters popup only
+        let room = ui.available_width();
+        let n = tab.hist.commit_filters()
+            + if room < WIDE {
+                usize::from(tab.hist.prefs.first_parent) + usize::from(tab.hist.prefs.current_only)
+            } else {
+                0
+            };
         let r = theme::ghost_button(ui, "", "Filters", n, n > 0)
-            .on_hover_text("Filter the history by author, date or path");
+            .on_hover_text("Filter the history by branch scope, author, date or path");
         #[cfg(debug_assertions)]
         if std::mem::take(&mut tab.hist.demo_popup) {
             egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&r));
@@ -908,6 +918,9 @@ pub fn toolbar(ui: &mut egui::Ui, tab: &mut RepoTab) {
             .show(|ui| {
                 changed |= filter_popup(ui, tab);
             });
+        if room < WIDE {
+            return;
+        }
         let fp = tab.hist.prefs.first_parent;
         if theme::ghost_button(ui, if fp { "✔" } else { "" }, "First-parent", 0, fp)
             .on_hover_text("Only the first parent of merges: the main line of each branch")
@@ -938,6 +951,31 @@ fn filter_popup(ui: &mut egui::Ui, tab: &mut RepoTab) -> bool {
         ui.add_space(4.0);
         ui.label(RichText::new(t).small().strong().color(pl.faint));
     };
+    heading(ui, "BRANCHES");
+    ui.horizontal(|ui| {
+        let p = &mut tab.hist.prefs;
+        let mut idx = usize::from(p.current_only);
+        if ui
+            .push_id("hist_scope_popup", |ui| {
+                theme::segmented(ui, &["All branches", "Current"], &mut idx)
+            })
+            .inner
+        {
+            p.current_only = idx == 1;
+            if idx == 1 {
+                p.solo = None;
+            }
+            changed = true;
+        }
+        if ui
+            .checkbox(&mut p.first_parent, "First-parent")
+            .on_hover_text("Only the first parent of merges: the main line of each branch")
+            .changed()
+        {
+            changed = true;
+        }
+    });
+
     // authors from the list as loaded without an author filter
     let f = &mut tab.hist;
     if f.author.is_none() {
@@ -1623,6 +1661,69 @@ mod tests {
             !saved().iter().any(|(d, _)| *d == dir),
             "nothing set: not saved"
         );
+    }
+
+    /// `RT_BENCH=/path/to/big/repo cargo test --release bench_filtered_load -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_filtered_load() {
+        let path = std::env::var("RT_BENCH").expect("set RT_BENCH");
+        let repo = Repo::open(Path::new(&path)).unwrap();
+        let first = repo.commits(1).unwrap();
+        let author = first.first().map(|c| c.author.clone());
+        let head = repo
+            .repo
+            .head()
+            .ok()
+            .and_then(|h| h.name().ok().map(String::from));
+        let cases = [
+            ("plain", Query::default()),
+            (
+                "pinned HEAD",
+                Query {
+                    pinned: head.clone(),
+                    ..Default::default()
+                },
+            ),
+            (
+                "current only",
+                Query {
+                    current_only: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "first-parent",
+                Query {
+                    first_parent: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "author",
+                Query {
+                    author,
+                    ..Default::default()
+                },
+            ),
+            (
+                "path README.md",
+                Query {
+                    path: Some("README.md".into()),
+                    ..Default::default()
+                },
+            ),
+        ];
+        for (name, q) in cases {
+            let t = std::time::Instant::now();
+            let (c, rows) = load(&repo, &q, 100_000).unwrap();
+            println!(
+                "{name:>14}: {} commits, max {} lanes, {:?}",
+                c.len(),
+                rows.iter().map(|r| r.width).max().unwrap_or(0),
+                t.elapsed()
+            );
+        }
     }
 
     #[test]
