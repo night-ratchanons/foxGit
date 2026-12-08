@@ -2366,7 +2366,11 @@ fn commit_box(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     let avail = (ui.available_height() - 36.0 - if rule.is_some() { 18.0 } else { 0.0 }).max(40.0);
     let resp = ui.add_sized([ui.available_width(), avail], editor);
     if let Some(r) = &rule {
-        ui.label(RichText::new(format!("⚠ {r}")).small().color(pal(ui).orange));
+        ui.label(
+            RichText::new(format!("⚠ {r}"))
+                .small()
+                .color(pal(ui).orange),
+        );
     }
 
     let can_commit =

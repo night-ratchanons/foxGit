@@ -34,7 +34,7 @@ pub struct TeamConfig {
 
 fn strings(y: &Yaml) -> Vec<String> {
     match y {
-        Yaml::Array(a) => a.iter().filter_map(|v| scalar(v)).collect(),
+        Yaml::Array(a) => a.iter().filter_map(scalar).collect(),
         other => scalar(other).into_iter().collect(),
     }
 }
@@ -60,7 +60,8 @@ pub fn parse(text: &str, file: &str) -> Result<TeamConfig, String> {
     let commit = &doc["commit"];
     let pattern = match scalar(&commit["pattern"]) {
         Some(p) => Some(
-            regex::Regex::new(&p).map_err(|e| format!("{file}: commit.pattern isn't valid: {e}"))?,
+            regex::Regex::new(&p)
+                .map_err(|e| format!("{file}: commit.pattern isn't valid: {e}"))?,
         ),
         None => None,
     };
