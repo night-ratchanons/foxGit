@@ -102,6 +102,8 @@ pub struct RepoTab {
     pub find: crate::search::Search,
     /// Quick-edit window for a working-copy file.
     pub edit: Option<crate::editor::EditState>,
+    /// Submodules / Git LFS / sparse + shallow state and windows (repotools.rs).
+    pub tools: crate::repotools::TabTools,
 }
 
 impl RepoTab {
@@ -152,6 +154,7 @@ impl RepoTab {
             ai_msg: None,
             find: Default::default(),
             edit: None,
+            tools: Default::default(),
         };
         tab.reload_fast();
         tab.start_history_load(None);
@@ -178,6 +181,7 @@ impl RepoTab {
             Ok(s) => self.status = s,
             Err(e) => self.load_error = Some(e),
         }
+        self.tools.refresh(&self.path);
         // Drop a working-copy selection that no longer exists.
         let still_there = match &self.diff_target {
             Some(DiffTarget::Staged { path }) => self.status.staged.iter().any(|f| &f.path == path),
@@ -344,6 +348,7 @@ pub enum JobKind {
         url: String,
         parent: PathBuf,
         name: String,
+        opts: crate::sparse::CloneOpts,
     },
 }
 
@@ -501,6 +506,8 @@ pub enum Action {
     FileHistory(String, bool),
     /// Interactive rebase of the commits after this one.
     InteractiveRebase(String),
+    /// Submodule / LFS / sparse windows, or open a submodule as a tab (repotools.rs).
+    Tool(crate::repotools::ToolAction),
 }
 
 // ---------------------------------------------------------------------------
@@ -644,6 +651,8 @@ pub struct FoxGitApp {
 
     github: GitHub,
     clone_parent: String,
+    /// Options of the open Clone dialog (sparse.rs).
+    clone_form: Option<crate::sparse::CloneForm>,
 
     git_check: GitCheck,
     show_about: bool,
@@ -763,6 +772,7 @@ impl FoxGitApp {
                 saved.github_login.clone(),
             ),
             clone_parent: saved.clone_parent.clone().unwrap_or_else(dirs_home),
+            clone_form: None,
             git_check: GitCheck::Found,
             show_about: false,
             logo: None,
@@ -1290,9 +1300,9 @@ impl FoxGitApp {
             if let Some(job) = self.queue.pop_front() {
                 let (title, open_after) = match &job.kind {
                     JobKind::Op(op) => (op.title(), None),
-                    JobKind::Clone { url, parent, name } => {
-                        (format!("Clone {url}"), Some(parent.join(name)))
-                    }
+                    JobKind::Clone {
+                        url, parent, name, ..
+                    } => (format!("Clone {url}"), Some(parent.join(name))),
                 };
                 self.running = Some(title.clone());
                 self.running_tab = job.tab_id;
@@ -1301,7 +1311,12 @@ impl FoxGitApp {
                 std::thread::spawn(move || {
                     let out = match &job.kind {
                         JobKind::Op(op) => op.run(&job.dir),
-                        JobKind::Clone { url, parent, name } => git::clone_repo(url, parent, name),
+                        JobKind::Clone {
+                            url,
+                            parent,
+                            name,
+                            opts,
+                        } => crate::sparse::clone(url, parent, name, opts),
                     };
                     let _ = tx.send(JobDone {
                         tab_id: job.tab_id,
@@ -1498,6 +1513,15 @@ impl FoxGitApp {
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.commit_limit *= 2;
                         tab.start_history_load(Some(ctx));
+                    }
+                }
+                Action::Tool(a) => {
+                    if let Some(path) = self
+                        .tabs
+                        .get_mut(self.active)
+                        .and_then(|t| t.tools.apply(a))
+                    {
+                        self.open_repo(&path);
                     }
                 }
             }
@@ -2236,6 +2260,7 @@ impl FoxGitApp {
                             actions.push(Action::Notify(e, false));
                         }
                     }
+                    crate::repotools::repo_menu(ui, tab, actions);
                 }
                 ui.separator();
                 if ui
@@ -3156,6 +3181,7 @@ impl FoxGitApp {
                 if let Some(e) = &tab.load_error {
                     ui.colored_label(p.red, e);
                 }
+                crate::repotools::status_pills(ui, tab);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(tab.path.display().to_string()).color(p.faint));
                 });
@@ -3453,6 +3479,9 @@ impl FoxGitApp {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        if !matches!(self.dialog, Some(Dialog::Clone { .. })) {
+            self.clone_form = None;
+        }
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
@@ -3682,6 +3711,7 @@ impl FoxGitApp {
                         });
                         ui.label("Name:");
                         ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                        self.clone_form.get_or_insert_with(Default::default).ui(ui, url);
                         ok_label = "Clone";
                         ok_enabled = !url.trim().is_empty() && !name.trim().is_empty();
                     }
@@ -3995,7 +4025,17 @@ impl FoxGitApp {
         }
         if let Some((url, parent, name)) = clone {
             self.clone_parent = parent.display().to_string();
-            self.enqueue(None, parent.clone(), JobKind::Clone { url, parent, name });
+            let opts = self.clone_form.take().map(|f| f.opts).unwrap_or_default();
+            self.enqueue(
+                None,
+                parent.clone(),
+                JobKind::Clone {
+                    url,
+                    parent,
+                    name,
+                    opts,
+                },
+            );
             keep = false;
         }
         if keep {
@@ -4263,6 +4303,7 @@ impl eframe::App for FoxGitApp {
         let mut notes = Vec::new();
         for tab in &mut self.tabs {
             tab.poll_history();
+            tab.tools.poll(ctx);
             if let Some(rx) = &tab.ai_msg {
                 match rx.try_recv() {
                     Ok(Ok(msg)) => {
@@ -4418,6 +4459,7 @@ impl eframe::App for FoxGitApp {
                 views::sidebar(ui, tab, &agent_rows, &mut actions);
             }
             let tab = &mut self.tabs[active];
+            crate::submodule::hint_bar(ui, tab, &mut actions);
             match tab.view {
                 View::GitHub | View::Search => {}
                 View::History => views::history_view(ui, tab, &mut actions),
@@ -4474,6 +4516,7 @@ impl eframe::App for FoxGitApp {
         self.settings_window(&ctx, &mut more);
         if !self.show_launcher {
             if let Some(tab) = self.tabs.get_mut(self.active) {
+                crate::repotools::windows(&ctx, tab, &mut more);
                 if let Some((text, ok)) = crate::editor::window(&ctx, tab) {
                     self.notify(text, ok);
                 }

@@ -55,24 +55,24 @@ const SIDE_ROW_H: f32 = 24.0;
 const TREE_INDENT: f32 = 14.0;
 
 /// One row of the sidebar (nav item, folder, branch, tag, stash).
-struct SideRow<'a> {
-    depth: usize,
+pub(crate) struct SideRow<'a> {
+    pub(crate) depth: usize,
     /// Reserve the disclosure column (tree rows); `caret` = Some(open) for folders.
-    tree: bool,
-    caret: Option<bool>,
-    icon: &'a str,
-    icon_color: Color32,
-    label: &'a str,
-    label_color: Color32,
-    selected: bool,
+    pub(crate) tree: bool,
+    pub(crate) caret: Option<bool>,
+    pub(crate) icon: &'a str,
+    pub(crate) icon_color: Color32,
+    pub(crate) label: &'a str,
+    pub(crate) label_color: Color32,
+    pub(crate) selected: bool,
     /// Small monospace chips on the right (e.g. "↑2").
-    chips: Vec<(String, Color32)>,
+    pub(crate) chips: Vec<(String, Color32)>,
     /// Count pill on the right.
-    count: Option<usize>,
+    pub(crate) count: Option<usize>,
 }
 
 impl<'a> SideRow<'a> {
-    fn new(ui: &egui::Ui, icon: &'a str, label: &'a str) -> Self {
+    pub(crate) fn new(ui: &egui::Ui, icon: &'a str, label: &'a str) -> Self {
         let p = pal(ui);
         Self {
             depth: 0,
@@ -89,7 +89,7 @@ impl<'a> SideRow<'a> {
     }
 }
 
-fn side_row(ui: &mut egui::Ui, r: SideRow<'_>) -> egui::Response {
+pub(crate) fn side_row(ui: &mut egui::Ui, r: SideRow<'_>) -> egui::Response {
     let (rect, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), SIDE_ROW_H), Sense::click());
     if !ui.is_rect_visible(rect) {
@@ -189,7 +189,7 @@ fn side_row(ui: &mut egui::Ui, r: SideRow<'_>) -> egui::Response {
 }
 
 /// Collapsible section header ("BRANCHES 12"). Returns whether it is open.
-fn section(ui: &mut egui::Ui, title: &str, count: usize) -> bool {
+pub(crate) fn section(ui: &mut egui::Ui, title: &str, count: usize) -> bool {
     let id = egui::Id::unique(("sidebar_section", title));
     let mut open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, true));
     ui.add_space(10.0);
@@ -423,6 +423,8 @@ pub fn sidebar(
                             });
                         }
                     }
+                    crate::submodule::sidebar_section(ui, tab, actions);
+                    crate::lfs::sidebar_section(ui, tab, actions);
                     ui.add_space(12.0);
                 });
         });
@@ -2178,6 +2180,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
                                 ui.ctx().copy_text(f.path.clone());
                                 ui.close();
                             }
+                            crate::lfs::file_menu(ui, tab, &f.path, actions);
                         });
                     }
                 });
@@ -2254,6 +2257,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
                                 ui.ctx().copy_text(f.path.clone());
                                 ui.close();
                             }
+                            crate::lfs::file_menu(ui, tab, &f.path, actions);
                         });
                     }
                 });

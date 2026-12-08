@@ -235,6 +235,11 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
             },
         );
 
+    // a submodule pointer / Git LFS pointer: a summary instead of the raw lines
+    if crate::submodule::diff_panel(ui, tab, actions) || crate::lfs::diff_panel(ui, tab, actions) {
+        return;
+    }
+
     // Selection bar (line staging). Fixed height so the diff below never jumps
     // when the bar appears — the next click must land on the line under the pointer.
     if partial.is_some() {

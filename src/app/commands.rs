@@ -448,6 +448,19 @@ impl FoxGitApp {
                         self.select_tab(n);
                     }
                 }
+                "submodules" | "subdiff" | "addsub" | "lfs" | "lfsdiff" | "sparse" => {
+                    crate::repotools::demo(&mut self.tabs[i], k, arg)
+                }
+                "cloneopts" => {
+                    self.dialog = Some(super::Dialog::Clone {
+                        url: "https://github.com/acme/monorepo.git".into(),
+                        parent: self.clone_parent.clone(),
+                        name: "monorepo".into(),
+                    });
+                    self.clone_form = Some(crate::sparse::CloneForm::demo(
+                        "https://github.com/acme/monorepo.git",
+                    ));
+                }
                 _ => {}
             }
         }
