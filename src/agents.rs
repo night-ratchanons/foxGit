@@ -9,6 +9,7 @@
 
 use crate::git;
 mod checkpoint;
+pub mod panes;
 pub mod workspace;
 
 use crate::prompts::{Profile, Snippet};
@@ -645,9 +646,11 @@ struct Extra {
     exe: Option<PathBuf>,
     /// Its work goes onto this existing branch (see `PushTarget`).
     push_to: Option<PushTarget>,
+    /// Split panes (`panes.rs`).
+    panes: panes::Layout,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Pane {
     #[default]
     Chat,
@@ -693,6 +696,8 @@ pub struct SavedTask {
     fork_from: Option<String>,
     #[serde(default)]
     push_to: Option<PushTarget>,
+    #[serde(default)]
+    panes: panes::Layout,
 }
 
 /// One row of the sidebar's AGENTS section.
@@ -970,6 +975,7 @@ impl Agents {
                         pr_opened: t.pr_opened,
                         fork_from: t.fork_from,
                         push_to: t.push_to,
+                        panes: t.panes,
                         run_cmd,
                         test_cmd,
                         ..Default::default()
@@ -1031,6 +1037,7 @@ impl Agents {
                 pr_opened: t.x.pr_opened,
                 fork_from: t.x.fork_from.clone(),
                 push_to: t.x.push_to.clone(),
+                panes: t.x.panes.clone(),
             })
             .collect()
     }
@@ -2329,6 +2336,7 @@ impl Agents {
             "changes" => t.pane = Pane::Changes,
             "terminal" => t.pane = Pane::Terminal,
             "chat" => t.input = "Also cover pagination @src/orders.rs".into(),
+            "split" | "split3" => panes::demo(t, pane),
             _ => return None,
         }
         Some(single)
@@ -2633,8 +2641,14 @@ impl Agents {
 
     // ------------------------------------------------------------------ task view
 
-    /// The chat with one agent (shown in the main area of the repository tab).
+    /// The chat with one agent (shown in the main area of the repository tab), maybe split
+    /// into panes (`panes.rs`).
     pub fn task_view(&mut self, ui: &mut egui::Ui, id: u64) -> Vec<TaskAction> {
+        panes::task_view(self, ui, id)
+    }
+
+    /// One drawing of the chat: all of it, or (split) the header + first pane / another pane.
+    fn task_part(&mut self, ui: &mut egui::Ui, id: u64, part: &mut panes::Part) -> Vec<TaskAction> {
         let mut out = Vec::new();
         let ctx = self.ctx.clone();
         // what the message bar offers (read before borrowing the task)
@@ -2674,7 +2688,7 @@ impl Agents {
         // ---- header
         egui::Panel::top("agent_header")
             .frame(theme::panel(p.base, 14, 10))
-            .show(ui, |ui| {
+            .show_collapsible(ui, &mut part.first(), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(if t.mode == StartMode::Terminal {
@@ -2780,12 +2794,13 @@ impl Agents {
                         Pane::Changes => 1,
                         Pane::Terminal => 2,
                     };
-                    if theme::segmented(ui, &refs, &mut idx) {
+                    if !part.split() && theme::segmented(ui, &refs, &mut idx) {
                         t.pane = [Pane::Chat, Pane::Changes, Pane::Terminal][idx];
                         if t.pane == Pane::Changes {
                             t.review.invalidate();
                         }
                     }
+                    panes::split_menu(ui, &mut t.x.panes, &mut t.pane);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let ready = t.worktree_ready;
                         let more = ui.button("⋯").on_hover_text("More");
@@ -2908,13 +2923,18 @@ impl Agents {
                 });
             });
 
+        // ---- split view: the rest goes into this drawing's pane
+        let mut pane_ui = part.enter(ui, t);
+        let ui = &mut pane_ui;
+
         // ---- actions (+ message box in the Chat tab)
         egui::Panel::bottom("agent_input")
             .frame(theme::panel(p.mantle, 14, 10))
-            .show(ui, |ui| {
+            .show_collapsible(ui, &mut part.input(), |ui| {
                 let (files_n, commits) = t.changes;
                 ui.horizontal(|ui| {
-                    ui.label(
+                    part.status(
+                        ui,
                         RichText::new(if files_n + commits == 0 {
                             "No changes yet".to_string()
                         } else {
@@ -2922,7 +2942,7 @@ impl Agents {
                         })
                         .color(p.subtext),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    part.actions(ui, |ui| {
                         let has_work = t.worktree_ready && files_n + commits > 0;
                         ui.add_enabled_ui(!running && t.worktree_ready, |ui| {
                             if ui.button("Discard…").on_hover_text("Delete the agent's copy and its branch").clicked() {
@@ -3045,7 +3065,7 @@ impl Agents {
                         t.say(msg, &ctx);
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     // attach files
                     let r = ui.small_button("📎 Attach file").on_hover_text("Mention files so the agent reads them (@path)");
                     if r.clicked() {
@@ -4039,7 +4059,7 @@ impl Task {
                 return note;
             }
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let resume = self.kind.can_resume() && self.session.is_some();
             let label = if resume {
                 format!("▶  Continue in {}", self.kind.name())
