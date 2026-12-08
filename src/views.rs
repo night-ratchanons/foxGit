@@ -250,6 +250,36 @@ fn folder_row(
     side_row(ui, row)
 }
 
+/// A sidebar row drawn by another module's section (worktrees …), same look as the others.
+pub(crate) struct PlainRow<'a> {
+    pub depth: usize,
+    /// Some(open) = a folder row with a caret.
+    pub caret: Option<bool>,
+    pub icon: &'a str,
+    pub icon_color: Color32,
+    pub label: &'a str,
+    pub label_color: Color32,
+    pub selected: bool,
+    pub chips: Vec<(String, Color32)>,
+}
+
+pub(crate) fn plain_row(ui: &mut egui::Ui, r: PlainRow<'_>) -> egui::Response {
+    let mut row = SideRow::new(ui, r.icon, r.label);
+    row.depth = r.depth;
+    row.tree = true;
+    row.caret = r.caret;
+    row.icon_color = r.icon_color;
+    row.label_color = r.label_color;
+    row.selected = r.selected;
+    row.chips = r.chips;
+    side_row(ui, row)
+}
+
+/// A collapsible sidebar section header for another module ("WORKTREES 3").
+pub(crate) fn plain_section(ui: &mut egui::Ui, title: &str, count: usize) -> bool {
+    section(ui, title, count)
+}
+
 pub fn sidebar(
     ui: &mut egui::Ui,
     tab: &mut RepoTab,
@@ -294,6 +324,7 @@ pub fn sidebar(
                             }
                         }
                     }
+                    crate::worktree::sidebar_section(ui, tab, actions);
 
                     let remotes = tab.refs.remotes.clone();
                     let names = tab.refs.remote_names.clone();

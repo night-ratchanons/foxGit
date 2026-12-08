@@ -2230,6 +2230,7 @@ impl FoxGitApp {
                         ui.close();
                         actions.push(Action::UndoHistory);
                     }
+                    self.bw_repo_menu(ui, actions);
                 }
                 if let Some(tab) = self.tabs.get(self.active).filter(|_| !self.show_launcher) {
                     let dir = tab.path.clone();
@@ -4342,6 +4343,7 @@ impl eframe::App for FoxGitApp {
         // connected GitHub logins, for the "GitHub account" menu on remotes in the sidebar
         let logins = self.github.logins();
         ctx.data_mut(|d| d.insert_temp(views::github_logins_id(), logins));
+        self.bw_prepare(&ctx);
         if self.show_launcher || self.tabs.is_empty() {
             egui::CentralPanel::default().show(ui, |ui| self.launcher_ui(ui));
         } else {

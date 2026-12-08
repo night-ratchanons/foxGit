@@ -119,12 +119,39 @@ pub enum BranchOp {
         mode: MergeMode,
         message: Option<String>,
     },
+    /// `git worktree add`: `new_branch` = create that branch at `start` (tracking it when
+    /// `track`, e.g. a remote branch); else `start` is an existing local branch to check out.
+    AddWorktree {
+        path: String,
+        start: String,
+        new_branch: Option<String>,
+        track: bool,
+    },
+    RemoveWorktree {
+        path: String,
+        force: bool,
+    },
+    LockWorktree {
+        path: String,
+        reason: String,
+    },
+    UnlockWorktree {
+        path: String,
+    },
+    PruneWorktrees,
 }
 
 /// `a` and `a/b` can't both be refs (one would be a file, the other a folder).
 pub fn path_clash(a: &str, b: &str) -> bool {
     a.strip_prefix(b).is_some_and(|r| r.starts_with('/'))
         || b.strip_prefix(a).is_some_and(|r| r.starts_with('/'))
+}
+
+fn folder(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string())
 }
 
 impl BranchOp {
@@ -151,6 +178,11 @@ impl BranchOp {
                 MergeMode::FfOnly => format!("Fast-forward to {target}"),
                 MergeMode::Squash => format!("Squash {target}"),
             },
+            BranchOp::AddWorktree { path, .. } => format!("New worktree {}", folder(path)),
+            BranchOp::RemoveWorktree { path, .. } => format!("Remove worktree {}", folder(path)),
+            BranchOp::LockWorktree { path, .. } => format!("Lock worktree {}", folder(path)),
+            BranchOp::UnlockWorktree { path } => format!("Unlock worktree {}", folder(path)),
+            BranchOp::PruneWorktrees => "Prune worktrees".into(),
         }
     }
 
@@ -247,6 +279,41 @@ impl BranchOp {
                 c.push(target.clone());
                 vec![(c, None)]
             }
+            BranchOp::AddWorktree {
+                path,
+                start,
+                new_branch,
+                track,
+            } => {
+                let mut c = s(&["worktree", "add"]);
+                if let Some(b) = new_branch {
+                    c.push(if *track { "--track" } else { "--no-track" }.into());
+                    c.push("-b".into());
+                    c.push(b.clone());
+                }
+                c.push(path.clone());
+                c.push(start.clone());
+                vec![(c, None)]
+            }
+            BranchOp::RemoveWorktree { path, force } => {
+                let mut c = s(&["worktree", "remove"]);
+                if *force {
+                    c.push("--force".into());
+                }
+                c.push(path.clone());
+                vec![(c, None)]
+            }
+            BranchOp::LockWorktree { path, reason } => {
+                let mut c = s(&["worktree", "lock"]);
+                if !reason.trim().is_empty() {
+                    c.push("--reason".into());
+                    c.push(reason.trim().to_string());
+                }
+                c.push(path.clone());
+                vec![(c, None)]
+            }
+            BranchOp::UnlockWorktree { path } => vec![(s(&["worktree", "unlock", path]), None)],
+            BranchOp::PruneWorktrees => vec![(s(&["worktree", "prune", "-v"]), None)],
         }
     }
 
@@ -541,6 +608,78 @@ pub(crate) mod tests {
             },
         );
         assert_eq!(git_out(d, &["log", "-1", "--format=%s"]), "more");
+    }
+
+    #[test]
+    fn worktree_add_lock_remove_and_prune() {
+        let (t, _bare) = setup_with_remote();
+        let d = t.path();
+        let parent = tempfile::tempdir().unwrap();
+        let wt = parent.path().join("repo-feature");
+        let wt_s = wt.display().to_string();
+        run(
+            d,
+            BranchOp::AddWorktree {
+                path: wt_s.clone(),
+                start: "feature".into(),
+                new_branch: None,
+                track: false,
+            },
+        );
+        assert_eq!(git_out(&wt, &["branch", "--show-current"]), "feature");
+        // new branch from a remote branch, tracking it
+        let wt2 = parent.path().join("repo-hotfix");
+        run(
+            d,
+            BranchOp::AddWorktree {
+                path: wt2.display().to_string(),
+                start: "origin/main".into(),
+                new_branch: Some("hotfix/x".into()),
+                track: true,
+            },
+        );
+        assert_eq!(
+            git_out(d, &["rev-parse", "--abbrev-ref", "hotfix/x@{upstream}"]),
+            "origin/main"
+        );
+
+        run(
+            d,
+            BranchOp::LockWorktree {
+                path: wt_s.clone(),
+                reason: "on a USB disk".into(),
+            },
+        );
+        assert!(git_out(d, &["worktree", "list", "--porcelain"]).contains("locked on a USB disk"));
+        run(d, BranchOp::UnlockWorktree { path: wt_s.clone() });
+
+        // dirty: refused without --force
+        fs::write(wt.join("f.txt"), "changed\n").unwrap();
+        let out = Op::Branch(BranchOp::RemoveWorktree {
+            path: wt_s.clone(),
+            force: false,
+        })
+        .run(d);
+        assert!(!out.ok, "dirty worktree is kept");
+        run(
+            d,
+            BranchOp::RemoveWorktree {
+                path: wt_s,
+                force: true,
+            },
+        );
+        assert!(!wt.exists());
+
+        // folder deleted by hand → prune forgets it
+        fs::remove_dir_all(&wt2).unwrap();
+        run(d, BranchOp::PruneWorktrees);
+        assert_eq!(
+            git_out(d, &["worktree", "list", "--porcelain"])
+                .lines()
+                .filter(|l| l.starts_with("worktree "))
+                .count(),
+            1
+        );
     }
 
     #[test]

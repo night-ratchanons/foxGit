@@ -5,6 +5,7 @@ use super::{Action, AfterJob, Dialog, FoxGitApp, View};
 use crate::branchui::{After, Open, Out};
 use crate::git::Op;
 use eframe::egui;
+use std::path::Path;
 
 impl FoxGitApp {
     /// Protected branch patterns: Settings + the team's `.foxgit.yml`.
@@ -55,6 +56,16 @@ impl FoxGitApp {
                 );
                 None
             }
+            Action::Run(Op::Checkout(b)) => match self.bw_busy_branch(&b) {
+                Some(path) => {
+                    self.bw_open(
+                        Open::Worktree(crate::worktree::Req::Busy { branch: b, path }),
+                        ctx,
+                    );
+                    None
+                }
+                None => Some(Action::Run(Op::Checkout(b))),
+            },
             a => Some(a),
         }
     }
@@ -67,6 +78,50 @@ impl FoxGitApp {
         };
         let outs = self.bw.open(o, tab, &protected, ctx);
         self.bw_apply(outs, ctx);
+    }
+
+    /// Before the views draw: the active tab's worktrees for the sidebar (loaded on a thread,
+    /// reloaded when a job ends).
+    pub(super) fn bw_prepare(&mut self, ctx: &egui::Context) {
+        let busy = self.running.is_some();
+        if self.bw.was_busy && !busy {
+            self.bw.wt.invalidate();
+        }
+        self.bw.was_busy = busy;
+        let Some(tab) = self.tabs.get(self.active).filter(|_| !self.show_launcher) else {
+            return;
+        };
+        if !matches!(tab.view, View::History | View::FileStatus) {
+            return;
+        }
+        let list = self.bw.wt.get(&tab.path, ctx).to_vec();
+        ctx.data_mut(|d| d.insert_temp(crate::worktree::data_id(), list));
+    }
+
+    /// Checking out a branch another worktree has: explain instead of a git error.
+    fn bw_busy_branch(&self, branch: &str) -> Option<std::path::PathBuf> {
+        let tab = self.tabs.get(self.active)?;
+        if tab.repo.repo.worktrees().map_or(true, |w| w.is_empty()) && !tab.repo.repo.is_worktree()
+        {
+            return None;
+        }
+        let list = crate::worktree::list(&tab.path, None, false).ok()?;
+        crate::worktree::checked_out_elsewhere(&list, &tab.path, branch).map(|w| w.path.clone())
+    }
+
+    /// Entries in the toolbar's Repository menu (a repository tab is open).
+    pub(super) fn bw_repo_menu(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.separator();
+        if ui
+            .button("New worktree…")
+            .on_hover_text("Check out another branch in its own folder")
+            .clicked()
+        {
+            ui.close();
+            actions.push(Action::Branch(Open::Worktree(crate::worktree::Req::New(
+                None,
+            ))));
+        }
     }
 
     /// The dialogs and windows, once a frame.
@@ -87,6 +142,24 @@ impl FoxGitApp {
                         self.enqueue_then(Some(id), dir, op, AfterJob::Branch(after));
                     }
                 }
+                Out::ThenIn(dir, op, after) => {
+                    let id = self
+                        .tabs
+                        .iter()
+                        .find(|t| crate::worktree::same_path(&t.path, &dir))
+                        .map(|t| t.id);
+                    self.enqueue_then(id, dir, op, AfterJob::Branch(after));
+                }
+                Out::OpenTab(p) => self.bw_open_tab(&p),
+                Out::CloseTab(p) => {
+                    if let Some(i) = self
+                        .tabs
+                        .iter()
+                        .position(|t| crate::worktree::same_path(&t.path, &p))
+                    {
+                        self.close_tab(i);
+                    }
+                }
                 Out::Jump(oid) => {
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.view = View::History;
@@ -105,9 +178,26 @@ impl FoxGitApp {
         }
     }
 
+    /// Switch to the tab of `path`, or open it.
+    fn bw_open_tab(&mut self, path: &Path) {
+        let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let want = canon(path);
+        match self.tabs.iter().position(|t| canon(&t.path) == want) {
+            Some(i) => self.select_tab(i),
+            None => self.open_repo(path),
+        }
+    }
+
     /// A job started with `Out::Then` finished.
-    pub(super) fn bw_after(&mut self, a: After, _ok: bool) {
+    pub(super) fn bw_after(&mut self, a: After, ok: bool) {
         match a {
+            After::OpenTab(p) => {
+                self.bw.wt.invalidate();
+                if ok && p.exists() {
+                    self.bw_open_tab(&p);
+                }
+            }
+            After::Worktrees => self.bw.wt.invalidate(),
             // also after a conflict: the message is still worth having
             After::SquashMsg {
                 repo,
@@ -191,6 +281,40 @@ impl FoxGitApp {
                     title: format!("Merge branch '{arg}'"),
                 };
                 self.bw_apply(vec![Out::Then(op, after)], ctx);
+                return true;
+            }
+            // worktrees = History with the WORKTREES section (agent group open with `:agents`)
+            "worktrees" => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.view = View::History;
+                    if arg == "agents" {
+                        let id = egui::Id::unique((
+                            "bw_agent_worktrees",
+                            tab.path.display().to_string(),
+                        ));
+                        ctx.data_mut(|d| d.insert_persisted(id, true));
+                    }
+                }
+                return true;
+            }
+            "newworktree" => Open::Worktree(crate::worktree::Req::New(
+                Some(arg).filter(|a| !a.is_empty()).map(String::from),
+            )),
+            // removeworktree:<folder name> / lockworktree:<folder name> (next to the repo)
+            "removeworktree" | "lockworktree" => {
+                let Some(tab) = self.tabs.get(self.active) else {
+                    return true;
+                };
+                let path = tab.path.parent().unwrap_or(&tab.path).join(arg);
+                Open::Worktree(if k == "removeworktree" {
+                    crate::worktree::Req::Remove(path)
+                } else {
+                    crate::worktree::Req::Lock(path)
+                })
+            }
+            // busybranch:<branch> = check it out (it's in another worktree)
+            "busybranch" => {
+                self.apply_actions(vec![Action::Run(Op::Checkout(arg.into()))], ctx);
                 return true;
             }
             "deleteremote" => {

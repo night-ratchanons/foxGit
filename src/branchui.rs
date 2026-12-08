@@ -30,6 +30,8 @@ pub enum Open {
     NewTag {
         commit: String,
     },
+    /// Open this folder as a tab (or switch to it).
+    Tab(PathBuf),
     /// The Merge dialog for merging this branch / tag / commit into HEAD.
     Merge(String),
     /// A cherry-pick / revert / rebase confirmation, with the conflict pre-check added.
@@ -39,11 +41,17 @@ pub enum Open {
         op: Op,
         danger: bool,
     },
+    /// Worktree manager: New worktree…, lock, remove … (`worktree`).
+    Worktree(crate::worktree::Req),
 }
 
 /// Bookkeeping when a job of this module finishes (`AfterJob::Branch`).
 #[derive(Clone, Debug)]
 pub enum After {
+    /// Open the folder as a tab (a new worktree).
+    OpenTab(PathBuf),
+    /// Worktrees changed: reload the list.
+    Worktrees,
     /// A squash merge ran in `repo`: put `message` (else one made from git's SQUASH_MSG, with
     /// `title` as its summary) in the commit box.
     SquashMsg {
@@ -59,6 +67,11 @@ pub enum Out {
     Act(Action),
     /// Run this, then the follow-up (only when it succeeds, unless the follow-up says so).
     Then(Op, After),
+    /// [`Out::Then`], in this folder (not the active tab's).
+    ThenIn(PathBuf, Op, After),
+    OpenTab(PathBuf),
+    /// Close the tab showing this folder (a worktree about to be removed).
+    CloseTab(PathBuf),
     /// Show this commit in History.
     Jump(git2::Oid),
 }
@@ -171,6 +184,17 @@ pub fn local_branch_menu(
         })));
         ui.close();
     }
+    if ui
+        .add_enabled(!b.is_head, egui::Button::new("Check out in new worktree…"))
+        .on_hover_text("Its own folder, so you can work on it next to this branch")
+        .on_disabled_hover_text("It's checked out here — a branch can be in one worktree only")
+        .clicked()
+    {
+        actions.push(Action::Branch(Open::Worktree(crate::worktree::Req::New(
+            Some(b.name.clone()),
+        ))));
+        ui.close();
+    }
 }
 
 fn push_op(local: &str, remote: &str, theirs: &str, set_upstream: bool) -> Op {
@@ -197,6 +221,12 @@ pub fn remote_branch_menu(
         .clicked()
     {
         actions.push(Action::Branch(Open::CheckoutAs(rb.name.clone())));
+        ui.close();
+    }
+    if ui.button("Check out in new worktree…").clicked() {
+        actions.push(Action::Branch(Open::Worktree(crate::worktree::Req::New(
+            Some(rb.name.clone()),
+        ))));
         ui.close();
     }
     ui.separator();
@@ -509,12 +539,17 @@ enum Dlg {
         what: &'static str,
         check: Pending,
     },
+    Worktree(crate::worktree::Dlg),
 }
 
 #[derive(Default)]
 pub struct BranchUi {
     dialog: Option<Dlg>,
     tag: Option<Result<TagInfo, String>>,
+    /// Worktree lists per repository (sidebar).
+    pub wt: crate::worktree::Cache,
+    /// A job was running last frame (one ending → reload worktree states).
+    pub was_busy: bool,
 }
 
 impl BranchUi {
@@ -630,6 +665,14 @@ impl BranchUi {
                     push: false,
                     remote: default_remote(tab).unwrap_or_default(),
                 });
+            }
+            Open::Tab(p) => return vec![Out::OpenTab(p)],
+            Open::Worktree(r) => {
+                let (d, outs) = crate::worktree::open(r, tab);
+                if let Some(d) = d {
+                    self.dialog = Some(Dlg::Worktree(d));
+                }
+                return outs;
             }
             Open::Merge(target) => {
                 let current = tab
@@ -931,7 +974,7 @@ pub fn commands_box(ui: &mut egui::Ui, commands: &[String]) {
         });
 }
 
-fn hint(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+pub fn hint(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap());
 }
 
@@ -1115,6 +1158,7 @@ fn dialog_ui(ctx: &egui::Context, dlg: &mut Dlg, tab: &RepoTab, out: &mut Vec<Ou
             }
             !(ok || cancel)
         }),
+        Dlg::Worktree(d) => crate::worktree::dialog(ctx, d, tab, out),
         Dlg::Merge {
             target,
             label,

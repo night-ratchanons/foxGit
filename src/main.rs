@@ -41,6 +41,7 @@ mod update;
 mod views;
 mod watch;
 mod wordiff;
+mod worktree;
 
 use eframe::egui;
 
