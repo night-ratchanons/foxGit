@@ -1828,6 +1828,7 @@ fn commit_details(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action
                             });
                         ui.add_space(6.0);
                         ui.label(RichText::new(c.message.trim_end()).strong());
+                        crate::linear::issue_links(ui, &c.message);
                         ui.separator();
                     } else {
                         // Stash or a commit outside the loaded range

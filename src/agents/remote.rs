@@ -3,7 +3,7 @@
 
 use super::{AgentKind, Agents, NewTask, StartMode, Status};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// An agent by its program or display name ("claude", "Claude Code", "codex" …).
 pub fn kind_by_name(name: &str) -> Option<AgentKind> {
@@ -110,9 +110,69 @@ pub fn list(a: &Agents) -> Value {
     )
 }
 
+/// A branch for the next chat started on `repo` whose first message mentions `key` — Linear's
+/// `branchName` for "Ask an agent" (the New chat dialog may still change the message).
+pub struct BranchHint {
+    pub repo: PathBuf,
+    pub key: String,
+    pub branch: String,
+}
+
+impl Agents {
+    pub fn hint_branch(&mut self, repo: &Path, key: &str, branch: &str) {
+        self.branch_hint = Some(BranchHint {
+            repo: repo.to_path_buf(),
+            key: key.to_string(),
+            branch: branch.to_string(),
+        });
+    }
+
+    /// The branch for a new chat: the hint's, when it is for this one (and free).
+    pub(super) fn hinted_branch(&mut self, repo: &Path, prompt: &str) -> Option<String> {
+        let h = self
+            .branch_hint
+            .take_if(|h| h.repo == repo && !h.key.is_empty() && prompt.contains(&h.key))?;
+        crate::linear::valid_branch(&h.branch).then(|| crate::linear::free_branch(repo, &h.branch))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_branch_hint_is_used_once_for_its_issue_only() {
+        let t = tempfile::tempdir().unwrap();
+        git2::Repository::init(t.path()).unwrap();
+        let ctx = eframe::egui::Context::default();
+        let mut a = Agents::new(
+            &ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            Default::default(),
+            Vec::new(),
+        );
+        a.hint_branch(t.path(), "ENG-12", "mali/eng-12-fix-login");
+        assert_eq!(
+            a.hinted_branch(Path::new("/elsewhere"), "Resolve ENG-12"),
+            None
+        );
+        assert_eq!(a.hinted_branch(t.path(), "an automation's prompt"), None);
+        assert_eq!(
+            a.hinted_branch(t.path(), "Resolve Linear issue ENG-12: Fix login")
+                .as_deref(),
+            Some("mali/eng-12-fix-login")
+        );
+        assert_eq!(
+            a.hinted_branch(t.path(), "Resolve Linear issue ENG-12"),
+            None,
+            "used up"
+        );
+        a.hint_branch(t.path(), "ENG-13", "bad branch name");
+        assert_eq!(a.hinted_branch(t.path(), "ENG-13"), None);
+    }
 
     #[test]
     fn agents_by_name() {

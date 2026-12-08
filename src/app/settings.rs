@@ -202,6 +202,9 @@ impl FoxGitApp {
                 heading(ui, "COMMAND-LINE TOOL");
                 crate::cli::settings_ui(ui);
 
+                heading(ui, "INTEGRATIONS");
+                self.linear.settings_ui(ui);
+
                 heading(ui, "SAFETY");
                 egui::Grid::new("settings_grid_g")
                     .num_columns(2)

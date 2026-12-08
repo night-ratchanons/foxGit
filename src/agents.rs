@@ -908,6 +908,8 @@ pub struct Agents {
     installed: Option<(Instant, Vec<(AgentKind, bool)>)>,
     /// Scheduled agent runs (`automations.rs`).
     pub auto: automations::Automations,
+    /// Branch name for the next chat of an issue (Linear's `branchName`, `remote.rs`).
+    branch_hint: Option<remote::BranchHint>,
 }
 
 impl Agents {
@@ -1009,6 +1011,7 @@ impl Agents {
             opened: None,
             installed: None,
             auto: Default::default(),
+            branch_hint: None,
             worktree_root: eframe::storage_dir(crate::APP_NAME)
                 .unwrap_or_else(std::env::temp_dir)
                 .join("worktrees"),
@@ -2385,13 +2388,16 @@ impl Agents {
                 copy: cfg.copy.clone(),
                 cmd: cfg.setup.clone(),
             });
+        let branch = self
+            .hinted_branch(&f.repo, &f.prompt)
+            .unwrap_or_else(|| format!("agent/{slug}"));
         let mut task = Task {
             id,
             kind: f.kind,
             title,
             repo: f.repo,
             worktree,
-            branch: format!("agent/{slug}"),
+            branch,
             base: f.base,
             run_commands: f.run_commands,
             status: Status::Running,

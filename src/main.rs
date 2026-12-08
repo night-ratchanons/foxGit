@@ -21,6 +21,7 @@ mod guard;
 mod hub;
 mod inbox;
 mod instance;
+mod linear;
 mod markdown;
 mod palette;
 mod prform;

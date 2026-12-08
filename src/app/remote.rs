@@ -1,13 +1,66 @@
-//! Answers to the `foxgit` command-line tool (`cli.rs`): requests arrive from the
-//! single-instance listener and are answered between frames, from `logic()`.
+//! Work that comes from outside the window: answers to the `foxgit` command-line tool
+//! (`cli.rs` — requests arrive from the single-instance listener and are answered between
+//! frames, from `logic()`), and Linear's "Ask an agent" (`linear.rs`).
 
 use super::{Action, FoxGitApp, View};
 use crate::cli::{Reply, Request};
 use eframe::egui;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 impl FoxGitApp {
+    /// Open projects for Linear's "Ask an agent" (the active tab first).
+    pub(super) fn linear_repos(&self) -> Vec<(PathBuf, String)> {
+        let mut v: Vec<(PathBuf, String)> = self
+            .tabs
+            .iter()
+            .map(|t| (t.path.clone(), t.name.clone()))
+            .collect();
+        if self.active < v.len() {
+            let a = v.remove(self.active);
+            v.insert(0, a);
+        }
+        v
+    }
+
+    /// Linear → ✨ Ask an agent: the New chat dialog in that repository's tab, with the issue
+    /// as the first message and Linear's branch name for the chat's branch.
+    pub(super) fn apply_linear_events(&mut self, events: Vec<crate::linear::Event>) {
+        for e in events {
+            let crate::linear::Event::AskAgent {
+                repo,
+                prompt,
+                identifier,
+                branch,
+            } = e;
+            let Some(i) = self.tabs.iter().position(|t| t.path == repo) else {
+                self.notify("Open the repository as a tab first".into(), false);
+                continue;
+            };
+            self.select_tab(i);
+            let tab = &mut self.tabs[i];
+            if tab.repo.is_head_unborn() {
+                self.notify(
+                    "Make a first commit before starting an agent — it works on a copy of your branch".into(),
+                    false,
+                );
+                continue;
+            }
+            tab.view = View::Agents;
+            let base = if tab.refs.head_detached {
+                tab.refs
+                    .head_oid
+                    .map(|o| o.to_string())
+                    .unwrap_or_else(|| "HEAD".into())
+            } else {
+                tab.refs.head_name.clone().unwrap_or_else(|| "HEAD".into())
+            };
+            let (path, name) = (tab.path.clone(), tab.name.clone());
+            self.agents.open_new(&path, &name, &base, &prompt);
+            self.agents.hint_branch(&path, &identifier, &branch);
+        }
+    }
+
     /// Answer the CLI requests that came in since the last frame.
     pub(super) fn serve_cli(&mut self, ctx: &egui::Context) {
         for p in crate::cli::take_pending() {

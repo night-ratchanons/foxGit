@@ -567,6 +567,9 @@ struct Saved {
     /// Scheduled agent runs.
     #[serde(default)]
     automations: Vec<agents::automations::Automation>,
+    /// Connected Linear account (its API key lives in the keychain).
+    #[serde(default)]
+    linear: Option<String>,
 }
 
 /// Result of looking for `git` at startup.
@@ -665,6 +668,7 @@ pub struct FoxGitApp {
     agents: agents::Agents,
     hub: hub::Hub,
     inbox: crate::inbox::Inbox,
+    linear: crate::linear::Linear,
     palette: crate::palette::Palette,
     settings: settings::SettingsState,
     editor_pref: Option<String>,
@@ -789,6 +793,7 @@ impl FoxGitApp {
             ),
             hub: hub::Hub::new(&cc.egui_ctx),
             inbox: crate::inbox::Inbox::default(),
+            linear: crate::linear::Linear::new(&cc.egui_ctx, saved.linear.clone()),
             palette: Default::default(),
             settings: Default::default(),
             editor_pref: saved.editor.clone(),
@@ -2916,6 +2921,7 @@ impl FoxGitApp {
         let mut remote_events = Vec::new();
         let mut dash_events = Vec::new();
         let mut inbox_events = Vec::new();
+        let linear_repos = self.linear_repos();
         let dash = (self.launcher.mode == LauncherMode::Overview).then(|| self.dashboard_cards());
         let inbox_count = self.inbox.review_count();
         #[allow(unused_mut)]
@@ -2927,6 +2933,7 @@ impl FoxGitApp {
         let github = std::cell::RefCell::new(&mut self.github);
         let projects = &self.projects;
         let inbox = &mut self.inbox;
+        let (linear, mut linear_events) = (&mut self.linear, Vec::new());
         let events = tabs::launcher(
             ui,
             &mut self.launcher,
@@ -2943,6 +2950,9 @@ impl FoxGitApp {
                     }
                 },
                 inbox: &mut |ui| {
+                    if crate::linear::inbox_switch(ui) {
+                        return linear_events.extend(linear.ui(ui, &linear_repos));
+                    }
                     let mut local =
                         |slug: &str| github.borrow_mut().local_path(slug, projects).is_some();
                     inbox_events.extend(inbox.ui(ui, signed_in, &mut local));
@@ -2950,6 +2960,7 @@ impl FoxGitApp {
                 inbox_count,
             },
         );
+        self.apply_linear_events(linear_events);
         for e in inbox_events {
             match e {
                 crate::inbox::Event::Open {
@@ -4253,6 +4264,9 @@ impl eframe::App for FoxGitApp {
         for (text, ok) in self.hub.poll() {
             self.notify(text, ok);
         }
+        for (text, ok) in self.linear.poll() {
+            self.notify(text, ok);
+        }
         let tokens = self.github.tokens();
         for text in self.inbox.tick(ctx, &tokens) {
             os_notify(ctx, "Review requested", &text);
@@ -4543,6 +4557,7 @@ impl eframe::App for FoxGitApp {
             agent_drafts: self.agents.drafts.clone(),
             auto_update: Some(self.auto_update),
             automations: self.agents.auto.list.clone(),
+            linear: self.linear.account.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
