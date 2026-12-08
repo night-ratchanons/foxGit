@@ -629,7 +629,8 @@ pub fn ref_menu(ui: &mut egui::Ui, tab: &RepoTab, full: &str, out: &mut Option<V
             ui.close();
         }
     }
-    if tab.hist.active() && ui.button("Show all branches").clicked() {
+    let narrowed = !p.hidden.is_empty() || p.solo.is_some() || p.current_only;
+    if narrowed && ui.button("Show all branches").clicked() {
         *out = Some(Vis::ShowAll);
         ui.close();
     }
@@ -871,6 +872,14 @@ fn prune(tab: &mut RepoTab, ctx: &egui::Context) {
     let p = &tab.hist.prefs;
     let solo_gone = p.solo.as_deref().is_some_and(|s| !exists(s));
     let pin_gone = p.pinned.as_deref().is_some_and(|s| !exists(s));
+    // a deleted branch's eye shouldn't hide a new branch of the same name later
+    let stale: Vec<String> = p.hidden.iter().filter(|h| !exists(h)).cloned().collect();
+    if !stale.is_empty() {
+        for s in &stale {
+            tab.hist.prefs.hidden.remove(s);
+        }
+        remember(&tab.path, &tab.hist.prefs);
+    }
     if solo_gone || pin_gone {
         let p = &mut tab.hist.prefs;
         if solo_gone {
