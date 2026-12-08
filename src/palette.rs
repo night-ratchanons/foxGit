@@ -35,6 +35,7 @@ pub enum Cmd {
     OpenTerminalApp,
     Reveal,
     Dashboard,
+    Compare,
 }
 
 #[derive(Clone)]

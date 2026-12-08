@@ -46,13 +46,27 @@ fn tree_entry(tree: &git2::Tree, path: &str) -> Option<Oid> {
     tree.get_path(Path::new(path)).ok().map(|e| e.id())
 }
 
-/// Commits that changed `path`, newest first, following renames.
+/// Commits that changed `path` up to HEAD.
+#[cfg(test)]
 pub fn file_log(repo: &Repository, path: &str) -> Result<Vec<FileCommit>, String> {
+    file_log_from(repo, path, None)
+}
+
+/// Commits that changed `path`, newest first, following renames; walked from commit `start`
+/// (None = HEAD).
+pub fn file_log_from(
+    repo: &Repository,
+    path: &str,
+    start: Option<Oid>,
+) -> Result<Vec<FileCommit>, String> {
     let e = |e: git2::Error| e.message().to_string();
     let mut walk = repo.revwalk().map_err(e)?;
     walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
         .map_err(e)?;
-    walk.push_head().map_err(e)?;
+    match start {
+        Some(oid) => walk.push(oid).map_err(e)?,
+        None => walk.push_head().map_err(e)?,
+    }
     let mut path = path.to_string();
     let mut out = Vec::new();
     for oid in walk.flatten().take(MAX_WALK) {
@@ -118,19 +132,35 @@ fn renamed_from(repo: &Repository, c: &git2::Commit, path: &str) -> Option<Strin
 }
 
 /// Blame of `path` at HEAD.
+#[cfg(test)]
 pub fn blame(repo: &Repository, path: &str) -> Result<Blame, String> {
+    blame_at(repo, path, None)
+}
+
+/// Blame of `path` as it was in commit `rev` (None = HEAD).
+pub fn blame_at(repo: &Repository, path: &str, rev: Option<Oid>) -> Result<Blame, String> {
     let e = |e: git2::Error| e.message().to_string();
-    let head = repo.head().and_then(|h| h.peel_to_tree()).map_err(e)?;
-    let entry = head
-        .get_path(Path::new(path))
-        .map_err(|_| format!("{path} isn't in the last commit yet"))?;
+    let head = match rev {
+        Some(oid) => repo.find_commit(oid).and_then(|c| c.tree()).map_err(e)?,
+        None => repo.head().and_then(|h| h.peel_to_tree()).map_err(e)?,
+    };
+    let entry = head.get_path(Path::new(path)).map_err(|_| match rev {
+        Some(oid) => format!("{path} isn't in {}", &oid.to_string()[..7]),
+        None => format!("{path} isn't in the last commit yet"),
+    })?;
     let blob = repo.find_blob(entry.id()).map_err(e)?;
     if blob.is_binary() {
         return Err("A binary file has no lines to blame.".into());
     }
     let text = String::from_utf8_lossy(blob.content());
     let lines: Vec<String> = text.lines().map(String::from).collect();
-    let b = repo.blame_file(Path::new(path), None).map_err(e)?;
+    let mut opts = git2::BlameOptions::new();
+    if let Some(oid) = rev {
+        opts.newest_commit(oid);
+    }
+    let b = repo
+        .blame_file(Path::new(path), Some(&mut opts))
+        .map_err(e)?;
     let mut out = Blame {
         line_hunk: vec![0; lines.len()],
         lines,
@@ -182,7 +212,7 @@ fn load<T: Send + 'static>(
     repo: &Path,
     path: &str,
     ctx: &egui::Context,
-    f: fn(&Repository, &str) -> Result<T, String>,
+    f: impl FnOnce(&Repository, &str) -> Result<T, String> + Send + 'static,
 ) -> State<T> {
     let (tx, rx) = channel();
     let (repo, path, ctx) = (repo.to_path_buf(), path.to_string(), ctx.clone());
@@ -199,6 +229,10 @@ fn load<T: Send + 'static>(
 pub struct FileHistory {
     pub repo: PathBuf,
     path: String,
+    /// History / blame as of this commit (None = HEAD).
+    rev: Option<Oid>,
+    /// Restore / save requests from the commit menu, for the app.
+    pub out: Vec<crate::restore::Out>,
     blame_tab: bool,
     log: State<Vec<FileCommit>>,
     blame: Option<State<Blame>>,
@@ -209,24 +243,41 @@ pub struct FileHistory {
 
 impl FileHistory {
     pub fn open(repo: &Path, path: &str, blame_tab: bool, ctx: &egui::Context) -> Self {
+        Self::open_at(repo, path, blame_tab, None, ctx)
+    }
+
+    /// History / blame of `path` as of commit `rev` (None = HEAD).
+    pub fn open_at(
+        repo: &Path,
+        path: &str,
+        blame_tab: bool,
+        rev: Option<Oid>,
+        ctx: &egui::Context,
+    ) -> Self {
         let mut s = Self {
             repo: repo.to_path_buf(),
             path: path.to_string(),
+            rev,
+            out: Vec::new(),
             blame_tab,
-            log: load(repo, path, ctx, file_log),
+            log: load(repo, path, ctx, move |r, p| file_log_from(r, p, rev)),
             blame: None,
             selected: Some(0),
             diff: None,
             open: true,
         };
         if blame_tab {
-            s.blame = Some(load(repo, path, ctx, blame));
+            s.blame = Some(load(repo, path, ctx, move |r, p| blame_at(r, p, rev)));
         }
         s
     }
 
     pub fn is_for(&self, path: &str) -> bool {
-        self.path == path
+        self.is_for_at(path, None)
+    }
+
+    pub fn is_for_at(&self, path: &str, rev: Option<Oid>) -> bool {
+        self.path == path && self.rev == rev
     }
 
     /// `false` when closed.
@@ -243,8 +294,14 @@ impl FileHistory {
             .next()
             .unwrap_or(&self.path)
             .to_string();
-        egui::Window::new(format!("{name} — history"))
-            .id(egui::Id::unique(("filehist", &self.repo, &self.path)))
+        let at = self
+            .rev
+            .map(|o| format!(" at {}", &o.to_string()[..7]))
+            .unwrap_or_default();
+        egui::Window::new(format!("{name} — history{at}"))
+            .id(egui::Id::unique((
+                "filehist", &self.repo, &self.path, self.rev,
+            )))
             .open(&mut open)
             .default_size([1000.0, 640.0])
             .collapsible(false)
@@ -254,7 +311,10 @@ impl FileHistory {
                     if theme::segmented(ui, &["History", "Blame"], &mut idx) {
                         self.blame_tab = idx == 1;
                         if self.blame_tab && self.blame.is_none() {
-                            self.blame = Some(load(&self.repo, &self.path, ctx, blame));
+                            let rev = self.rev;
+                            self.blame = Some(load(&self.repo, &self.path, ctx, move |r, p| {
+                                blame_at(r, p, rev)
+                            }));
                         }
                     }
                     ui.label(RichText::new(&self.path).monospace().color(p.subtext));
@@ -288,6 +348,7 @@ impl FileHistory {
         }
         let now = chrono::Utc::now().timestamp();
         let mut pick = None;
+        let mut menu_req = None;
         egui::Panel::left(egui::Id::unique(("filehist_list", &self.path)))
             .resizable(true)
             .default_size(340.0)
@@ -345,10 +406,22 @@ impl FileHistory {
                             if resp.clicked() {
                                 pick = Some(i);
                             }
+                            resp.context_menu(|ui| {
+                                let Ok(repo) = Repository::open(&self.repo) else {
+                                    return;
+                                };
+                                let renamed = (c.path != self.path).then_some(self.path.as_str());
+                                menu_req =
+                                    crate::restore::file_menu(ui, &repo, c.oid, &c.path, renamed);
+                            });
                         }
                     },
                 );
             });
+        if let Some(r) = menu_req {
+            self.out
+                .push(crate::restore::Out::File(self.repo.clone(), r));
+        }
         if let Some(i) = pick {
             self.selected = Some(i);
         }
@@ -498,7 +571,8 @@ impl FileHistory {
     }
 }
 
-fn diff_rows(ui: &mut egui::Ui, d: &FileDiff, p: &theme::Palette) {
+/// Read-only diff rows (line numbers, +/− tint), virtualized. Also used by Compare.
+pub fn diff_rows(ui: &mut egui::Ui, d: &FileDiff, p: &theme::Palette) {
     if d.binary {
         ui.label(RichText::new("Binary file").color(p.faint));
         return;
@@ -555,7 +629,7 @@ fn short(s: &str, n: usize) -> String {
     format!("{c:<n$}")
 }
 
-fn ago(secs: i64) -> String {
+pub fn ago(secs: i64) -> String {
     match secs.max(0) {
         0..=3599 => format!("{}m", secs.max(0) / 60),
         s @ 3600..=86_399 => format!("{}h", s / 3600),
@@ -620,5 +694,16 @@ mod tests {
         assert_eq!(who(0), "Ann");
         assert_eq!(b.hunks[b.line_hunk[1]].subject, "shout two");
         assert!(blame(&repo, "nope.txt").is_err());
+
+        // as of an older commit (Browse at a commit → History / Blame)
+        let rename = log[1].oid;
+        assert_eq!(
+            file_log_from(&repo, "new.txt", Some(rename)).unwrap().len(),
+            2
+        );
+        let b = blame_at(&repo, "new.txt", Some(rename)).unwrap();
+        assert_eq!(b.lines[1], "two");
+        assert_eq!(b.hunks[b.line_hunk[1]].author, "Ann");
+        assert!(blame_at(&repo, "new.txt", Some(log[2].oid)).is_err());
     }
 }
