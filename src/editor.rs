@@ -17,6 +17,8 @@ pub struct EditState {
     focus: bool,
     /// The ✕ was clicked once with unsaved edits.
     warned: bool,
+    /// Syntax colours of the buffer (computed on a thread).
+    hl: crate::highlight::TextHl,
 }
 
 impl EditState {
@@ -37,6 +39,7 @@ impl EditState {
             text,
             focus: true,
             warned: false,
+            hl: crate::highlight::TextHl::new(path),
         })
     }
 
@@ -108,12 +111,18 @@ pub fn window(ctx: &egui::Context, tab: &mut RepoTab) -> Option<(String, bool)> 
             });
             ui.add_space(4.0);
             egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                let hl = &mut st.hl;
+                let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                    let font = egui::TextStyle::Monospace.resolve(ui.style());
+                    hl.layout(ui, buf.as_str(), font, wrap)
+                };
                 let r = ui.add(
                     egui::TextEdit::multiline(&mut st.text)
                         .code_editor()
                         .desired_width(f32::INFINITY)
                         .desired_rows(30)
-                        .lock_focus(true),
+                        .lock_focus(true)
+                        .layouter(&mut layouter),
                 );
                 if st.focus {
                     r.request_focus();

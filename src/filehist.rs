@@ -40,6 +40,8 @@ pub struct Blame {
     /// Per line: index into `hunks`.
     pub line_hunk: Vec<usize>,
     pub hunks: Vec<BlameHunk>,
+    /// Syntax colours per line (empty when off / unknown language).
+    pub syntax: Vec<crate::highlight::LineSpans>,
 }
 
 fn tree_entry(tree: &git2::Tree, path: &str) -> Option<Oid> {
@@ -134,7 +136,7 @@ pub fn blame(repo: &Repository, path: &str) -> Result<Blame, String> {
     let mut out = Blame {
         line_hunk: vec![0; lines.len()],
         lines,
-        hunks: Vec::new(),
+        ..Default::default()
     };
     for h in b.iter() {
         let oid = h.final_commit_id();
@@ -161,6 +163,13 @@ pub fn blame(repo: &Repository, path: &str) -> Result<Blame, String> {
         }
     }
     Ok(out)
+}
+
+/// [`blame`] with syntax colours (on the loading thread).
+fn blame_colored(repo: &Repository, path: &str) -> Result<Blame, String> {
+    let mut b = blame(repo, path)?;
+    b.syntax = crate::highlight::text_lines(path, &b.lines);
+    Ok(b)
 }
 
 enum State<T> {
@@ -220,7 +229,7 @@ impl FileHistory {
             open: true,
         };
         if blame_tab {
-            s.blame = Some(load(repo, path, ctx, blame));
+            s.blame = Some(load(repo, path, ctx, blame_colored));
         }
         s
     }
@@ -254,7 +263,7 @@ impl FileHistory {
                     if theme::segmented(ui, &["History", "Blame"], &mut idx) {
                         self.blame_tab = idx == 1;
                         if self.blame_tab && self.blame.is_none() {
-                            self.blame = Some(load(&self.repo, &self.path, ctx, blame));
+                            self.blame = Some(load(&self.repo, &self.path, ctx, blame_colored));
                         }
                     }
                     ui.label(RichText::new(&self.path).monospace().color(p.subtext));
@@ -355,19 +364,19 @@ impl FileHistory {
         let Some(c) = self.selected.and_then(|i| list.get(i)).cloned() else {
             return;
         };
-        if self.diff.as_ref().is_none_or(|(o, _)| *o != c.oid) {
+        let target = DiffTarget::Commit {
+            oid: c.oid,
+            path: c.path.clone(),
+        };
+        let ws = crate::diffopts::get().ignore_ws;
+        let stale = self
+            .diff
+            .as_ref()
+            .is_none_or(|(o, d)| *o != c.oid || d.as_ref().is_ok_and(|d| d.ignore_ws != ws));
+        if stale {
             let d = Repo::open(&self.repo)
                 .map_err(|e| e.to_string())
-                .and_then(|r| {
-                    r.diff(
-                        &DiffTarget::Commit {
-                            oid: c.oid,
-                            path: c.path.clone(),
-                        },
-                        3,
-                    )
-                    .map_err(|e| e.to_string())
-                });
+                .and_then(|r| r.diff_with(&target, 3, ws).map_err(|e| e.to_string()));
             self.diff = Some((c.oid, d));
         }
         egui::CentralPanel::default().show(ui, |ui| {
@@ -380,10 +389,26 @@ impl FileHistory {
                 {
                     ui.ctx().copy_text(c.oid.to_string());
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    crate::diffopts::header_controls(ui);
+                });
             });
             ui.add_space(4.0);
             match self.diff.as_ref().map(|d| &d.1) {
-                Some(Ok(d)) => diff_rows(ui, d, p),
+                Some(Ok(d)) => {
+                    let syn = crate::highlight::for_diff(ui.ctx(), &self.repo, &target, d);
+                    if crate::diffopts::get().split {
+                        crate::splitdiff::show(
+                            ui,
+                            ("filehist", &self.path),
+                            d,
+                            syn.as_deref(),
+                            None,
+                        );
+                    } else {
+                        diff_rows(ui, d, p, syn.as_deref());
+                    }
+                }
                 Some(Err(e)) => {
                     ui.label(RichText::new(e).color(p.red));
                 }
@@ -411,6 +436,8 @@ impl FileHistory {
         let oldest = b.hunks.iter().map(|h| h.when).min().unwrap_or(now);
         let span = (now - oldest).max(1) as f32;
         let digits = b.lines.len().to_string().len() as f32;
+        let look = crate::codeline::Look::new(p, FontId::monospace(12.0));
+        let syntax_on = crate::diffopts::get().syntax;
         let mut jump: Option<Oid> = None;
         egui::ScrollArea::both().auto_shrink(false).show_rows(
             ui,
@@ -467,12 +494,24 @@ impl FileHistory {
                         FontId::monospace(11.0),
                         p.faint,
                     );
-                    painter.text(
-                        pos2(rect.left() + gutter + 18.0 + digits * 7.5, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        b.lines[i].replace('\t', "    "),
-                        FontId::monospace(12.0),
-                        p.text,
+                    crate::codeline::paint(
+                        &painter,
+                        rect,
+                        rect.left() + gutter + 18.0 + digits * 7.5,
+                        &crate::codeline::Line {
+                            prefix: "",
+                            text: &b.lines[i],
+                            cr: false,
+                            words: &[],
+                            word_fill: Color32::TRANSPARENT,
+                            spans: b
+                                .syntax
+                                .get(i)
+                                .and_then(|s| s.as_deref())
+                                .filter(|_| syntax_on),
+                            base: p.text,
+                        },
+                        &look,
                     );
                     let resp = resp.on_hover_text(format!(
                         "{}\n{} · {}\n{}",
@@ -498,25 +537,41 @@ impl FileHistory {
     }
 }
 
-fn diff_rows(ui: &mut egui::Ui, d: &FileDiff, p: &theme::Palette) {
+fn diff_rows(
+    ui: &mut egui::Ui,
+    d: &FileDiff,
+    p: &theme::Palette,
+    syn: Option<&crate::highlight::DiffSyntax>,
+) {
     if d.binary {
         ui.label(RichText::new("Binary file").color(p.faint));
         return;
     }
+    let look = crate::codeline::Look::new(p, FontId::monospace(12.0));
+    let char_w = 7.3;
+    let max_cols = d
+        .lines
+        .iter()
+        .map(|l| crate::codeline::columns(&l.text, look.tab))
+        .max()
+        .unwrap_or(0);
+    let width = 100.0 + char_w * max_cols as f32;
     egui::ScrollArea::both()
         .auto_shrink(false)
         .show_rows(ui, ROW, d.lines.len(), |ui, rows| {
-            for l in &d.lines[rows] {
+            for i in rows {
+                let l = &d.lines[i];
                 let (rect, _) = ui.allocate_exact_size(
-                    vec2(ui.available_width().max(800.0), ROW),
+                    vec2(ui.available_width().max(width), ROW),
                     Sense::hover(),
                 );
                 let painter = ui.painter_at(rect);
                 let (bg, fg, sign) = match l.kind {
-                    LineKind::Added => (theme::alpha(p.green, 0.14), p.text, "+"),
-                    LineKind::Removed => (theme::alpha(p.red, 0.14), p.text, "−"),
+                    LineKind::Added => (theme::alpha(p.green, 0.14), p.text, "+ "),
+                    LineKind::Removed => (theme::alpha(p.red, 0.14), p.text, "− "),
                     LineKind::Hunk => (theme::alpha(p.blue, 0.10), p.blue, ""),
-                    _ => (Color32::TRANSPARENT, p.subtext, " "),
+                    LineKind::Context => (Color32::TRANSPARENT, p.text, "  "),
+                    LineKind::Meta => (Color32::TRANSPARENT, p.subtext, "  "),
                 };
                 painter.rect_filled(rect, 0.0, bg);
                 let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
@@ -534,12 +589,34 @@ fn diff_rows(ui: &mut egui::Ui, d: &FileDiff, p: &theme::Palette) {
                     FontId::monospace(11.0),
                     p.faint,
                 );
-                painter.text(
-                    pos2(rect.left() + 82.0, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    format!("{sign} {}", l.text.replace('\t', "    ")),
-                    FontId::monospace(12.0),
-                    fg,
+                if matches!(l.kind, LineKind::Hunk | LineKind::Meta) {
+                    painter.text(
+                        pos2(rect.left() + 82.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        format!("{sign}{}", l.text),
+                        FontId::monospace(12.0),
+                        fg,
+                    );
+                    continue;
+                }
+                crate::codeline::paint(
+                    &painter,
+                    rect,
+                    rect.left() + 82.0,
+                    &crate::codeline::Line {
+                        prefix: sign,
+                        text: &l.text,
+                        cr: l.raw.ends_with(b"\r"),
+                        words: d.words.get(i).map_or(&[], |w| &w[..]),
+                        word_fill: if l.kind == LineKind::Added {
+                            look.add_word
+                        } else {
+                            look.del_word
+                        },
+                        spans: syn.and_then(|s| s.line(i)),
+                        base: fg,
+                    },
+                    &look,
                 );
             }
         });

@@ -432,6 +432,7 @@ impl FoxGitApp {
                     self.tabs[i].edit =
                         crate::editor::EditState::open(&self.tabs[i].path, arg).ok();
                 }
+                "diff" => crate::diffopts::demo(&mut self.tabs[i], ctx, arg),
                 "newpr" => {
                     let mut acts = Vec::new();
                     self.run_cmd(Cmd::NewPr, ctx, &mut acts);
