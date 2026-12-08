@@ -511,6 +511,13 @@ pub fn options_menu(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
         RichText::new(format!("Options: {} ▾", on.join(", "))).color(p.accent_hover)
     };
     let r = ui.button(text).on_hover_text("Commit options");
+    if !tab.status.staged.is_empty() && message_is_template(tab) {
+        ui.label(
+            RichText::new("Write a message — the template is unchanged")
+                .small()
+                .color(p.orange),
+        );
+    }
     let commits = std::mem::take(&mut tab.commits);
     egui::Popup::menu(&r)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)

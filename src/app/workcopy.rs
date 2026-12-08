@@ -344,6 +344,20 @@ impl FoxGitApp {
             }
             WcAction::CreatePatch(shas) => {
                 let r = &self.tabs[i].repo.repo;
+                // git format-patch leaves merge commits out
+                let merge = |s: &String| {
+                    git2::Oid::from_str(s)
+                        .and_then(|o| r.find_commit(o))
+                        .is_ok_and(|c| c.parent_count() > 1)
+                };
+                if shas.iter().all(merge) {
+                    self.notify(
+                        "A merge commit has no patch of its own — pick the commits it merged"
+                            .into(),
+                        false,
+                    );
+                    return;
+                }
                 let newer = if shas.len() == 1 {
                     patch::commits_to_head(r, &shas[0])
                 } else {

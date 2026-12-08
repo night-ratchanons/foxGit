@@ -558,6 +558,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn stash_pop_conflict_keeps_the_stash() {
+        let t = setup();
+        let d = t.path();
+        fs::write(d.join("a.txt"), "one\nstashed\n").unwrap();
+        git(d, &["stash", "push", "-q"]);
+        let oid = stash_oid(d, 0);
+        fs::write(d.join("a.txt"), "one\ncommitted\n").unwrap();
+        git(d, &["commit", "-q", "-am", "conflicting"]);
+        let out = run(
+            d,
+            WcOp::StashApply {
+                index: 0,
+                oid: oid.clone(),
+                pop: true,
+                restore_index: false,
+            },
+        );
+        assert!(!out.ok);
+        assert!(out.text.contains("CONFLICT"), "{}", out.text);
+        // the conflict shows up for the conflict view, and the stash is still there
+        let st = Repo::open(d).unwrap().status().unwrap();
+        assert!(st
+            .unstaged
+            .iter()
+            .any(|f| f.path == "a.txt" && f.kind == crate::git::ChangeKind::Conflicted));
+        assert_eq!(stash_oid(d, 0), oid);
+    }
+
+    #[test]
     fn stash_restore_file_and_drop() {
         let t = setup();
         let d = t.path();
