@@ -117,6 +117,17 @@ pub fn sync(tab: &mut RepoTab) {
     if matches!(&tab.diff, Some(Ok(d)) if d.ignore_ws != want) {
         tab.reload_diff();
     }
+    #[cfg(debug_assertions)]
+    if DEMO_SEL.load(std::sync::atomic::Ordering::Relaxed) && tab.line_sel.is_empty() {
+        // refreshes after the demo hook (focus, watcher) clear the selection: pick again
+        if let Some(Ok(d)) = &tab.diff {
+            let picked = (0..d.lines.len()).filter(|&i| {
+                d.lines[i].kind == crate::git::LineKind::Added
+                    || d.lines[i].kind == crate::git::LineKind::Removed
+            });
+            tab.line_sel.extend(picked.take(2));
+        }
+    }
 }
 
 const TAB_WIDTHS: [u8; 3] = [2, 4, 8];
@@ -406,6 +417,9 @@ pub fn ignored_note(ui: &mut egui::Ui, tab: &RepoTab) {
 /// Dev only: open the ⋯ menu on the next frame (`FOXGIT_DEMO=diff:menu`).
 #[cfg(debug_assertions)]
 static DEMO_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Dev only: keep two changed lines picked (`FOXGIT_DEMO=diff:sel`).
+#[cfg(debug_assertions)]
+static DEMO_SEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Dev only (`FOXGIT_DEMO=diff:<flags>`, flags joined by `+`): `split`, `unified`, `ws` (show
 /// whitespace), `eol` / `amount` / `ignore` (ignore whitespace), `tab2` / `tab8`, `nosyntax`,
@@ -413,7 +427,7 @@ static DEMO_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// file), `commit=<rev>:<path>`, `sel` (pick two lines).
 #[cfg(debug_assertions)]
 pub fn demo(tab: &mut RepoTab, ctx: &egui::Context, arg: &str) {
-    use crate::git::{DiffTarget, LineKind};
+    use crate::git::DiffTarget;
     let mut p = get();
     let mut sel = false;
     for flag in arg.split('+') {
@@ -463,15 +477,7 @@ pub fn demo(tab: &mut RepoTab, ctx: &egui::Context, arg: &str) {
     }
     set(p);
     tab.reload_diff();
-    if sel {
-        if let Some(Ok(d)) = &tab.diff {
-            let picked: Vec<usize> = (0..d.lines.len())
-                .filter(|&i| matches!(d.lines[i].kind, LineKind::Added | LineKind::Removed))
-                .take(2)
-                .collect();
-            tab.line_sel.extend(picked);
-        }
-    }
+    DEMO_SEL.store(sel, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(test)]
