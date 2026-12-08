@@ -80,6 +80,177 @@ into the GitHub Release notes.
 - **Conflict radar** (Changes): a warning when files you changed — uncommitted, or committed on
   your branch since the default branch — are also changed by other open pull requests, with
   links to them, so you can talk before it turns into a merge conflict.
+- **Syntax highlighting** in diffs (working copy, commits, stashes), file history, blame and the
+  quick-edit window — TypeScript / TSX, Vue, Svelte, Rust, TOML, Python, Go, CSS, Dockerfile and
+  ~200 more languages. Each side of a diff is coloured from the whole file, so a hunk inside a
+  long comment or string is right; the word-diff highlights stay on top. Settings → Diff →
+  Syntax highlighting turns it off.
+- **Side-by-side diff**: the Unified | Split toggle in the diff header shows the old file on the
+  left and the new one on the right, line by line, with one scroll. Staging works the same — hunk
+  buttons, click or drag removed lines on the left and added lines on the right. Remembered for
+  every diff (History, stashes, file history too).
+- **Diff options** (⋯ in the diff header, and Settings → Diff): **ignore whitespace** (at end of
+  line, changes in amount, or all), **show whitespace characters** (· spaces, → tabs, trailing
+  whitespace and `CR` line endings marked) and **tab width** 2 / 4 / 8. While whitespace is
+  ignored the diff isn't the real one, so hunk / line staging is off (stage the whole file).
+- **Image diff**: changed pictures (png, jpg, gif, webp, bmp, ico) are shown as pictures instead
+  of "Binary file" — **Side by side** (with their dimensions and the size change), **Swipe** and
+  **Onion skin**. Works in Changes, History and stashes.
+- **Markdown preview**: a **Diff | Preview** switch above the diff of a Markdown file renders the
+  new version.
+- **Line staging for new and deleted files**: untracked, newly added and deleted text files show
+  their content as hunks too — stage, unstage or discard single lines or hunks of them like a
+  modified file (byte-exact, the executable bit kept). Picked lines also survive a refresh that
+  changes nothing (switching back to FoxGit, the file watcher).
+- **Changes as a tree**: a **List | Tree** switch above the Staged list groups the staged and
+  unstaged files by folder (single-child folders on one row, like `src/api/middleware/`), with
+  file counts, expand / collapse, and stage / unstage / discard of a whole folder. Picking
+  several files and ↑ / ↓ work in the tree too; the choice is remembered.
+- **History filters**: **All branches / Current**, **First-parent**, and **Filters** for author,
+  date (last 7 / 30 days, last year, or a range) and path (commits that changed a file or
+  folder). The graph stays connected, like `git log --graph -- <path>`; pills under the search box
+  say what's filtered, with **Clear filters**.
+- **Branch visibility in the graph** (like GitKraken / Fork): hover a branch or tag in the
+  sidebar for its 👁 eye to hide it from the graph; right-click → **Hide / Solo in graph** and
+  **Pin to the left** (its main line always takes the first lane). Remembered per repository.
+- **Commit signatures**: signed commits get a seal next to their SHA in History and a
+  **Signature** badge in the commit details — ✔ Verified, untrusted / unknown key (amber), bad or
+  revoked (red); hover for what it means. Checked with git (GPG, SSH, X.509) in the background.
+- **Settings → Commit signing** (this repository or all): Off / GPG / SSH, pick the signing key,
+  sign commits and tags by default, and for SSH the allowed signers file — **Add my key** makes
+  your own SSH signatures show as verified.
+- **Quick history edits** (History → right-click a commit of the current branch): **Edit
+  message…**, **Squash into parent**, **Fixup into parent**, **Move up** / **Move down**, **Drop
+  commit…**, and **Squash N selected…** for adjacent commits picked with ⌘/Ctrl-click or
+  Shift-click. **Drag a commit row** to reorder it. Everything runs as a real `git rebase -i`
+  (uncommitted changes stashed and put back), asks first when the commits are already pushed,
+  and ⌘Z undoes it.
+- **Absorb** (Changes → Staged files → **Absorb…**): each staged change goes into the commit of
+  yours that last touched those lines, like `git absorb`. The plan shows every change and its
+  target (untick what should stay staged); if it would conflict, nothing changes. ⌘Z undoes it.
+- **Bisect** (History → right-click a commit → **Bisect**): mark a bad and a good commit and FoxGit
+  checks out the commits to test — a banner with the steps left, **Good** / **Bad** / **Skip**,
+  **Run command…** (`git bisect run` with your test script) and **Reset**, then the **first bad
+  commit**. History rows are marked bad / good / skipped / testing.
+- **Compare** (commit menu → "Compare with…", ⌘/Ctrl-click two commits → **Compare these two**,
+  branch and tag menus, ⌘K): pick A and B (branches, tags, recent commits, or any SHA / `HEAD~2`).
+  **Files** shows what B changed since it split from A (like a pull request) or every difference
+  between them, with +/− counts and the diff; **Commits** lists what's only in B / only in A.
+- **Browse files at a commit** (commit menu, **Browse files** in the commit details, branch and
+  tag menus, Compare): the repository's tree as it was in that commit, with a filter, a viewer
+  (line numbers, Markdown rendered) and per-file **History**, **Blame**, **Open**, **Save as…**
+  and **Restore to working copy**.
+- **Restore a file from a commit**: right-click a file of a commit in History (or a commit in the
+  file-history window) → **Restore this version to working copy** (asks first when the file has
+  uncommitted changes), **Restore version before this commit**, **Save this version as…** and
+  **Open this version**. File history and blame can also start at any commit.
+- **Drag a branch onto a branch** (sidebar, or the branch labels in the graph): **Merge** it in,
+  **Rebase** it onto the target (checking out first when needed), or **Create pull request**
+  when the repository is on GitHub.
+- **Branch operations**: right-click a branch → **Rename…** (optionally on its remote too),
+  **Push**, **Set upstream…** / **Unset upstream**. Remote branches: **Checkout as local tracking
+  branch**, **Check out as new local branch…**, **Delete on origin…**.
+- **Tags**: a click shows the tag's details (message, tagger, signature, target commit).
+  Right-click: **Push tag**, **Push all tags**, **Delete on origin…**. **New tag** makes
+  lightweight, annotated or signed tags and can push them right away.
+- **Merge dialog**: merging asks how — **Default**, **Create merge commit** (`--no-ff`),
+  **Fast-forward only** or **Squash** — with an editable message, the exact command, and a
+  **conflict pre-check** computed in memory before anything runs ("✔ Merges cleanly", "×
+  Conflicts in 2 files: …"). Cherry-pick, revert and rebase confirmations show the same check.
+- **Worktrees**: a WORKTREES section in the sidebar (branch, uncommitted changes, locked,
+  missing), **New worktree…** (opened as a tab), **Check out in new worktree…** on branches,
+  **Lock** / **Unlock**, **Remove**, **Prune**. Checking out a branch that another worktree has
+  explains why and offers to open that one.
+- **Git Flow** (Repository → Git Flow): **Initialize…** (same settings as git-flow AVH), **Start
+  feature / release / hotfix**, **Finish…** with every command listed first — no git-flow
+  install needed. A finish stopped on a conflict goes on with **Continue finish**.
+- **Stash, done properly**: the toolbar's **Stash** opens a dialog with a message, *Include
+  untracked files*, *Keep staged changes* (`--keep-index`), *Only staged changes* (`--staged`) and
+  *Only the picked files*. Click a stash in the sidebar for its changes and its untracked files,
+  with **Apply**, **Pop** and **More ▾** (restore staged, **Create branch from stash…**,
+  **Rename…**, **Copy as patch**, **Drop…**); right-click a file to restore just that file.
+- **.gitignore helpers**: right-click an untracked file → **Ignore ▸** this file, all `*.ext`
+  files, its folder, or the same *only for me*; a tracked file → **Stop tracking and ignore…**.
+  Repository menu → **Edit .gitignore** and **Add .gitignore template…** (Rust, Node, Python, Go,
+  Java, Swift, Unity, macOS, Windows, JetBrains, VS Code).
+- **Patches**: commit menu → **Create patch…** and **Copy as patch**; Changes → right-click →
+  **Copy diff as patch**. Repository menu → **Apply patch…**: see the files and commits it
+  touches, then apply it to the working copy, the index, or **as commits** (`git am`), checked
+  with `git apply --check` first.
+- **Commit box extras**: the **message template** (git's `commit.template`, or one per
+  repository), **✚ Co-author** (`Co-authored-by:` trailers from people in the history), a
+  **Conventional Commits** row (type, scope, breaking !) and **Options ▾**: *Skip hooks*,
+  *Sign-off*, *Sign this commit*, *Author…*.
+- **Custom actions** (Settings → Custom actions): your own shell commands in the commit, file and
+  branch menus, the Repository menu and the command palette, with `$REPO $SHA $BRANCH $FILE …`
+  filled in (shell-quoted) and `$PROMPT` asking for a value. Output goes to the Git console or a
+  terminal; teams can share actions in `.foxgit.yml`.
+- **Submodules**: a SUBMODULES section in the sidebar with each submodule's state; right-click to
+  **Initialize & update**, **Update to recorded commit**, **Update from remote**, **Sync URL**,
+  **Change URL…**, **Open as tab** or **Remove submodule…**; **Add submodule…**. A submodule
+  change in a diff shows "Submodule libs/ui: a1b2c3 → d4e5f6" with the commits in between, and
+  repositories with uninitialized submodules offer to initialize them.
+- **Git LFS** (Repository → Git LFS, and a GIT LFS sidebar section): **Track pattern…**, Untrack,
+  **Fetch** / **Pull LFS objects**, **Install LFS hooks**, and **locks** (who locked what, **Lock
+  (LFS)** / **Unlock** from a file's right-click menu). LFS pointer files show as "Git LFS object ·
+  12.3 MB" in diffs, and the commit guard's big-file warning offers **Track \*.ext with LFS &
+  stage again**.
+- **Clone options** (Clone dialog → Options): branch, **shallow** (last N commits), **include
+  submodules**, **partial clone** (`--filter=blob:none`) and **sparse checkout** of some folders,
+  with the `git clone` command shown.
+- **Sparse checkout…** (Repository menu, or the "sparse" pill in the status bar): pick the folders
+  to check out, or turn it off. **Fetch full history** for shallow clones. Submodule, LFS and
+  sparse commands are in the command palette too.
+- **Six more agents**: Gemini CLI, Cursor CLI, OpenCode, GitHub Copilot CLI, Amp and Aider sit next
+  to Claude Code, Codex and Hermes in New chat, Retry with another agent and Review with… — chat
+  and Terminal mode, model suggestions, profiles, and the install command when one is missing
+  (New chat → **More agents**).
+- **Custom agents** (Settings → Custom agents): any other command-line agent — a command template
+  with `{prompt}` `{model}` `{session}` `{cwd}` (no shell involved), a terminal command, its output
+  format (Claude-compatible stream-json, other JSON lines or plain text) and environment variables.
+- **Usage & plan limits**: tokens and cost per chat (in its header) and in **Agent usage**
+  (toolbar chip, ◔ Usage on the board) per repository, agent and model. The chip shows how much of
+  your plan you've used and when it resets — **Claude 5h · 62% · resets 14:20 │ Codex 41%** —
+  amber over 75 %, red over 90 %, with a notification at 90 %. Read from local files only.
+- **Images in prompts**: paste a screenshot (⌘V), drop image files or take one with 📷
+  **Screenshot** (macOS) in a chat or in New chat. The image goes into the agent's copy (never
+  committed) and is mentioned as `@path`.
+- **Real "Needs you"**: Claude Code and Codex tell FoxGit when they wait for a permission or your
+  answer, and when they're done — the chat moves to Needs you / Review on the board, turns yellow
+  in the sidebar, and you get a notification while FoxGit is in the background. Your own Claude
+  settings and Codex `notify` keep working.
+- **Files tab in agent chats**: the files of the agent's copy as a tree with a filter and a
+  preview (Markdown, pictures, text); **Open in editor**, **Reveal** and **Mention in prompt**.
+- **Split panes in agent chats** (▥ Split in the chat header, or ⌘\ / Ctrl+\): Chat, Changes,
+  Terminal and Files side by side in two or three resizable panes, each with its own tabs; drag a
+  divider (double-click for even widths). The message box stays with the Chat pane, and every
+  chat remembers its layout.
+- **Automations** (Agents sidebar → Automations): agent runs on a schedule — "every 6h", "daily
+  09:00 mon-fri", "weekly fri 17:30" (with a preview of the next runs) — on a repository with an
+  agent, model, prompt and base branch; auto-test, draft PR, discard runs that changed nothing,
+  read-only, catch up missed runs, a time limit. Four templates (bump dependencies, fix flaky
+  tests, triage issues, update docs), Run now, and a run history with each run's changes, cost
+  and last message. Every run is a normal agent chat; FoxGit has to be open for runs to start.
+- **Linear** (Settings → Integrations → Linear, with a personal API key kept in the system
+  keychain): Projects → Inbox → **Linear** lists the issues assigned to you or in your team's
+  active cycle, filtered by state, with the description and comments. **✨ Ask an agent** starts
+  an agent chat on the issue, on Linear's own branch name; **Copy branch name**, **Open in
+  Linear**. Issue keys like `ENG-123` in commit messages are links in History.
+- **`foxgit` command-line tool**: `foxgit status`, `foxgit diff [--file f]`, `foxgit log [--file
+  f]`, `foxgit agent new --prompt "…"`, `foxgit agent list`, `foxgit pr new` drive the running
+  FoxGit from scripts and AI agents (`--json` for machine-readable output), and `foxgit mcp` offers
+  the same as an MCP server. Settings → Command-line tool puts `foxgit` on your PATH.
+
+### Fixed
+- Codex chats failed with codex-cli 0.172 and later (it dropped `--full-auto`): FoxGit now runs
+  `codex exec --sandbox workspace-write`, and replies continue the same Codex thread (`exec resume
+  <id>`) instead of starting over.
+- Apply patch misread the mail signature at the end of `git format-patch` files.
+- Restoring a file at a commit treated file names with `[` `]` as patterns (now
+  `--literal-pathspecs`).
+- The diff header no longer spills past the panel when its buttons don't fit: the path moves to
+  its own row.
+- ⌘Z (Undo) after rewording an older commit now finds the start of the rebase.
 
 ## [0.2.0] - 2026-11-27
 
