@@ -1037,6 +1037,8 @@ pub struct Usage {
     /// Agent CLIs installed: (Claude, Codex), checked now and then.
     installed: Option<(Instant, bool, bool)>,
     last_refresh: Option<Instant>,
+    /// When `sources` was last looked up, for which profiles.
+    sources_at: Option<(String, Instant)>,
 }
 
 impl Default for Usage {
@@ -1051,6 +1053,7 @@ impl Default for Usage {
             notified: HashSet::new(),
             installed: None,
             last_refresh: None,
+            sources_at: None,
         }
     }
 }
@@ -1085,11 +1088,24 @@ impl Usage {
 
     /// New snapshots; returns notifications (title, text) for limits at 90 % and more.
     pub fn poll(&mut self, profiles: &[crate::prompts::Profile]) -> Vec<(String, String)> {
-        let src = sources(profiles);
-        if src != self.sources {
-            self.sources = src.clone();
-            if let Some(tx) = &self.tx {
-                let _ = tx.send(Cmd::Sources(src));
+        // the folders to read: looked up again when the profiles change, or every 30 s
+        let key = profiles
+            .iter()
+            .map(|p| format!("{:?}{}{}", p.kind, p.name, p.dir.display()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let stale = self
+            .sources_at
+            .as_ref()
+            .is_none_or(|(k, t)| *k != key || t.elapsed() > Duration::from_secs(30));
+        if stale {
+            self.sources_at = Some((key, Instant::now()));
+            let src = sources(profiles);
+            if src != self.sources {
+                self.sources = src.clone();
+                if let Some(tx) = &self.tx {
+                    let _ = tx.send(Cmd::Sources(src));
+                }
             }
         }
         if OPEN.swap(false, Ordering::Relaxed) {
@@ -1191,19 +1207,46 @@ impl Usage {
 
     /// Toolbar chip ("Claude 5h · 62% · resets 14:20 | Codex 41%"); click opens the window.
     pub fn chip(&mut self, ui: &mut egui::Ui) {
-        let wide = ui.ctx().content_rect().width() > 1380.0;
-        let parts = self.chip_parts(wide);
+        // the rest of the toolbar's right side (account, settings, palette, log …) needs room
+        const REST: f32 = 340.0;
+        let fits = |ui: &egui::Ui, text: &str| {
+            let w = ui
+                .painter()
+                .layout_no_wrap(
+                    format!("◔ {text}"),
+                    egui::TextStyle::Small.resolve(ui.style()),
+                    egui::Color32::WHITE,
+                )
+                .size()
+                .x
+                + 24.0;
+            ui.available_width() - REST >= w
+        };
+        let join = |parts: &[(String, Option<f32>)]| {
+            parts
+                .iter()
+                .map(|x| x.0.clone())
+                .collect::<Vec<_>>()
+                .join("  │  ")
+        };
+        let mut parts = self.chip_parts(true);
         if parts.is_empty() {
             return;
+        }
+        if !fits(ui, &join(&parts)) {
+            parts = self.chip_parts(false);
         }
         let p = pal(ui);
         let worst = parts.iter().filter_map(|x| x.1).fold(0.0f32, f32::max);
         let color = level_color(worst, p);
-        let text = parts
-            .iter()
-            .map(|x| x.0.clone())
-            .collect::<Vec<_>>()
-            .join("  │  ");
+        // very narrow: the icon alone (the tooltip has it all)
+        let text = if fits(ui, &join(&parts)) {
+            join(&parts)
+        } else if worst > 0.0 {
+            format!("{worst:.0}%")
+        } else {
+            String::new()
+        };
         let r = ui
             .add(
                 egui::Button::new(RichText::new(format!("◔ {text}")).small().color(color))
