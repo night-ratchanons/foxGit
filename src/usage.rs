@@ -804,13 +804,23 @@ pub fn sources(profiles: &[crate::prompts::Profile]) -> Vec<Source> {
         profile: None,
         dir: claude,
     });
-    let xdg = h.join(".config").join("claude");
-    if xdg.join("projects").is_dir() {
-        v.push(Source {
-            fam: Family::Claude,
-            profile: Some("~/.config/claude".into()),
-            dir: xdg,
-        });
+    // other places Claude Code keeps logs (FoxGit started with CLAUDE_CONFIG_DIR set, or
+    // the XDG folder), unless they're the same folder
+    let same = |a: &Path, b: &Path| {
+        let c = |p: &Path| p.join("projects").canonicalize().ok();
+        c(a).is_some() && c(a) == c(b)
+    };
+    for (dir, label) in [
+        (h.join(".claude"), "~/.claude"),
+        (h.join(".config").join("claude"), "~/.config/claude"),
+    ] {
+        if dir.join("projects").is_dir() && !v.iter().any(|s| s.dir == dir || same(&s.dir, &dir)) {
+            v.push(Source {
+                fam: Family::Claude,
+                profile: Some(label.into()),
+                dir,
+            });
+        }
     }
     let codex = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
@@ -1847,5 +1857,46 @@ mod tests {
         assert_eq!(s.by_model.last().unwrap().0, "default");
         assert_eq!(short(1_234), "1.2k");
         assert_eq!(short(12_345_678), "12.3M");
+    }
+
+    /// `cargo test real_usage_logs -- --ignored --nocapture`: read this computer's Claude Code
+    /// and Codex logs (read-only) and print what the chip would show, with timings.
+    #[test]
+    #[ignore]
+    fn real_usage_logs() {
+        let now = now();
+        for s in sources(&[]) {
+            let t = Instant::now();
+            match s.fam {
+                Family::Claude => {
+                    let mut scan = ClaudeScan::default();
+                    scan.scan(&s.dir, now);
+                    let first = t.elapsed();
+                    let t2 = Instant::now();
+                    scan.scan(&s.dir, now);
+                    let week = sum_since(&scan.minutes, now - 7 * DAY);
+                    println!(
+                        "Claude {:?}: first read {first:?}, again {:?}; block {:?}; week {} tokens, {} messages, ≈ ${:.0}",
+                        s.dir,
+                        t2.elapsed(),
+                        active_block(&scan.minutes, now).map(|b| (short(b.use_.tokens.total()), b.use_.messages, when(b.end, now))),
+                        short(week.tokens.total()),
+                        week.messages,
+                        week.cost
+                    );
+                }
+                Family::Codex => {
+                    let l = codex_latest(&s.dir, now);
+                    println!(
+                        "Codex {:?}: {:?}; {:?}",
+                        s.dir,
+                        t.elapsed(),
+                        l.iter()
+                            .map(|x| (x.limit_id.clone(), x.windows.clone()))
+                            .collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
     }
 }

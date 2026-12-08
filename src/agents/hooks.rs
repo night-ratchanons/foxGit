@@ -73,8 +73,8 @@ pub fn parse_payload(json: &str) -> Kind {
     match v["hook_event_name"].as_str().unwrap_or("") {
         "UserPromptSubmit" => Kind::Working,
         "PermissionRequest" => Kind::NeedsInput(match text("tool_name") {
-            Some(t) => format!("wants permission to use {t}"),
-            None => "wants your permission".into(),
+            Some(t) => format!("Claude needs your permission to use {t}"),
+            None => "Claude needs your permission".into(),
         }),
         "Notification" => match v["notification_type"].as_str().unwrap_or("") {
             "permission_prompt"
@@ -98,7 +98,7 @@ pub fn parse_payload(json: &str) -> Kind {
             _ => Kind::Other,
         },
         "Stop" => Kind::Done(text("last_assistant_message")),
-        "StopFailure" => Kind::NeedsInput("stopped with an error".into()),
+        "StopFailure" => Kind::NeedsInput("Claude stopped with an error".into()),
         _ => Kind::Other,
     }
 }
@@ -506,7 +506,7 @@ impl Agents {
                 if !first {
                     return None;
                 }
-                t.push(Role::Info, format!("⏸ {} {why}", t.kind.name()));
+                t.push(Role::Info, format!("⏸ {why}"));
                 Some((
                     format!("{} needs you", t.kind.name()),
                     format!("“{}” needs your input — {why}", t.title),
@@ -582,7 +582,7 @@ mod tests {
             parse_payload(
                 r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"rm -rf build"}}"#
             ),
-            Kind::NeedsInput("wants permission to use Bash".into())
+            Kind::NeedsInput("Claude needs your permission to use Bash".into())
         );
         // Codex notify payload (openai/codex legacy_notify.rs)
         assert_eq!(
