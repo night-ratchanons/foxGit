@@ -7,6 +7,7 @@ mod agents;
 mod aicommit;
 mod app;
 mod askpass;
+mod bisect;
 mod branchtree;
 mod cleanup;
 mod conflict;

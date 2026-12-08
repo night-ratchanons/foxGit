@@ -1012,6 +1012,19 @@ pub enum Op {
     AmendMessage(String),
     /// Staged hunks into the commits that last touched their lines (`absorb::run`).
     Absorb(Box<crate::absorb::Plan>),
+    /// `git bisect start [<bad> [<good>…]]`; good ones without a bad one are marked after.
+    BisectStart {
+        bad: Option<String>,
+        good: Vec<String>,
+    },
+    /// `git bisect <term> [<commit>]` (term = bad / good / skip or the session's own words).
+    BisectMark {
+        term: String,
+        commit: Option<String>,
+    },
+    BisectReset,
+    /// `git bisect run sh -c <command>`.
+    BisectRun(String),
     /// Recreate deleted branches at their old tips (Undo).
     RestoreBranches(Vec<(String, String)>),
     /// Delete several local branches (`-D`: squash-merged ones aren't "merged" to git).
@@ -1178,6 +1191,16 @@ impl Op {
                 format!("Interactive rebase onto {}", &base[..7.min(base.len())])
             }
             Op::AmendMessage(_) => "Edit commit message".into(),
+            Op::BisectStart { .. } => "Bisect: start".into(),
+            Op::BisectMark { term, commit } => format!(
+                "Bisect: mark {} {term}",
+                commit
+                    .as_deref()
+                    .map(|c| &c[..7.min(c.len())])
+                    .unwrap_or("HEAD")
+            ),
+            Op::BisectReset => "Bisect: reset".into(),
+            Op::BisectRun(cmd) => format!("Bisect: run {cmd}"),
             Op::Absorb(p) => format!(
                 "Absorb into {} commit{}",
                 p.groups.len(),
@@ -1505,6 +1528,23 @@ impl Op {
                 )]
             }
             Op::Absorb(plan) => return crate::absorb::run(dir, plan),
+            Op::BisectStart { bad, good } => match bad {
+                Some(b) => {
+                    let mut c = s(&["bisect", "start", b]);
+                    c.extend(good.iter().cloned());
+                    vec![(c, None)]
+                }
+                None => std::iter::once((s(&["bisect", "start"]), None))
+                    .chain(good.iter().map(|g| (s(&["bisect", "good", g]), None)))
+                    .collect(),
+            },
+            Op::BisectMark { term, commit } => {
+                let mut c = s(&["bisect", term]);
+                c.extend(commit.iter().cloned());
+                vec![(c, None)]
+            }
+            Op::BisectReset => vec![(s(&["bisect", "reset"]), None)],
+            Op::BisectRun(cmd) => vec![(s(&["bisect", "run", "sh", "-c", cmd]), None)],
             Op::AmendMessage(message) => vec![(
                 s(&[
                     "commit",
@@ -2592,6 +2632,137 @@ mod tests {
             "{}",
             out.text
         );
+    }
+
+    /// c1 … c9 on main; the bug arrives in c6. Returns (dir, commit ids oldest first).
+    fn bisect_repo() -> (tempfile::TempDir, Vec<String>) {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        git(d, &["init", "-q", "-b", "main"]);
+        git(d, &["config", "user.name", "Tester"]);
+        git(d, &["config", "user.email", "t@example.com"]);
+        git(d, &["config", "commit.gpgsign", "false"]);
+        let mut ids = Vec::new();
+        for n in 1..=9 {
+            let body = if n >= 6 {
+                "price = 0 # bug\n"
+            } else {
+                "price = 10\n"
+            };
+            fs::write(d.join("app.txt"), format!("{body}v{n}\n")).unwrap();
+            git(d, &["add", "."]);
+            git(d, &["commit", "-q", "-m", &format!("c{n}")]);
+            ids.push(git_out(d, &["rev-parse", "HEAD"]).trim().to_string());
+        }
+        (t, ids)
+    }
+
+    fn bisect_state(d: &Path) -> crate::bisect::State {
+        crate::bisect::read(&git2::Repository::open(d).unwrap())
+    }
+
+    fn run_ok(d: &Path, op: Op) {
+        let out = op.run(d);
+        assert!(out.ok, "{}", out.text);
+    }
+
+    #[test]
+    fn bisect_by_hand_finds_the_first_bad_commit() {
+        let (t, ids) = bisect_repo();
+        let d = t.path();
+        assert!(!bisect_state(d).active);
+        // the first mark starts it; the banner then wants the other end
+        run_ok(
+            d,
+            Op::BisectStart {
+                bad: Some(ids[8].clone()),
+                good: Vec::new(),
+            },
+        );
+        let st = bisect_state(d);
+        assert!(st.active && !st.testing());
+        assert_eq!(st.bad.map(|o| o.to_string()), Some(ids[8].clone()));
+        // the conflict banner stays away; history edits are blocked
+        let repo = git2::Repository::open(d).unwrap();
+        assert_eq!(Sequence::of(repo.state()), None);
+        assert!(crate::rewrite::blocked(&repo).is_some());
+        run_ok(
+            d,
+            Op::BisectMark {
+                term: "good".into(),
+                commit: Some(ids[0].clone()),
+            },
+        );
+        let mut seen = 0;
+        loop {
+            let st = bisect_state(d);
+            if let Some(first) = st.first_bad {
+                assert_eq!(first.to_string(), ids[5]);
+                assert_eq!(st.subject(first), "c6");
+                break;
+            }
+            assert!(st.testing(), "{st:?}");
+            assert!(st.left >= 1 && crate::bisect::steps(st.left) <= 3);
+            let bug = fs::read_to_string(d.join("app.txt"))
+                .unwrap()
+                .contains("bug");
+            // skip once, to see skips counted out
+            let term = match (seen, bug) {
+                (1, _) => "skip",
+                (_, true) => "bad",
+                _ => "good",
+            };
+            run_ok(
+                d,
+                Op::BisectMark {
+                    term: term.into(),
+                    commit: None,
+                },
+            );
+            if term == "skip" {
+                assert_eq!(bisect_state(d).skip.len(), 1);
+            }
+            seen += 1;
+            assert!(seen < 10, "bisect doesn't end");
+        }
+        run_ok(d, Op::BisectReset);
+        assert!(!bisect_state(d).active);
+        assert_eq!(git_out(d, &["branch", "--show-current"]).trim(), "main");
+        assert_eq!(git_out(d, &["rev-parse", "HEAD"]).trim(), ids[8]);
+    }
+
+    #[test]
+    fn bisect_run_finds_the_first_bad_commit() {
+        let (t, ids) = bisect_repo();
+        let d = t.path();
+        // good first (no bad yet), then the bad end, then a script answers
+        run_ok(
+            d,
+            Op::BisectStart {
+                bad: None,
+                good: vec![ids[1].clone()],
+            },
+        );
+        let st = bisect_state(d);
+        assert!(st.active && st.bad.is_none() && st.good.len() == 1);
+        run_ok(
+            d,
+            Op::BisectMark {
+                term: "bad".into(),
+                commit: None,
+            },
+        );
+        assert!(bisect_state(d).testing());
+        let op = Op::BisectRun("! grep -q bug app.txt".into());
+        assert_eq!(op.title(), "Bisect: run ! grep -q bug app.txt");
+        let out = op.run(d);
+        assert!(out.ok, "{}", out.text);
+        assert!(out.text.contains("is the first bad commit"), "{}", out.text);
+        let st = bisect_state(d);
+        assert_eq!(st.first_bad.map(|o| o.to_string()), Some(ids[5].clone()));
+        assert!(!st.testing());
+        run_ok(d, Op::BisectReset);
+        assert!(!bisect_state(d).active);
     }
 
     #[test]

@@ -242,7 +242,11 @@ impl State {
 /// Merge / rebase / cherry-pick banner with Continue and Abort.
 pub fn banner(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     let state = tab.repo.repo.state();
-    if state == git2::RepositoryState::Clean {
+    // a bisect has its own banner (bisect.rs)
+    if matches!(
+        state,
+        git2::RepositoryState::Clean | git2::RepositoryState::Bisect
+    ) {
         return;
     }
     let p = pal(ui);

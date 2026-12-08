@@ -1047,6 +1047,7 @@ pub fn history_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
 
     egui::CentralPanel::default().show(ui, |ui| {
         crate::conflict::banner(ui, tab, actions);
+        crate::bisect::banner(ui, tab, actions);
         crate::rewrite::prepare(ui.ctx(), tab);
         ui.horizontal(|ui| {
             let r = ui.add(
@@ -1259,6 +1260,14 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
                     x = paint_badge(ui, l, x, rect.center().y, cols.desc.right());
                 }
             }
+            x = crate::bisect::paint_mark(
+                ui,
+                &tab.bisect,
+                commit.oid,
+                x,
+                rect.center().y,
+                cols.desc.right(),
+            );
             let desc_rect = Rect::from_min_max(
                 pos2(x, rect.top()),
                 pos2(cols.desc.right() - 6.0, rect.bottom()),
@@ -1405,6 +1414,7 @@ fn commit_context_menu(
         ui.close();
     }
     crate::rewrite::menu(ui, oid, actions);
+    crate::bisect::menu(ui, oid, actions);
     ui.menu_button(format!("Reset {current} to this commit"), |ui| {
         for (mode, desc, danger) in [
             ("soft", "Soft — keep all changes staged", false),
@@ -2135,6 +2145,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
         .size_range(240.0..=800.0)
         .show(ui, |ui| {
             crate::conflict::banner(ui, tab, actions);
+            crate::bisect::banner(ui, tab, actions);
             radar_banner(ui, tab, actions);
             let unborn = tab.repo.is_head_unborn();
             let half = (ui.available_height() / 2.0 - 30.0).max(80.0);

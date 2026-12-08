@@ -618,6 +618,7 @@ pub fn window(ctx: &egui::Context, tab: &mut RepoTab, actions: &mut Vec<Action>)
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
                     ui.set_width(220.0);
                     menu(ui, &oid.to_string(), &mut Vec::new());
+                    crate::bisect::menu(ui, &oid.to_string(), &mut Vec::new());
                 });
             });
     }
