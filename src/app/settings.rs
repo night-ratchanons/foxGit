@@ -112,6 +112,9 @@ impl FoxGitApp {
                         ui.end_row();
                     });
 
+                heading(ui, "DIFF");
+                crate::diffopts::settings_grid(ui);
+
                 heading(ui, "TOOLS");
                 egui::Grid::new("settings_grid_t")
                     .num_columns(2)

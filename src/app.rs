@@ -345,10 +345,10 @@ impl RepoTab {
         self.line_sel.clear();
         self.sel_anchor = None;
         self.sel_dragging = false;
-        self.diff = self
-            .diff_target
-            .as_ref()
-            .map(|t| self.repo.diff(t, self.context_lines));
+        self.diff = self.diff_target.as_ref().map(|t| {
+            let ws = crate::diffopts::get().ignore_ws;
+            self.repo.diff_with(t, self.context_lines, ws)
+        });
     }
 
     pub fn head_branch(&self) -> Option<&git::LocalBranch> {
@@ -596,6 +596,9 @@ struct Saved {
     /// Custom actions, commit templates, patch folder (`crate::wc`).
     #[serde(default)]
     wc: workcopy::WcSaved,
+    /// Diff layout / whitespace / tab width / syntax highlighting.
+    #[serde(default)]
+    diff: crate::diffopts::DiffPrefs,
 }
 
 /// Result of looking for `git` at startup.
@@ -842,6 +845,7 @@ impl FoxGitApp {
         crate::desktop::set_preferred_editor(app.editor_pref.clone());
         app.agents.last_mode = saved.agent_mode;
         crate::terminal::set_font_size(app.term_font);
+        crate::diffopts::init(saved.diff);
         app.apply_theme(&cc.egui_ctx);
         app.start_git_check(&cc.egui_ctx);
         if chrono::Utc::now().timestamp() - app.last_update_check > 24 * 3600 {
@@ -4595,6 +4599,7 @@ impl eframe::App for FoxGitApp {
             agent_drafts: self.agents.drafts.clone(),
             auto_update: Some(self.auto_update),
             wc: self.wc.saved.clone(),
+            diff: crate::diffopts::get(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }

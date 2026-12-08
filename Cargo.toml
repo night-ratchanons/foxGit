@@ -27,6 +27,10 @@ minisign-verify = "0.2"
 yaml-rust2 = { version = "0.13", default-features = false }
 notify = "8"
 regex = "1"
+# syntax highlighting (diffs, blame, quick edit): pure-Rust regex engine, no onig / C code;
+# two-face = bat's curated syntax set (TypeScript, TOML, Vue, Dockerfile … on top of syntect's)
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 # dev-only FOXGIT_SHOT screenshots (already in the tree via epaint)
 png = "0.18"
 

@@ -1457,7 +1457,7 @@ fn diff_body(ui: &mut egui::Ui, d: &FileDiff, path: &str) {
     }
     // a scroll position per file: a newly picked file starts at the top
     ui.push_id(("compare_diff", path), |ui| {
-        crate::filehist::diff_rows(ui, d, p)
+        crate::filehist::diff_rows(ui, d, p, None)
     });
 }
 

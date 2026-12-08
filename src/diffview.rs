@@ -11,7 +11,7 @@ const LINE_H: f32 = 18.0;
 
 /// Which partial operations the current diff supports.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Partial {
+pub(crate) enum Partial {
     /// Unstaged diff: stage or discard parts.
     Unstaged,
     /// Staged diff: unstage parts.
@@ -22,7 +22,7 @@ fn partial_mode(tab: &RepoTab) -> Option<Partial> {
     let Some(Ok(diff)) = &tab.diff else {
         return None;
     };
-    if diff.binary || diff.truncated || diff.hunks.is_empty() {
+    if diff.binary || diff.truncated || diff.hunks.is_empty() || diff.ignore_ws.ignores() {
         return None;
     }
     // New / deleted / untracked / conflicted files are handled per file.
@@ -46,7 +46,7 @@ fn partial_mode(tab: &RepoTab) -> Option<Partial> {
 }
 
 #[derive(Clone, Copy)]
-enum PartialOp {
+pub(crate) enum PartialOp {
     Stage,
     Unstage,
     Discard,
@@ -109,6 +109,7 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
         | DiffTarget::Staged { path }
         | DiffTarget::Unstaged { path } => path.clone(),
     };
+    crate::diffopts::sync(tab);
     let partial = partial_mode(tab);
 
     // ---------------------------------------------------------------- header
@@ -122,10 +123,9 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
         _ => None,
     };
     // Buttons and counts on the right never move; a long path is truncated instead of
-    // being drawn underneath them.
-    egui::containers::Sides::new()
-        .shrink_left()
-        .truncate()
+    // being drawn underneath them (or gets a row of its own when they need the room).
+    crate::diffopts::HeaderRow::new("diff_header")
+        .min_path(160.0)
         .show(
             ui,
             |ui| {
@@ -328,6 +328,7 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
             },
         );
     }
+    crate::diffopts::ignored_note(ui, tab);
     ui.separator();
 
     let diff = match &tab.diff {
@@ -346,14 +347,34 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
         return;
     }
     if diff.lines.is_empty() {
-        ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("No textual changes (empty file or mode change)").weak())
+        let text = if diff.ignore_ws.ignores() {
+            "Only whitespace changed — hidden by Ignore whitespace (⋯ menu)"
+        } else {
+            "No textual changes (empty file or mode change)"
+        };
+        ui.centered_and_justified(|ui| ui.label(RichText::new(text).weak()));
+        return;
+    }
+
+    let syn = crate::highlight::for_diff(ui.ctx(), &tab.path, &target, &diff);
+    if crate::diffopts::get().split {
+        let staging = partial.map(|mode| crate::splitdiff::Staging {
+            mode,
+            line_sel: &mut tab.line_sel,
+            anchor: &mut tab.sel_anchor,
+            dragging: &mut tab.sel_dragging,
         });
+        if let Some((h, op)) =
+            crate::splitdiff::show(ui, ("diff", &path), &diff, syn.as_deref(), staging)
+        {
+            actions.extend(partial_op(tab, &diff, &[h], None, op));
+        }
         return;
     }
 
     // ---------------------------------------------------------------- body
     let font = FontId::monospace(12.5);
+    let look = crate::codeline::Look::new(pl, font.clone());
     let char_w = ui
         .painter()
         .layout_no_wrap("M".into(), font.clone(), Color32::WHITE)
@@ -363,7 +384,7 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
     let max_chars = diff
         .lines
         .iter()
-        .map(|l| l.text.chars().count() + l.text.matches('\t').count() * 3)
+        .map(|l| crate::codeline::columns(&l.text, look.tab) + 1)
         .max()
         .unwrap_or(0);
     let content_w = gutter + char_w * (max_chars as f32 + 4.0);
@@ -508,107 +529,44 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
                     LineKind::Hunk => ("", pl.blue),
                     LineKind::Meta => ("", weak),
                 };
-                let text = format!("{prefix}{}", line.text.replace('\t', "    "));
-                // word diff: what changed inside the line
-                if let Some(ranges) = diff.words.get(i).filter(|r| !r.is_empty()) {
-                    let strong = if line.kind == LineKind::Added {
-                        alpha(pl.green, if dark { 0.38 } else { 0.30 })
-                    } else {
-                        alpha(pl.red, if dark { 0.38 } else { 0.30 })
-                    };
-                    let x_at = |byte: usize| {
-                        let before = format!(
-                            "{prefix}{}",
-                            line.text.get(..byte).unwrap_or("").replace('\t', "    ")
-                        );
-                        painter
-                            .layout_no_wrap(before, font.clone(), Color32::WHITE)
-                            .size()
-                            .x
-                    };
-                    for r in ranges {
-                        let (x0, x1) = (x_at(r.start), x_at(r.end));
-                        painter.rect_filled(
-                            Rect::from_min_max(
-                                pos2(rect.left() + gutter + x0, rect.top() + 1.0),
-                                pos2(rect.left() + gutter + x1, rect.bottom() - 1.0),
-                            ),
-                            2.0,
-                            strong,
-                        );
-                    }
+                if matches!(line.kind, LineKind::Hunk | LineKind::Meta) {
+                    painter.text(
+                        pos2(rect.left() + gutter, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        &line.text,
+                        font.clone(),
+                        color,
+                    );
+                } else {
+                    // syntax colours + word diff (what changed inside the line)
+                    crate::codeline::paint(
+                        painter,
+                        rect,
+                        rect.left() + gutter,
+                        &crate::codeline::Line {
+                            prefix,
+                            text: &line.text,
+                            cr: line.raw.ends_with(b"\r"),
+                            words: diff.words.get(i).map_or(&[], |w| &w[..]),
+                            word_fill: if line.kind == LineKind::Added {
+                                look.add_word
+                            } else {
+                                look.del_word
+                            },
+                            spans: syn.as_ref().and_then(|s| s.line(i)),
+                            base: color,
+                        },
+                        &look,
+                    );
                 }
-                painter.text(
-                    pos2(rect.left() + gutter, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    text,
-                    font.clone(),
-                    color,
-                );
 
                 // Hunk buttons, pinned to the right edge of the visible area
                 if line.kind == LineKind::Hunk {
                     if let (Some(mode), Some(h)) =
                         (partial, diff.hunks.iter().position(|h| h.header == i))
                     {
-                        let mut right = rect.right().min(ui.clip_rect().right()) - 6.0;
-                        let buttons: &[(&str, PartialOp)] = match mode {
-                            Partial::Unstaged => &[
-                                ("Discard hunk", PartialOp::Discard),
-                                ("Stage hunk", PartialOp::Stage),
-                            ],
-                            Partial::Staged => &[("Unstage hunk", PartialOp::Unstage)],
-                        };
-                        for (label, op) in buttons {
-                            let galley = ui.painter().layout_no_wrap(
-                                label.to_string(),
-                                FontId::proportional(11.5),
-                                text_color,
-                            );
-                            let w = galley.size().x + 14.0;
-                            let r = Rect::from_min_max(
-                                pos2(right - w, rect.top() + 1.5),
-                                pos2(right, rect.bottom() - 1.5),
-                            );
-                            let b = ui.interact(
-                                r,
-                                ui.scope_id().with(("hunk_btn", i, *label)),
-                                Sense::click(),
-                            );
-                            let v = if b.hovered() {
-                                &ui.visuals().widgets.hovered
-                            } else {
-                                &ui.visuals().widgets.inactive
-                            };
-                            let fill = match op {
-                                PartialOp::Discard if b.hovered() => pl.red,
-                                PartialOp::Stage | PartialOp::Unstage => {
-                                    if b.hovered() {
-                                        pl.accent_hover
-                                    } else {
-                                        accent
-                                    }
-                                }
-                                _ => v.weak_bg_fill,
-                            };
-                            ui.painter().rect_filled(r, 5.0, fill);
-                            let tc = if matches!(op, PartialOp::Discard) && !b.hovered() {
-                                v.fg_stroke.color
-                            } else {
-                                pl.on_accent
-                            };
-                            ui.painter().galley(
-                                pos2(
-                                    r.center().x - galley.size().x / 2.0,
-                                    r.center().y - galley.size().y / 2.0,
-                                ),
-                                galley,
-                                tc,
-                            );
-                            if b.clicked() {
-                                pending = Some((vec![h], *op));
-                            }
-                            right -= w + 6.0;
+                        if let Some(op) = hunk_buttons(ui, rect, i, mode) {
+                            pending = Some((vec![h], op));
                         }
                     }
                 }
@@ -618,6 +576,76 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
     if let Some((hunks, op)) = pending {
         actions.extend(partial_op(tab, &diff, &hunks, None, op));
     }
+}
+
+/// Stage / unstage / discard buttons of the hunk header row `i`, pinned to the right edge of
+/// the visible area. Returns the clicked one.
+pub(crate) fn hunk_buttons(
+    ui: &egui::Ui,
+    rect: Rect,
+    i: usize,
+    mode: Partial,
+) -> Option<PartialOp> {
+    let pl = crate::theme::pal(ui);
+    let mut clicked = None;
+    let mut right = rect.right().min(ui.clip_rect().right()) - 6.0;
+    let buttons: &[(&str, PartialOp)] = match mode {
+        Partial::Unstaged => &[
+            ("Discard hunk", PartialOp::Discard),
+            ("Stage hunk", PartialOp::Stage),
+        ],
+        Partial::Staged => &[("Unstage hunk", PartialOp::Unstage)],
+    };
+    for (label, op) in buttons {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(label.to_string(), FontId::proportional(11.5), pl.text);
+        let w = galley.size().x + 14.0;
+        let r = Rect::from_min_max(
+            pos2(right - w, rect.top() + 1.5),
+            pos2(right, rect.bottom() - 1.5),
+        );
+        let b = ui.interact(
+            r,
+            ui.scope_id().with(("hunk_btn", i, *label)),
+            Sense::click(),
+        );
+        let v = if b.hovered() {
+            &ui.visuals().widgets.hovered
+        } else {
+            &ui.visuals().widgets.inactive
+        };
+        let fill = match op {
+            PartialOp::Discard if b.hovered() => pl.red,
+            PartialOp::Stage | PartialOp::Unstage => {
+                if b.hovered() {
+                    pl.accent_hover
+                } else {
+                    pl.accent
+                }
+            }
+            _ => v.weak_bg_fill,
+        };
+        ui.painter().rect_filled(r, 5.0, fill);
+        let tc = if matches!(op, PartialOp::Discard) && !b.hovered() {
+            v.fg_stroke.color
+        } else {
+            pl.on_accent
+        };
+        ui.painter().galley(
+            pos2(
+                r.center().x - galley.size().x / 2.0,
+                r.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            tc,
+        );
+        if b.clicked() {
+            clicked = Some(*op);
+        }
+        right -= w + 6.0;
+    }
+    clicked
 }
 
 /// Select every changed line between `a` and `b` (inclusive).

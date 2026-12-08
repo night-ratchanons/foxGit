@@ -178,6 +178,10 @@ pub struct FileDiff {
     pub removed: usize,
     /// Per line: byte ranges of `text` that changed against its paired line (word diff).
     pub words: Vec<Vec<std::ops::Range<usize>>>,
+    /// Content signature (same lines → same value): the syntax highlighting cache key.
+    pub sig: u64,
+    /// Whitespace differences left out of this diff (not the real diff then: no partial staging).
+    pub ignore_ws: crate::diffopts::Whitespace,
 }
 
 impl FileDiff {
@@ -616,9 +620,22 @@ impl Repo {
         Ok(files)
     }
 
+    /// The exact diff (whitespace included) — what partial staging needs.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn diff(&self, target: &DiffTarget, context_lines: u32) -> Result<FileDiff> {
+        self.diff_with(target, context_lines, crate::diffopts::Whitespace::Exact)
+    }
+
+    /// [`Repo::diff`] leaving out the given whitespace differences.
+    pub fn diff_with(
+        &self,
+        target: &DiffTarget,
+        context_lines: u32,
+        ws: crate::diffopts::Whitespace,
+    ) -> Result<FileDiff> {
         let mut opts = DiffOptions::new();
         opts.context_lines(context_lines);
+        ws.apply(&mut opts);
         let diff = match target {
             DiffTarget::Commit { oid, path } => {
                 opts.pathspec(path).disable_pathspec_match(true);
@@ -647,7 +664,9 @@ impl Repo {
                     .map_err(e)?
             }
         };
-        Self::to_file_diff(&diff)
+        let mut fd = Self::to_file_diff(&diff)?;
+        fd.ignore_ws = ws;
+        Ok(fd)
     }
 
     /// A libgit2 diff (one file) → `FileDiff`: lines, hunks, word ranges; capped at
@@ -725,6 +744,7 @@ impl Repo {
             last.end = fd.lines.len();
         }
         fd.words = crate::wordiff::for_lines(&fd.lines);
+        fd.sig = crate::highlight::diff_sig(&fd);
         if let Err(err) = res {
             if !stopped {
                 return Err(e(err));
