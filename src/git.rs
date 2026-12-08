@@ -901,6 +901,8 @@ pub enum Op {
         push: bool,
         /// Push with `-u <remote> <branch>` (the branch has no upstream yet).
         upstream: Option<(String, String)>,
+        /// Skip hooks, sign-off, sign, author (commit box Options ▾).
+        opts: crate::wc::CommitOpts,
     },
     Checkout(String),
     CheckoutRemote {
@@ -935,10 +937,6 @@ pub enum Op {
         set_upstream: bool,
         force: bool,
     },
-    StashSave(String),
-    StashPop(usize),
-    StashApply(usize),
-    StashDrop(usize),
     CreateTag {
         name: String,
         commit: String,
@@ -1064,6 +1062,8 @@ pub enum Op {
         zero_context: bool,
         label: String,
     },
+    /// Stash / .gitignore / patches / custom actions (`crate::wc`).
+    Wc(crate::wc::WcOp),
 }
 
 /// An operation that stops on conflicts and can be continued or aborted.
@@ -1073,6 +1073,8 @@ pub enum Sequence {
     Rebase,
     CherryPick,
     Revert,
+    /// `git am` (Apply patch… as commits).
+    Am,
 }
 
 impl Sequence {
@@ -1084,6 +1086,7 @@ impl Sequence {
             S::Rebase | S::RebaseInteractive | S::RebaseMerge => Some(Sequence::Rebase),
             S::CherryPick | S::CherryPickSequence => Some(Sequence::CherryPick),
             S::Revert | S::RevertSequence => Some(Sequence::Revert),
+            S::ApplyMailbox => Some(Sequence::Am),
             _ => None,
         }
     }
@@ -1094,6 +1097,7 @@ impl Sequence {
             Sequence::Rebase => "rebase",
             Sequence::CherryPick => "cherry-pick",
             Sequence::Revert => "revert",
+            Sequence::Am => "am",
         }
     }
 
@@ -1103,6 +1107,7 @@ impl Sequence {
             Sequence::Rebase => "rebase",
             Sequence::CherryPick => "cherry-pick",
             Sequence::Revert => "revert",
+            Sequence::Am => "patch series (git am)",
         }
     }
 }
@@ -1140,10 +1145,6 @@ impl Op {
                     format!("Push {local} to {remote}/{remote_branch}")
                 }
             }
-            Op::StashSave(_) => "Stash".into(),
-            Op::StashPop(i) => format!("Pop stash@{{{i}}}"),
-            Op::StashApply(i) => format!("Apply stash@{{{i}}}"),
-            Op::StashDrop(i) => format!("Drop stash@{{{i}}}"),
             Op::CreateTag { name, .. } => format!("Create tag {name}"),
             Op::DeleteTag(t) => format!("Delete tag {t}"),
             Op::ResetTo { mode, .. } => format!("Reset ({mode})"),
@@ -1194,6 +1195,7 @@ impl Op {
             Op::Abort(q) => format!("Abort {}", q.noun()),
             Op::SetIdentity { .. } => "Set author identity".into(),
             Op::ApplyPatch { label, .. } => label.clone(),
+            Op::Wc(w) => w.title(),
         }
     }
 
@@ -1208,6 +1210,7 @@ impl Op {
         };
 
         let steps: Vec<(Vec<String>, Option<Vec<u8>>)> = match self {
+            Op::Wc(w) => return w.run(dir),
             Op::Stage(paths) => vec![(with_paths(&["add", "-A"], paths), None)],
             Op::StageAll => vec![(s(&["add", "-A"]), None)],
             Op::Unstage { paths, unborn } => {
@@ -1239,11 +1242,13 @@ impl Op {
                 amend,
                 push,
                 upstream,
+                opts,
             } => {
                 let mut c = s(&["commit", "-F", "-"]);
                 if *amend {
                     c.push("--amend".into());
                 }
+                c.extend(opts.args());
                 let mut v = vec![(c, Some(message.clone().into_bytes()))];
                 if *push {
                     v.push((
@@ -1324,17 +1329,6 @@ impl Op {
                 c.push(format!("refs/heads/{local}:refs/heads/{remote_branch}"));
                 vec![(c, None)]
             }
-            Op::StashSave(msg) => {
-                let mut c = s(&["stash", "push", "--include-untracked"]);
-                if !msg.trim().is_empty() {
-                    c.push("-m".into());
-                    c.push(msg.clone());
-                }
-                vec![(c, None)]
-            }
-            Op::StashPop(i) => vec![(s(&["stash", "pop", &format!("stash@{{{i}}}")]), None)],
-            Op::StashApply(i) => vec![(s(&["stash", "apply", &format!("stash@{{{i}}}")]), None)],
-            Op::StashDrop(i) => vec![(s(&["stash", "drop", &format!("stash@{{{i}}}")]), None)],
             Op::CreateTag { name, commit } => vec![(s(&["tag", name, commit]), None)],
             Op::DeleteTag(t) => vec![(s(&["tag", "-d", t]), None)],
             Op::ResetTo { commit, mode } => {
@@ -1767,6 +1761,7 @@ mod tests {
             amend: false,
             push: false,
             upstream: None,
+            opts: Default::default(),
         }
         .run(d);
         assert!(out.ok, "{}", out.text);
@@ -1785,6 +1780,63 @@ mod tests {
             .ok
         );
         assert!(repo.status().unwrap().is_clean());
+    }
+
+    #[test]
+    fn commit_options() {
+        let t = setup();
+        let d = t.path();
+        // a hook that always fails
+        let hook = d.join(".git/hooks/pre-commit");
+        fs::write(&hook, "#!/bin/sh\necho blocked by hook >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(d.join("a.txt"), "changed\n").unwrap();
+        git(d, &["add", "a.txt"]);
+        let commit = |opts: crate::wc::CommitOpts| {
+            Op::Commit {
+                message: "with options\n".into(),
+                amend: false,
+                push: false,
+                upstream: None,
+                opts,
+            }
+            .run(d)
+        };
+        if cfg!(unix) {
+            let out = commit(Default::default());
+            assert!(
+                !out.ok && out.text.contains("blocked by hook"),
+                "{}",
+                out.text
+            );
+        }
+        let out = commit(crate::wc::CommitOpts {
+            no_verify: true,
+            signoff: true,
+            sign: false,
+            author: Some("Ann Lee <ann@example.com>".into()),
+        });
+        assert!(out.ok, "{}", out.text);
+        assert!(out
+            .text
+            .contains("--no-verify --signoff --author=Ann Lee <ann@example.com>"));
+        let repo = Repo::open(d).unwrap();
+        let c = &repo.commits(1).unwrap()[0];
+        assert_eq!(
+            (c.author.as_str(), c.email.as_str()),
+            ("Ann Lee", "ann@example.com")
+        );
+        assert_eq!(c.committer, "Tester");
+        assert!(
+            c.message
+                .contains("\n\nSigned-off-by: Tester <t@example.com>"),
+            "{}",
+            c.message
+        );
     }
 
     fn apply(
@@ -1967,6 +2019,7 @@ mod tests {
             amend: false,
             push: true,
             upstream: Some(("origin".into(), "main".into())),
+            opts: Default::default(),
         }
         .run(d);
         assert!(out.ok, "{}", out.text);

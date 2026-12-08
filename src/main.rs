@@ -37,6 +37,7 @@ mod undo;
 mod update;
 mod views;
 mod watch;
+mod wc;
 mod wordiff;
 
 use eframe::egui;

@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 mod commands;
 mod dashboard;
 mod settings;
+mod workcopy;
 
 pub const DEFAULT_COMMIT_LIMIT: usize = 3000;
 
@@ -102,6 +103,8 @@ pub struct RepoTab {
     pub find: crate::search::Search,
     /// Quick-edit window for a working-copy file.
     pub edit: Option<crate::editor::EditState>,
+    /// Stash view, commit box extras (`crate::wc`).
+    pub wc: crate::wc::TabState,
 }
 
 impl RepoTab {
@@ -152,6 +155,7 @@ impl RepoTab {
             ai_msg: None,
             find: Default::default(),
             edit: None,
+            wc: Default::default(),
         };
         tab.reload_fast();
         tab.start_history_load(None);
@@ -256,7 +260,10 @@ impl RepoTab {
                 self.history_rx = None;
                 self.apply_filter();
                 if let Some(sel) = self.selected_commit {
-                    if !self.commits.iter().any(|c| c.oid == sel) {
+                    // a stash isn't in the history but stays selected while it exists
+                    if !self.commits.iter().any(|c| c.oid == sel)
+                        && !self.refs.stashes.iter().any(|s| s.oid == sel)
+                    {
                         self.selected_commit = None;
                         self.commit_files.clear();
                         if matches!(self.diff_target, Some(DiffTarget::Commit { .. })) {
@@ -413,9 +420,6 @@ pub enum Dialog {
     Pull {
         rebase: bool,
     },
-    Stash {
-        message: String,
-    },
     Clone {
         url: String,
         parent: String,
@@ -501,6 +505,8 @@ pub enum Action {
     FileHistory(String, bool),
     /// Interactive rebase of the commits after this one.
     InteractiveRebase(String),
+    /// Stash, .gitignore, patches, custom actions (`crate::wc`, applied in app/workcopy.rs).
+    Wc(crate::wc::WcAction),
 }
 
 // ---------------------------------------------------------------------------
@@ -563,6 +569,9 @@ struct Saved {
     /// Download and install updates by itself (None = on).
     #[serde(default)]
     auto_update: Option<bool>,
+    /// Custom actions, commit templates, patch folder (`crate::wc`).
+    #[serde(default)]
+    wc: workcopy::WcSaved,
 }
 
 /// Result of looking for `git` at startup.
@@ -665,6 +674,8 @@ pub struct FoxGitApp {
     settings: settings::SettingsState,
     editor_pref: Option<String>,
     term_font: f32,
+    /// Stash / .gitignore / patch / custom action windows and settings (`crate::wc`).
+    wc: workcopy::WcState,
     /// Folders sent by a second `foxgit <path>` (single instance).
     incoming: Option<Receiver<Vec<String>>>,
     #[cfg(debug_assertions)]
@@ -789,6 +800,7 @@ impl FoxGitApp {
             settings: Default::default(),
             editor_pref: saved.editor.clone(),
             term_font: saved.terminal_font.unwrap_or(13.0),
+            wc: workcopy::WcState::new(saved.wc.clone()),
             incoming,
             #[cfg(debug_assertions)]
             demo_done: false,
@@ -1330,6 +1342,7 @@ impl FoxGitApp {
                     }
                 }
                 Action::Dialog(d) => self.dialog = Some(d),
+                Action::Wc(a) => self.wc_action(a, ctx),
                 Action::Notify(text, ok) => self.notify(text, ok),
                 Action::AiCommitMessage => {
                     if let Some(tab) = self.tabs.get_mut(self.active) {
@@ -2237,6 +2250,7 @@ impl FoxGitApp {
                         }
                     }
                 }
+                self.wc_repo_menu(ui, actions);
                 ui.separator();
                 if ui
                     .add_enabled(
@@ -2364,12 +2378,10 @@ impl FoxGitApp {
                     }));
                 }
                 if theme::ghost_button(ui, "📦", "Stash", 0, false)
-                    .on_hover_text("Stash all local changes")
+                    .on_hover_text("Stash local changes (all, staged only, or the picked files)")
                     .clicked()
                 {
-                    actions.push(Action::Dialog(Dialog::Stash {
-                        message: String::new(),
-                    }));
+                    actions.push(Action::Wc(crate::wc::WcAction::StashDialog));
                 }
                 toolbar_divider(ui);
                 let running = self.tabs.get(self.active).map_or(0, |t| t.run.alive());
@@ -3484,7 +3496,6 @@ impl FoxGitApp {
             Dialog::NewTag { .. } => "New tag",
             Dialog::Push { .. } => "Push",
             Dialog::Pull { .. } => "Pull",
-            Dialog::Stash { .. } => "Stash changes",
             Dialog::Clone { .. } => "Clone repository",
             Dialog::Confirm { title, .. } => title.as_str(),
             Dialog::AddRemote { .. } => "Add remote",
@@ -3650,16 +3661,6 @@ impl FoxGitApp {
                         ui.label("Pull from the tracked remote branch.");
                         ui.checkbox(rebase, "Rebase instead of merge");
                         ok_label = "Pull";
-                    }
-                    Dialog::Stash { message } => {
-                        ui.label("Message (optional):");
-                        ui.add(egui::TextEdit::singleline(message).desired_width(f32::INFINITY))
-                            .request_focus();
-                        ui.label(RichText::new("Includes untracked files.").weak());
-                        ok_label = "Stash";
-                        if enter {
-                            run = Some(Op::StashSave(message.clone()));
-                        }
                     }
                     Dialog::Clone { url, parent, name } => {
                         ui.label("Source URL:");
@@ -3868,7 +3869,6 @@ impl FoxGitApp {
                                 })
                             }
                             Dialog::Pull { rebase } => run = Some(Op::Pull { rebase: *rebase }),
-                            Dialog::Stash { message } => run = Some(Op::StashSave(message.clone())),
                             Dialog::Clone { url, parent, name } => {
                                 clone = Some((
                                     url.trim().into(),
@@ -4298,6 +4298,7 @@ impl eframe::App for FoxGitApp {
         #[cfg(debug_assertions)]
         self.shot_hook(&ctx);
         let mut actions = Vec::new();
+        self.wc_frame(&ctx);
         self.shortcuts(&ctx, &mut actions);
         // the palette takes its keys (arrows, Enter, Esc) before the views see them
         if let Some(cmd) = self.palette.ui(&ctx) {
@@ -4462,6 +4463,7 @@ impl eframe::App for FoxGitApp {
         self.cleanup_window(&ctx);
         self.undo_window(&ctx);
         self.rebase_window(&ctx);
+        self.wc_windows(&ctx);
         self.file_hist.retain_mut(|f| f.ui(&ctx));
         if self.show_log {
             self.log_window(&ctx);
@@ -4521,6 +4523,7 @@ impl eframe::App for FoxGitApp {
             agent_repos: self.agents.repo_cfg.clone().into_iter().collect(),
             agent_drafts: self.agents.drafts.clone(),
             auto_update: Some(self.auto_update),
+            wc: self.wc.saved.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }

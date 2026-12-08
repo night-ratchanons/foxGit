@@ -35,6 +35,8 @@ pub enum Cmd {
     OpenTerminalApp,
     Reveal,
     Dashboard,
+    /// Stash / .gitignore / patch / custom action commands (`crate::wc`).
+    Wc(crate::wc::WcAction),
 }
 
 #[derive(Clone)]

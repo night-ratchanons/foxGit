@@ -31,6 +31,7 @@ impl FoxGitApp {
                 v.push(Item::new("Git", format!("↶ {}", plan.label), Cmd::Undo));
             }
             v.push(Item::new("Git", "Undo history…", Cmd::UndoHistory));
+            self.wc_palette_items(&mut v);
             v.push(Item::new(
                 "Git",
                 "Git console — commands and output",
@@ -170,9 +171,8 @@ impl FoxGitApp {
                 start_label: "current HEAD".into(),
                 checkout: true,
             })),
-            Cmd::Stash => actions.push(Action::Dialog(Dialog::Stash {
-                message: String::new(),
-            })),
+            Cmd::Stash => actions.push(Action::Wc(crate::wc::WcAction::StashDialog)),
+            Cmd::Wc(a) => actions.push(Action::Wc(a)),
             Cmd::Checkout(b) => actions.push(Action::Run(Op::Checkout(b))),
             Cmd::Run(label, command) => {
                 let dir = self.tabs[i].path.clone();
@@ -257,6 +257,9 @@ impl FoxGitApp {
         for part in v.split(',') {
             let (k, arg) = part.split_once(':').unwrap_or((part, ""));
             let i = self.active;
+            if self.wc_demo(k, arg, ctx) {
+                continue;
+            }
             match k {
                 "changes" => self.tabs[i].view = View::FileStatus,
                 "history" => self.tabs[i].view = View::History,
