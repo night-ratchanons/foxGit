@@ -22,6 +22,7 @@ mod inbox;
 mod instance;
 mod markdown;
 mod palette;
+mod partial;
 mod prform;
 mod prompts;
 mod radar;

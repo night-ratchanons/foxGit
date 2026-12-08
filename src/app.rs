@@ -202,7 +202,16 @@ impl RepoTab {
                 None
             };
         }
+        let before = (
+            self.diff_target.clone(),
+            self.diff.take(),
+            self.line_sel.clone(),
+        );
         self.reload_diff();
+        // a refresh that changed nothing (window focus, watcher) keeps the picked lines
+        if crate::partial::unchanged(&before.0, &before.1, &self.diff_target, &self.diff) {
+            self.line_sel = before.2;
+        }
         // forget the open conflicted file once it's resolved (picks survive other refreshes)
         if self
             .conflict

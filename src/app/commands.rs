@@ -448,6 +448,7 @@ impl FoxGitApp {
                         self.select_tab(n);
                     }
                 }
+                _ if crate::partial::demo(&mut self.tabs[i], k, arg) => {}
                 _ => {}
             }
         }
