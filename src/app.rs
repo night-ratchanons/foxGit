@@ -107,6 +107,8 @@ pub struct RepoTab {
     pub commit_anchor: Option<git2::Oid>,
     /// Quick history edits: editable line, message editor, commit drag & drop.
     pub rewrite: crate::rewrite::TabState,
+    /// Absorb window (staged hunks → the commits that last touched them).
+    pub absorb: Option<crate::absorb::Absorb>,
 }
 
 impl RepoTab {
@@ -160,6 +162,7 @@ impl RepoTab {
             commit_sel: Vec::new(),
             commit_anchor: None,
             rewrite: Default::default(),
+            absorb: None,
         };
         tab.reload_fast();
         tab.start_history_load(None);
@@ -4483,6 +4486,7 @@ impl eframe::App for FoxGitApp {
         if !self.show_launcher {
             if let Some(tab) = self.tabs.get_mut(self.active) {
                 crate::rewrite::window(&ctx, tab, &mut more);
+                crate::absorb::window(&ctx, tab, &mut more);
                 if let Some((text, ok)) = crate::editor::window(&ctx, tab) {
                     self.notify(text, ok);
                 }

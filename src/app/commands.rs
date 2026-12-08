@@ -387,6 +387,10 @@ impl FoxGitApp {
                 "reword" | "squashsel" | "commitsel" | "rewritemenu" => {
                     crate::rewrite::demo(&mut self.tabs[i], k, arg)
                 }
+                "absorb" | "absorbfake" => {
+                    self.tabs[i].view = View::FileStatus;
+                    crate::absorb::demo(&mut self.tabs[i], k, ctx);
+                }
                 "filehist" | "blame" => self.apply_actions(
                     vec![Action::FileHistory(arg.to_string(), k == "blame")],
                     ctx,

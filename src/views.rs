@@ -2151,6 +2151,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
                     {
                         actions.push(Action::Run(Op::UnstageAll { unborn }));
                     }
+                    crate::absorb::header_button(ui, tab);
                 });
             });
             ui.separator();

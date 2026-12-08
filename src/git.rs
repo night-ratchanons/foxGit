@@ -1010,6 +1010,8 @@ pub enum Op {
     },
     /// New message for HEAD only (`commit --amend --only`: staged changes stay staged).
     AmendMessage(String),
+    /// Staged hunks into the commits that last touched their lines (`absorb::run`).
+    Absorb(Box<crate::absorb::Plan>),
     /// Recreate deleted branches at their old tips (Undo).
     RestoreBranches(Vec<(String, String)>),
     /// Delete several local branches (`-D`: squash-merged ones aren't "merged" to git).
@@ -1176,6 +1178,11 @@ impl Op {
                 format!("Interactive rebase onto {}", &base[..7.min(base.len())])
             }
             Op::AmendMessage(_) => "Edit commit message".into(),
+            Op::Absorb(p) => format!(
+                "Absorb into {} commit{}",
+                p.groups.len(),
+                if p.groups.len() == 1 { "" } else { "s" }
+            ),
             Op::Raw(args) => format!("git {}", args.join(" ")),
             Op::RestoreBranches(list) => match list.len() {
                 1 => format!("Restore branch {}", list[0].0),
@@ -1497,6 +1504,7 @@ impl Op {
                     None,
                 )]
             }
+            Op::Absorb(plan) => return crate::absorb::run(dir, plan),
             Op::AmendMessage(message) => vec![(
                 s(&[
                     "commit",
@@ -2401,6 +2409,189 @@ mod tests {
         let repo = git2::Repository::open(d).unwrap();
         let line = crate::rewrite::line(&repo, 300).unwrap();
         assert!(crate::rewrite::plan(&line, &Edit::Drop(line.rows[0].oid)).is_err());
+    }
+
+    /// main = "base" (app.txt: line 1 … line 12) pushed to a bare `origin`; branch `feature`
+    /// (no upstream) with commits made by `commits`.
+    fn absorb_repo(commits: &[(&str, &[(usize, &str)])]) -> (tempfile::TempDir, tempfile::TempDir) {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        git(d, &["init", "-q", "-b", "main"]);
+        git(d, &["config", "user.name", "Tester"]);
+        git(d, &["config", "user.email", "t@example.com"]);
+        git(d, &["config", "commit.gpgsign", "false"]);
+        let base: String = (1..=12).map(|n| format!("line {n}\n")).collect();
+        fs::write(d.join("app.txt"), base).unwrap();
+        git(d, &["add", "."]);
+        git(d, &["commit", "-q", "-m", "base"]);
+        let bare = tempfile::tempdir().unwrap();
+        git(bare.path(), &["init", "-q", "--bare"]);
+        let url = bare.path().display().to_string();
+        git(d, &["remote", "add", "origin", &url]);
+        git(d, &["push", "-q", "origin", "main"]);
+        git(d, &["checkout", "-q", "-b", "feature"]);
+        for (msg, edits) in commits {
+            set_lines(d, edits);
+            git(d, &["commit", "-q", "-am", msg]);
+        }
+        (t, bare)
+    }
+
+    /// Replace lines of app.txt (1-based); "" deletes, "a\nb" adds lines.
+    fn set_lines(d: &Path, edits: &[(usize, &str)]) {
+        let text = fs::read_to_string(d.join("app.txt")).unwrap();
+        let mut lines: Vec<String> = text.lines().map(String::from).collect();
+        for (n, s) in edits {
+            lines[n - 1] = s.to_string();
+        }
+        let out: String = lines
+            .iter()
+            .filter(|l| !l.is_empty())
+            .map(|l| format!("{l}\n"))
+            .collect();
+        fs::write(d.join("app.txt"), out).unwrap();
+    }
+
+    #[test]
+    fn absorb_puts_staged_hunks_into_their_commits() {
+        let (t, _bare) = absorb_repo(&[
+            ("c1", &[(2, "TWO"), (3, "THREE"), (4, "FOUR")]),
+            ("c2", &[(9, "NINE")]),
+        ]);
+        let d = t.path();
+        fs::write(d.join("b.txt"), "b\n").unwrap();
+        git(d, &["add", "b.txt"]);
+        git(d, &["commit", "-q", "-m", "c3 adds b"]);
+        let head = git_out(d, &["rev-parse", "HEAD"]).trim().to_string();
+        // staged: line 2 (c1), an insertion inside c1's lines, line 5 (base), line 9 (c2),
+        // a new file; unstaged: b.txt
+        set_lines(
+            d,
+            &[(2, "TWO!"), (3, "THREE\n3.5"), (5, "FIVE"), (9, "NINE!")],
+        );
+        fs::write(d.join("new file.txt"), "new\n").unwrap();
+        git(d, &["add", "app.txt", "new file.txt"]);
+        fs::write(d.join("b.txt"), "b changed\n").unwrap();
+        let worktree = fs::read_to_string(d.join("app.txt")).unwrap();
+
+        let a = crate::absorb::analyze(d).unwrap();
+        assert_eq!(a.since, "since origin/main");
+        assert_eq!(a.cands.len(), 3);
+        let subject = |h: &crate::absorb::Hunk| match &h.target {
+            Ok(o) => a
+                .cands
+                .iter()
+                .find(|c| c.oid == *o)
+                .unwrap()
+                .subject
+                .clone(),
+            Err(e) => format!("stays: {e}"),
+        };
+        let got: Vec<(String, u32, String)> = a
+            .hunks
+            .iter()
+            .map(|h| (h.path.clone(), h.old_start, subject(h)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("app.txt".to_string(), 2, "c1".to_string()),
+                ("app.txt".into(), 3, "c1".into()),
+                (
+                    "app.txt".into(),
+                    5,
+                    "stays: Last changed before your own commits".into()
+                ),
+                ("app.txt".into(), 9, "c2".into()),
+                (
+                    "new file.txt".into(),
+                    0,
+                    "stays: New file — nothing to absorb into".into()
+                ),
+            ]
+        );
+        let plan = a.plan().unwrap();
+        assert_eq!(plan.groups.len(), 2);
+        let op = Op::Absorb(Box::new(plan));
+        assert_eq!(op.title(), "Absorb into 2 commits");
+        let out = op.run(d);
+        assert!(out.ok, "{}", out.text);
+
+        assert_eq!(subjects(d, 4), ["c3 adds b", "c2", "c1", "base"]);
+        let c1 = git_out(d, &["show", "HEAD~2:app.txt"]);
+        assert_eq!(
+            c1.lines().take(6).collect::<Vec<_>>(),
+            ["line 1", "TWO!", "THREE", "3.5", "FOUR", "line 5"]
+        );
+        let now = git_out(d, &["show", "HEAD:app.txt"]);
+        assert!(now.contains("NINE!\n") && !now.contains("FIVE"));
+        // what wasn't absorbed is still staged, the unstaged change still unstaged
+        assert_eq!(
+            git_out(d, &["diff", "--cached", "--name-only"]),
+            "app.txt\nnew file.txt"
+        );
+        let staged = git_out(d, &["diff", "--cached", "-U0", "app.txt"]);
+        assert!(
+            staged.contains("+FIVE") && !staged.contains("TWO"),
+            "{staged}"
+        );
+        assert_eq!(git_out(d, &["diff", "--name-only"]).trim(), "b.txt");
+        assert_eq!(fs::read_to_string(d.join("app.txt")).unwrap(), worktree);
+        assert!(!git_out(d, &["log", "--format=%s"]).contains("fixup!"));
+
+        // Undo: back to before the absorb, everything staged again
+        let repo = git2::Repository::open(d).unwrap();
+        let now = repo.head().unwrap().target().unwrap();
+        let undo = crate::undo::plan(&crate::undo::entries(&repo, 50), now, |_| false).unwrap();
+        assert_eq!(undo.label, "Undo absorb");
+        assert_eq!(
+            undo.op,
+            Op::ResetTo {
+                commit: head.clone(),
+                mode: "soft".into()
+            }
+        );
+        let out = undo.op.run(d);
+        assert!(out.ok, "{}", out.text);
+        assert_eq!(git_out(d, &["rev-parse", "HEAD"]).trim(), head);
+        let staged = git_out(d, &["diff", "--cached", "-U0", "app.txt"]);
+        assert!(
+            staged.contains("+TWO!") && staged.contains("+NINE!"),
+            "{staged}"
+        );
+    }
+
+    #[test]
+    fn absorb_puts_everything_back_when_the_rebase_conflicts() {
+        // the fix belongs to c1, but c2 changed the very next line
+        let (t, _bare) = absorb_repo(&[("c1", &[(2, "TWO")]), ("c2", &[(3, "THREE")])]);
+        let d = t.path();
+        let head = git_out(d, &["rev-parse", "HEAD"]).trim().to_string();
+        set_lines(d, &[(2, "TWO!")]);
+        git(d, &["add", "app.txt"]);
+        let a = crate::absorb::analyze(d).unwrap();
+        assert!(a.hunks[0].target.is_ok());
+        let out = Op::Absorb(Box::new(a.plan().unwrap())).run(d);
+        assert!(!out.ok, "{}", out.text);
+        assert!(out.text.contains("nothing changed"), "{}", out.text);
+        assert_eq!(git_out(d, &["rev-parse", "HEAD"]).trim(), head);
+        assert_eq!(
+            Sequence::of(git2::Repository::open(d).unwrap().state()),
+            None
+        );
+        let staged = git_out(d, &["diff", "--cached", "-U0"]);
+        assert!(staged.contains("+TWO!"), "{staged}");
+        assert!(git_out(d, &["diff"]).trim().is_empty());
+        // a stale plan is refused
+        let a = crate::absorb::analyze(d).unwrap();
+        fs::write(d.join("app.txt"), "changed again\n").unwrap();
+        git(d, &["add", "app.txt"]);
+        let out = Op::Absorb(Box::new(a.plan().unwrap())).run(d);
+        assert!(
+            !out.ok && out.text.contains("open Absorb again"),
+            "{}",
+            out.text
+        );
     }
 
     #[test]
