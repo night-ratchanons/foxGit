@@ -349,6 +349,28 @@ impl FoxGitApp {
                         self.agents.start_new();
                     }
                 }
+                "usage" => self.usage.demo(arg == "window"),
+                "customagent" => {
+                    crate::agents::custom::demo(ctx);
+                    self.settings.open = true;
+                }
+                "images" => {
+                    let (p, n) = (self.tabs[i].path.clone(), self.tabs[i].name.clone());
+                    let base = self.tabs[i]
+                        .refs
+                        .head_name
+                        .clone()
+                        .unwrap_or_else(|| "main".into());
+                    self.tabs[i].view = View::Agents;
+                    if arg == "new" {
+                        self.agents.open_new(&p, &n, &base, "");
+                        self.agents.demo_images(None);
+                    } else {
+                        let id = self.agents.demo_fill(&p, &n, &base, "chat");
+                        self.agents.demo_images(id);
+                        self.tabs[i].agent_chat = id;
+                    }
+                }
                 "cleanup" => self.apply_actions(vec![Action::CleanupBranches], ctx),
                 "undo" => self.apply_actions(vec![Action::Undo], ctx),
                 "msg" => {

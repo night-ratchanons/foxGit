@@ -35,6 +35,7 @@ mod terminal;
 mod theme;
 mod undo;
 mod update;
+mod usage;
 mod views;
 mod watch;
 mod wordiff;

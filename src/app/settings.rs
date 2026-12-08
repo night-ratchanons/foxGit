@@ -163,7 +163,7 @@ impl FoxGitApp {
                             .selected_text(self.agents.last_kind.name())
                             .width(220.0)
                             .show_ui(ui, |ui| {
-                                for k in AgentKind::ALL {
+                                for k in AgentKind::all() {
                                     let label = if k.find().is_some() {
                                         k.name().to_string()
                                     } else {
@@ -329,7 +329,7 @@ impl FoxGitApp {
                         .selected_text(kind.name())
                         .width(120.0)
                         .show_ui(ui, |ui| {
-                            for k in AgentKind::ALL {
+                            for k in AgentKind::all().into_iter().filter(|k| !crate::prompts::Profile::env_var(*k).is_empty()) {
                                 ui.selectable_value(kind, k, k.name());
                             }
                         });
@@ -347,6 +347,8 @@ impl FoxGitApp {
                         self.settings.new_profile.clear();
                     }
                 });
+
+                crate::agents::custom::settings_ui(ui);
 
                 heading(ui, "PROMPT SNIPPETS");
                 ui.label(
