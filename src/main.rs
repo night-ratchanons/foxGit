@@ -14,6 +14,7 @@ mod branchtree;
 mod branchui;
 mod browse;
 mod cleanup;
+mod cli;
 mod codeline;
 mod compare;
 mod conflict;
@@ -35,6 +36,7 @@ mod imagediff;
 mod inbox;
 mod instance;
 mod lfs;
+mod linear;
 mod markdown;
 mod mergecheck;
 mod palette;
@@ -80,11 +82,11 @@ fn main() -> eframe::Result {
     if let Some(code) = askpass::client_main() {
         std::process::exit(code);
     }
-    // Finder may pass a "-psn_…" process serial number to apps it launches.
-    let initial_repos: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|a| !a.starts_with("-psn_"))
-        .collect();
+    // `foxgit status`, `foxgit agent new …` … (cli.rs); otherwise the folders to open
+    let initial_repos = match cli::main() {
+        cli::Outcome::Exit(code) => std::process::exit(code),
+        cli::Outcome::Gui(paths) => paths,
+    };
     migrate_storage();
     // Already running? Hand the folders to that window instead of opening a second one.
     let lock = instance::lock_path();

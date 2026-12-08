@@ -65,6 +65,50 @@ pub fn forward(lock: &Path, paths: &[String]) -> bool {
     BufReader::new(s).read_line(&mut reply).is_ok() && reply.trim() == "ok"
 }
 
+/// Why a CLI command couldn't be delivered.
+#[derive(Debug, PartialEq)]
+pub enum RequestError {
+    /// No FoxGit is listening (not started, or quit).
+    NotRunning,
+    Failed(String),
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RequestError::NotRunning => write!(
+                f,
+                "FoxGit isn't running — start it with `foxgit open <folder>`"
+            ),
+            RequestError::Failed(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// Send one command line (`cli::encode`) to the running FoxGit and return its answer line.
+pub fn request(lock: &Path, line: &str) -> Result<String, RequestError> {
+    let text = std::fs::read_to_string(lock).map_err(|_| RequestError::NotRunning)?;
+    let mut it = text.split_whitespace();
+    let (Some(port), Some(tok)) = (it.next().and_then(|p| p.parse::<u16>().ok()), it.next()) else {
+        return Err(RequestError::NotRunning);
+    };
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(400))
+        .map_err(|_| RequestError::NotRunning)?;
+    // the app may need a moment (it answers between frames), the listener gives up at 20 s
+    let _ = s.set_read_timeout(Some(Duration::from_secs(25)));
+    let msg = format!("{MAGIC} {tok}\n{}\n\n", line.replace('\n', " "));
+    s.write_all(msg.as_bytes())
+        .map_err(|e| RequestError::Failed(e.to_string()))?;
+    let mut reply = String::new();
+    match BufReader::new(s).read_line(&mut reply) {
+        Ok(n) if n > 0 => Ok(reply.trim_end().to_string()),
+        // a wrong token (an old lock file of a FoxGit that's gone) closes the connection
+        Ok(_) => Err(RequestError::NotRunning),
+        Err(e) => Err(RequestError::Failed(format!("no answer from FoxGit: {e}"))),
+    }
+}
+
 /// Become the instance others talk to. Paths arrive on the returned channel.
 pub fn listen(lock: &Path) -> Option<Receiver<Vec<String>>> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
@@ -96,6 +140,14 @@ pub fn listen(lock: &Path) -> Option<Receiver<Vec<String>>> {
                 }
             }
             let mut conn = conn;
+            // a command from the `foxgit` CLI (`@{json}`, cli.rs): answered with one JSON line
+            if let Some(req) = paths.first().and_then(|l| crate::cli::decode(l)) {
+                std::thread::spawn(move || {
+                    let reply = crate::cli::answer(req);
+                    let _ = conn.write_all(format!("{reply}\n").as_bytes());
+                });
+                continue;
+            }
             let _ = conn.write_all(b"ok\n");
             if tx.send(paths).is_err() {
                 break;
@@ -150,5 +202,50 @@ mod tests {
         std::fs::write(&lock, format!("{port} nope\n")).unwrap();
         assert!(!forward(&lock, &[]));
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn cli_commands_get_answers_next_to_old_style_paths() {
+        use crate::cli::{encode, parse_reply, Reply, Request};
+        let t = tempfile::tempdir().unwrap();
+        let lock = t.path().join("instance");
+        assert_eq!(
+            request(&lock, &encode(&Request::Status)),
+            Err(RequestError::NotRunning)
+        );
+        let rx = listen(&lock).unwrap();
+        // the "app": answers what arrives between its frames
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = done.clone();
+        let app = std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                for p in crate::cli::take_pending() {
+                    let r = match &p.req {
+                        Request::Status => Reply::ok(serde_json::json!([{ "name": "shop" }])),
+                        other => Reply::err(format!("can't {other:?}")),
+                    };
+                    p.answer(r);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let reply = parse_reply(&request(&lock, &encode(&Request::Status)).unwrap()).unwrap();
+        assert!(reply.ok);
+        assert_eq!(reply.data[0]["name"], "shop");
+        let reply = parse_reply(&request(&lock, &encode(&Request::AgentList)).unwrap()).unwrap();
+        assert_eq!(reply.error.as_deref(), Some("can't AgentList"));
+        // ping: answered by the listener itself
+        let reply = parse_reply(&request(&lock, &encode(&Request::Ping)).unwrap()).unwrap();
+        assert!(reply.ok && reply.data["version"].is_string());
+        // a broken request gets an error, not silence
+        let reply = parse_reply(&request(&lock, "@{\"cmd\":\"fly\"}").unwrap()).unwrap();
+        assert!(!reply.ok);
+        // the old protocol still works on the same port
+        let dir = t.path().join("repo");
+        std::fs::create_dir(&dir).unwrap();
+        assert!(forward(&lock, &[dir.display().to_string()]));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap().len(), 1);
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        app.join().unwrap();
     }
 }

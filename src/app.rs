@@ -22,6 +22,7 @@ mod branchwf;
 mod browse_compare;
 mod commands;
 mod dashboard;
+mod remote;
 mod settings;
 mod workcopy;
 
@@ -632,6 +633,12 @@ struct Saved {
     /// Custom agents (Settings → Custom agents).
     #[serde(default)]
     custom_agents: Vec<agents::custom::CustomAgent>,
+    /// Scheduled agent runs.
+    #[serde(default)]
+    automations: Vec<agents::automations::Automation>,
+    /// Connected Linear account (its API key lives in the keychain).
+    #[serde(default)]
+    linear: Option<String>,
 }
 
 /// Result of looking for `git` at startup.
@@ -738,6 +745,7 @@ pub struct FoxGitApp {
     usage: crate::usage::Usage,
     hub: hub::Hub,
     inbox: crate::inbox::Inbox,
+    linear: crate::linear::Linear,
     palette: crate::palette::Palette,
     settings: settings::SettingsState,
     editor_pref: Option<String>,
@@ -871,6 +879,7 @@ impl FoxGitApp {
             usage: crate::usage::Usage::new(&cc.egui_ctx),
             hub: hub::Hub::new(&cc.egui_ctx),
             inbox: crate::inbox::Inbox::default(),
+            linear: crate::linear::Linear::new(&cc.egui_ctx, saved.linear.clone()),
             palette: Default::default(),
             settings: Default::default(),
             editor_pref: saved.editor.clone(),
@@ -887,6 +896,7 @@ impl FoxGitApp {
         crate::desktop::set_preferred_editor(app.editor_pref.clone());
         crate::histfilter::set_saved(saved.graph_prefs.clone());
         app.agents.last_mode = saved.agent_mode;
+        app.agents.auto.list = saved.automations.clone();
         crate::terminal::set_font_size(app.term_font);
         crate::diffopts::init(saved.diff);
         crate::filetree::set_tree_mode(saved.changes_tree);
@@ -3045,6 +3055,7 @@ impl FoxGitApp {
         let mut remote_events = Vec::new();
         let mut dash_events = Vec::new();
         let mut inbox_events = Vec::new();
+        let linear_repos = self.linear_repos();
         let dash = (self.launcher.mode == LauncherMode::Overview).then(|| self.dashboard_cards());
         let inbox_count = self.inbox.review_count();
         #[allow(unused_mut)]
@@ -3056,6 +3067,7 @@ impl FoxGitApp {
         let github = std::cell::RefCell::new(&mut self.github);
         let projects = &self.projects;
         let inbox = &mut self.inbox;
+        let (linear, mut linear_events) = (&mut self.linear, Vec::new());
         let events = tabs::launcher(
             ui,
             &mut self.launcher,
@@ -3072,6 +3084,9 @@ impl FoxGitApp {
                     }
                 },
                 inbox: &mut |ui| {
+                    if crate::linear::inbox_switch(ui) {
+                        return linear_events.extend(linear.ui(ui, &linear_repos));
+                    }
                     let mut local =
                         |slug: &str| github.borrow_mut().local_path(slug, projects).is_some();
                     inbox_events.extend(inbox.ui(ui, signed_in, &mut local));
@@ -3079,6 +3094,7 @@ impl FoxGitApp {
                 inbox_count,
             },
         );
+        self.apply_linear_events(linear_events);
         for e in inbox_events {
             match e {
                 crate::inbox::Event::Open {
@@ -4346,6 +4362,7 @@ impl eframe::App for FoxGitApp {
         for p in open {
             self.open_repo(&p);
         }
+        self.serve_cli(ctx);
         self.pump_jobs(ctx);
         self.watch_files(ctx);
         self.poll_scan();
@@ -4365,6 +4382,12 @@ impl eframe::App for FoxGitApp {
             os_notify(ctx, &title, &text);
             self.notify(text, false);
         }
+        // open projects, for the automations' repository picker
+        self.agents.auto.repos = self
+            .tabs
+            .iter()
+            .map(|t| (t.path.clone(), t.name.clone()))
+            .collect();
         for (text, ok) in self.agents.poll() {
             self.usage.refresh(); // a turn ended: read the limits again
                                   // an agent finished or stopped: tell the user even when FoxGit is in the background
@@ -4389,6 +4412,9 @@ impl eframe::App for FoxGitApp {
             self.apply_agent_actions(acts);
         }
         for (text, ok) in self.hub.poll() {
+            self.notify(text, ok);
+        }
+        for (text, ok) in self.linear.poll() {
             self.notify(text, ok);
         }
         let tokens = self.github.tokens();
@@ -4697,6 +4723,8 @@ impl eframe::App for FoxGitApp {
             graph_prefs: crate::histfilter::saved(),
             changes_tree: crate::filetree::tree_mode(),
             custom_agents: agents::custom::list(),
+            automations: self.agents.auto.list.clone(),
+            linear: self.linear.account.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }

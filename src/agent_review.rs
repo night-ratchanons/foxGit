@@ -330,7 +330,8 @@ impl Review {
         egui::Panel::left("agent_review_files")
             .resizable(true)
             .default_size(260.0)
-            .size_range(160.0..=520.0)
+            // half the width at most (a narrow split pane keeps room for the diff)
+            .size_range(160.0..=(ui.available_width() * 0.5).clamp(160.0, 520.0))
             .frame(egui::Frame::new())
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()

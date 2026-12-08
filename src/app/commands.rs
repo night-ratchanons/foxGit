@@ -353,6 +353,19 @@ impl FoxGitApp {
                     self.tabs[i].view = View::Agents;
                     self.tabs[i].agent_chat = self.agents.demo_fill(&p, &n, &base, arg);
                 }
+                "linear" => {
+                    self.linear.demo(arg == "detail");
+                    crate::linear::show_in_inbox(ctx);
+                    self.open_launcher();
+                    self.launcher.mode = tabs::LauncherMode::Inbox;
+                }
+                "automations" => {
+                    let p = self.tabs[i].path.clone();
+                    self.tabs[i].view = View::Agents;
+                    self.tabs[i].agent_chat = None;
+                    crate::agents::automations::set_page_open(ctx, true);
+                    crate::agents::automations::demo(&mut self.agents, &p, arg);
+                }
                 "newchat" => {
                     self.agents.demo_mode(arg == "terminal");
                     self.tabs[i].view = View::Agents;

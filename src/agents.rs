@@ -9,12 +9,15 @@
 
 use crate::git;
 pub mod attach;
+pub mod automations;
 mod checkpoint;
 pub mod clis;
 pub mod custom;
 mod files;
 pub mod hooks;
 mod meter;
+pub mod panes;
+pub mod remote;
 pub mod workspace;
 
 use crate::prompts::{Profile, Snippet};
@@ -723,9 +726,11 @@ struct Extra {
     tokens: crate::usage::Tokens,
     /// What the agent's own hooks last said (working / needs you / done — `hooks.rs`).
     hook: hooks::State,
+    /// Split panes (`panes.rs`).
+    panes: panes::Layout,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Pane {
     #[default]
     Chat,
@@ -774,6 +779,7 @@ pub struct SavedTask {
     push_to: Option<PushTarget>,
     #[serde(default)]
     tokens: crate::usage::Tokens,
+    panes: panes::Layout,
 }
 
 /// One row of the sidebar's AGENTS section.
@@ -982,6 +988,10 @@ pub struct Agents {
     worktree_root: PathBuf,
     /// Which agent CLIs are installed (re-checked every few seconds while shown).
     installed: Option<(Instant, Vec<(AgentKind, bool)>)>,
+    /// Scheduled agent runs (`automations.rs`).
+    pub auto: automations::Automations,
+    /// Branch name for the next chat of an issue (Linear's `branchName`, `remote.rs`).
+    branch_hint: Option<remote::BranchHint>,
 }
 
 impl Agents {
@@ -1054,6 +1064,7 @@ impl Agents {
                         fork_from: t.fork_from,
                         push_to: t.push_to,
                         tokens: t.tokens,
+                        panes: t.panes,
                         run_cmd,
                         test_cmd,
                         ..Default::default()
@@ -1082,6 +1093,8 @@ impl Agents {
             notes: Vec::new(),
             opened: None,
             installed: None,
+            auto: Default::default(),
+            branch_hint: None,
             worktree_root: eframe::storage_dir(crate::APP_NAME)
                 .unwrap_or_else(std::env::temp_dir)
                 .join("worktrees"),
@@ -1116,6 +1129,7 @@ impl Agents {
                 fork_from: t.x.fork_from.clone(),
                 push_to: t.x.push_to.clone(),
                 tokens: t.x.tokens,
+                panes: t.x.panes.clone(),
             })
             .collect()
     }
@@ -1246,6 +1260,10 @@ impl Agents {
     /// Working → Needs you → Review → Done, like Vibe Kanban), with runs of the same task
     /// compared side by side on top. Falls back to the intro when there's nothing yet.
     pub fn board(&mut self, ui: &mut egui::Ui, repo: &Path) -> Vec<BoardAction> {
+        if automations::page_open(ui.ctx()) {
+            automations::page(self, ui, repo);
+            return Vec::new();
+        }
         let mut out = Vec::new();
         let has_drafts = self.drafts.iter().any(|d| d.repo == repo);
         if !self.tasks.iter().any(|t| t.repo == repo) && !has_drafts {
@@ -2399,6 +2417,7 @@ impl Agents {
             "files" => t.pane = Pane::Files,
             "terminal" => t.pane = Pane::Terminal,
             "chat" => t.input = "Also cover pagination @src/orders.rs".into(),
+            "split" | "split3" => panes::demo(t, pane),
             _ => return None,
         }
         Some(single)
@@ -2438,13 +2457,16 @@ impl Agents {
                 copy: cfg.copy.clone(),
                 cmd: cfg.setup.clone(),
             });
+        let branch = self
+            .hinted_branch(&f.repo, &f.prompt)
+            .unwrap_or_else(|| format!("agent/{slug}"));
         let mut task = Task {
             id,
             kind: f.kind,
             title,
             repo: f.repo,
             worktree,
-            branch: format!("agent/{slug}"),
+            branch,
             base: f.base,
             run_commands: f.run_commands,
             status: Status::Running,
@@ -2522,6 +2544,7 @@ impl Agents {
 
     /// Read what the agents printed. Returns toasts (text, ok).
     pub fn poll(&mut self) -> Vec<(String, bool)> {
+        automations::tick(self);
         let ctx = self.ctx.clone();
         for t in &mut self.tasks {
             if let Some(rx) = &t.creating {
@@ -2703,8 +2726,14 @@ impl Agents {
 
     // ------------------------------------------------------------------ task view
 
-    /// The chat with one agent (shown in the main area of the repository tab).
+    /// The chat with one agent (shown in the main area of the repository tab), maybe split
+    /// into panes (`panes.rs`).
     pub fn task_view(&mut self, ui: &mut egui::Ui, id: u64) -> Vec<TaskAction> {
+        panes::task_view(self, ui, id)
+    }
+
+    /// One drawing of the chat: all of it, or (split) the header + first pane / another pane.
+    fn task_part(&mut self, ui: &mut egui::Ui, id: u64, part: &mut panes::Part) -> Vec<TaskAction> {
         let mut out = Vec::new();
         let ctx = self.ctx.clone();
         // what the message bar offers (read before borrowing the task)
@@ -2746,7 +2775,7 @@ impl Agents {
         // ---- header
         egui::Panel::top("agent_header")
             .frame(theme::panel(p.base, 14, 10))
-            .show(ui, |ui| {
+            .show_collapsible(ui, &mut part.first(), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(if t.mode == StartMode::Terminal {
@@ -2852,7 +2881,7 @@ impl Agents {
                     let refs: Vec<&str> = labels.iter().map(|x| x.as_str()).collect();
                     let panes = [Pane::Chat, Pane::Changes, Pane::Files, Pane::Terminal];
                     let mut idx = panes.iter().position(|p| *p == t.pane).unwrap_or(0);
-                    if theme::segmented(ui, &refs, &mut idx) {
+                    if !part.split() && theme::segmented(ui, &refs, &mut idx) {
                         t.pane = panes[idx];
                         if t.pane == Pane::Changes {
                             t.review.invalidate();
@@ -2861,6 +2890,7 @@ impl Agents {
                             t.x.files.invalidate();
                         }
                     }
+                    panes::split_menu(ui, &mut t.x.panes, &mut t.pane);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let ready = t.worktree_ready;
                         let more = ui.button("⋯").on_hover_text("More");
@@ -2983,13 +3013,18 @@ impl Agents {
                 });
             });
 
+        // ---- split view: the rest goes into this drawing's pane
+        let mut pane_ui = part.enter(ui, t);
+        let ui = &mut pane_ui;
+
         // ---- actions (+ message box in the Chat tab)
         egui::Panel::bottom("agent_input")
             .frame(theme::panel(p.mantle, 14, 10))
-            .show(ui, |ui| {
+            .show_collapsible(ui, &mut part.input(), |ui| {
                 let (files_n, commits) = t.changes;
                 ui.horizontal(|ui| {
-                    ui.label(
+                    part.status(
+                        ui,
                         RichText::new(if files_n + commits == 0 {
                             "No changes yet".to_string()
                         } else {
@@ -2997,7 +3032,7 @@ impl Agents {
                         })
                         .color(p.subtext),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    part.actions(ui, |ui| {
                         let has_work = t.worktree_ready && files_n + commits > 0;
                         ui.add_enabled_ui(!running && t.worktree_ready, |ui| {
                             if ui.button("Discard…").on_hover_text("Delete the agent's copy and its branch").clicked() {
@@ -3127,7 +3162,7 @@ impl Agents {
                 if let Some(e) = attach::strip(ui, &mut t.input, Some(&t.worktree), take) {
                     out.push(TaskAction::Notify(e, false));
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     // attach files
                     let r = ui.small_button("📎 Attach file").on_hover_text("Mention files so the agent reads them (@path)");
                     if r.clicked() {
@@ -4131,7 +4166,7 @@ impl Task {
                 return note;
             }
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let resume = self.kind.can_resume() && self.session.is_some();
             let label = if resume {
                 format!("▶  Continue in {}", self.kind.name())
