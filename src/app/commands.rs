@@ -390,6 +390,7 @@ impl FoxGitApp {
                 ),
                 "undohistory" => self.apply_actions(vec![Action::UndoHistory], ctx),
                 "graphfilter" => crate::histfilter::demo(&mut self.tabs[i], arg, ctx),
+                "dropmenu" => crate::branchdnd::demo(ctx, &self.tabs[i], arg),
                 "push" => self.dialog = Some(super::push_dialog_for(&self.tabs[i])),
                 "guard" => {
                     let f = |what: &str, path: &str, line: Option<usize>, severe: bool| {

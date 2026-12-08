@@ -503,6 +503,11 @@ pub enum Action {
     FileHistory(String, bool),
     /// Interactive rebase of the commits after this one.
     InteractiveRebase(String),
+    /// New pull request form for `head` into `base` (a branch dropped on a branch).
+    CreatePr {
+        head: String,
+        base: String,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -1413,6 +1418,26 @@ impl FoxGitApp {
                         self.file_hist.push(crate::filehist::FileHistory::open(
                             &tab.path, &path, blame, ctx,
                         ));
+                    }
+                }
+                Action::CreatePr { head, base } => {
+                    if !self.tabs.is_empty() {
+                        let info = self.hub_info(self.active);
+                        // a local branch the GitHub remote doesn't have (at this commit) is pushed first
+                        let needs_push = info.locals.iter().any(|l| l.name == head && !l.pushed);
+                        let title = hub::title_from_branch(&head);
+                        let res = self.hub.open_create(
+                            &info,
+                            &head,
+                            needs_push,
+                            None,
+                            &title,
+                            "",
+                            Some(&base),
+                        );
+                        if let Err(e) = res {
+                            self.notify(e, false);
+                        }
                     }
                 }
                 Action::InteractiveRebase(base) => {

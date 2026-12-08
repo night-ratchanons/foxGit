@@ -2547,7 +2547,7 @@ fn set<T>(l: &mut Loadable<T>, r: Result<T, String>) {
 
 /// The title GitHub suggests for a branch: dashes / underscores become spaces, first letter
 /// upper case, the rest kept (`feature/fix-bug` → `Feature/fix bug`).
-fn title_from_branch(b: &str) -> String {
+pub(crate) fn title_from_branch(b: &str) -> String {
     let t = b.replace(['-', '_'], " ");
     let mut c = t.chars();
     match c.next() {

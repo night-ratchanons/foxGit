@@ -1056,6 +1056,8 @@ pub enum Op {
         name: String,
         email: String,
     },
+    /// A branch dropped on a branch: checkout + merge, or rebase a branch that isn't checked out.
+    BranchDrop(crate::branchdnd::DropOp),
     /// Stage / unstage / discard part of a file (hunks or individual lines).
     ApplyPatch {
         patch: Vec<u8>,
@@ -1194,6 +1196,7 @@ impl Op {
             Op::Abort(q) => format!("Abort {}", q.noun()),
             Op::SetIdentity { .. } => "Set author identity".into(),
             Op::ApplyPatch { label, .. } => label.clone(),
+            Op::BranchDrop(d) => d.title(),
         }
     }
 
@@ -1627,6 +1630,7 @@ impl Op {
                 c.push("-".into());
                 vec![(c, Some(patch.clone()))]
             }
+            Op::BranchDrop(d) => d.steps(),
         };
 
         let mut log = String::new();

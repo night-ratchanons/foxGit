@@ -6,6 +6,7 @@ mod agents;
 mod aicommit;
 mod app;
 mod askpass;
+mod branchdnd;
 mod branchtree;
 mod cleanup;
 mod conflict;

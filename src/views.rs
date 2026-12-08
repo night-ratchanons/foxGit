@@ -90,8 +90,10 @@ impl<'a> SideRow<'a> {
 }
 
 fn side_row(ui: &mut egui::Ui, r: SideRow<'_>) -> egui::Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(vec2(ui.available_width(), SIDE_ROW_H), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(ui.available_width(), SIDE_ROW_H),
+        Sense::click_and_drag(),
+    );
     if !ui.is_rect_visible(rect) {
         return resp;
     }
@@ -435,6 +437,7 @@ pub fn sidebar(
                     }
                     ui.add_space(12.0);
                 });
+            crate::branchdnd::overlay(ui, tab, actions);
         });
 }
 
@@ -822,6 +825,7 @@ fn local_branch_row(
         (row.icon_color, row.label_color) = (p.faint, p.faint);
     }
     let r = side_row(ui, row);
+    crate::branchdnd::row(ui, &r, tab.id, crate::branchdnd::Dragged::local(&b.name));
     let mut vis = crate::histfilter::eye(ui, &r, tab, &full);
     let tip = match &b.upstream {
         Some(up) => format!("{}\nTracking {up}\nDouble-click to checkout", b.name),
@@ -960,6 +964,7 @@ fn remote_folder(
             row.label_color = p.faint;
         }
         let r = side_row(ui, row);
+        crate::branchdnd::row(ui, &r, tab.id, crate::branchdnd::Dragged::remote(&rb.name));
         let mut vis = crate::histfilter::eye(ui, &r, tab, &full);
         let r = r.on_hover_text(format!("{}\nDouble-click to checkout", rb.name));
         if r.clicked() {
@@ -1283,8 +1288,14 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
             // Description: ref badges + summary
             let mut x = cols.desc.left();
             if let Some(labels) = tab.refs.labels.get(&commit.oid) {
-                for l in labels {
+                for (i, l) in labels.iter().enumerate() {
+                    let x0 = x;
                     x = paint_badge(ui, l, x, rect.center().y, cols.desc.right());
+                    let r = Rect::from_x_y_ranges(
+                        x0..=x - 5.0,
+                        rect.center().y - 9.0..=rect.center().y + 9.0,
+                    );
+                    crate::branchdnd::badge(ui, r, l, tab.id, (commit.oid, i));
                 }
             }
             let desc_rect = Rect::from_min_max(
