@@ -9,6 +9,7 @@
 
 use crate::git;
 mod checkpoint;
+mod files;
 pub mod workspace;
 
 use crate::prompts::{Profile, Snippet};
@@ -645,6 +646,8 @@ struct Extra {
     exe: Option<PathBuf>,
     /// Its work goes onto this existing branch (see `PushTarget`).
     push_to: Option<PushTarget>,
+    /// The Files tab (tree + preview of the agent's copy).
+    files: files::Files,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -652,6 +655,7 @@ pub enum Pane {
     #[default]
     Chat,
     Changes,
+    Files,
     Terminal,
 }
 
@@ -2327,6 +2331,7 @@ impl Agents {
         t.x.auto_pr = true;
         match pane {
             "changes" => t.pane = Pane::Changes,
+            "files" => t.pane = Pane::Files,
             "terminal" => t.pane = Pane::Terminal,
             "chat" => t.input = "Also cover pagination @src/orders.rs".into(),
             _ => return None,
@@ -2773,17 +2778,17 @@ impl Agents {
                     } else {
                         "Changes".to_string()
                     };
-                    let labels = ["💬 Chat".to_string(), changes, "⌨ Terminal".to_string()];
+                    let labels = ["💬 Chat".to_string(), changes, "Files".to_string(), "⌨ Terminal".to_string()];
                     let refs: Vec<&str> = labels.iter().map(|x| x.as_str()).collect();
-                    let mut idx = match t.pane {
-                        Pane::Chat => 0,
-                        Pane::Changes => 1,
-                        Pane::Terminal => 2,
-                    };
+                    let panes = [Pane::Chat, Pane::Changes, Pane::Files, Pane::Terminal];
+                    let mut idx = panes.iter().position(|p| *p == t.pane).unwrap_or(0);
                     if theme::segmented(ui, &refs, &mut idx) {
-                        t.pane = [Pane::Chat, Pane::Changes, Pane::Terminal][idx];
+                        t.pane = panes[idx];
                         if t.pane == Pane::Changes {
                             t.review.invalidate();
+                        }
+                        if t.pane == Pane::Files {
+                            t.x.files.invalidate();
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3123,6 +3128,7 @@ impl Agents {
 
         // ---- the selected tab
         match t.pane {
+            Pane::Files => files::pane(ui, t, running, &mut out),
             Pane::Terminal => {
                 egui::CentralPanel::default()
                     .frame(theme::panel(p.base, 14, 8))

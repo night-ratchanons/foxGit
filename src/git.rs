@@ -182,6 +182,14 @@ pub struct FileDiff {
     pub sig: u64,
     /// Whitespace differences left out of this diff (not the real diff then: no partial staging).
     pub ignore_ws: crate::diffopts::Whitespace,
+    /// What happened to the file (libgit2 delta: Added / Untracked / Deleted / Modified …) and
+    /// its old / new git file modes (0o100644, 0o100755 …; 0 = absent) — line staging of new
+    /// and deleted files needs both (see `partial.rs`).
+    pub delta: Option<ChangeKind>,
+    pub modes: (u32, u32),
+    /// Blob ids of the old / new side when libgit2 knows them (None for a working-copy file it
+    /// didn't hash) — the image diff loads and caches by these.
+    pub oids: (Option<Oid>, Option<Oid>),
 }
 
 impl FileDiff {
@@ -298,6 +306,18 @@ pub enum DiffTarget {
 }
 
 const MAX_DIFF_LINES: usize = 30_000;
+
+fn delta_kind(d: Delta) -> ChangeKind {
+    match d {
+        Delta::Added => ChangeKind::Added,
+        Delta::Untracked => ChangeKind::Untracked,
+        Delta::Deleted => ChangeKind::Deleted,
+        Delta::Renamed => ChangeKind::Renamed,
+        Delta::Typechange => ChangeKind::TypeChange,
+        Delta::Conflicted => ChangeKind::Conflicted,
+        _ => ChangeKind::Modified,
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Repository wrapper
@@ -683,6 +703,13 @@ impl Repo {
                     |f: git2::DiffFile| f.path_bytes().map(|b| b.to_vec()).unwrap_or_default();
                 fd.old_path = path_bytes(delta.old_file());
                 fd.new_path = path_bytes(delta.new_file());
+                fd.delta = Some(delta_kind(delta.status()));
+                fd.modes = (
+                    u32::from(delta.old_file().mode()),
+                    u32::from(delta.new_file().mode()),
+                );
+                let id = |f: git2::DiffFile| Some(f.id()).filter(|o| !o.is_zero());
+                fd.oids = (id(delta.old_file()), id(delta.new_file()));
             }
             if fd.lines.len() >= MAX_DIFF_LINES {
                 stopped = true;
@@ -2114,6 +2141,311 @@ mod tests {
         );
         let staged_blob = git_out(d, &["show", ":w.txt"]);
         assert_eq!(staged_blob, "a\r\nB\r\nc2");
+    }
+
+    // --- line staging of new and deleted files (partial.rs) ---
+
+    /// Run what `partial::plan` says for the selected lines; `false` = it's a whole-file op.
+    fn partial(
+        d: &Path,
+        diff: &FileDiff,
+        sel: &dyn Fn(usize) -> bool,
+        act: crate::partial::Act,
+    ) -> bool {
+        match crate::partial::plan(diff, &[0], sel, act).expect("a plan") {
+            crate::partial::Plan::Whole => false,
+            crate::partial::Plan::Apply { patch, cached } => {
+                let out = Op::ApplyPatch {
+                    patch: patch.clone(),
+                    cached,
+                    reverse: false,
+                    zero_context: false,
+                    label: "t".into(),
+                }
+                .run(d);
+                assert!(
+                    out.ok,
+                    "{}\n---\n{}",
+                    out.text,
+                    String::from_utf8_lossy(&patch)
+                );
+                true
+            }
+        }
+    }
+
+    /// Exact bytes of a file in the index (None = not in the index).
+    fn index_blob(repo: &Repo, path: &str) -> Option<Vec<u8>> {
+        let mut index = repo.repo.index().unwrap();
+        index.read(true).unwrap();
+        let e = index.get_path(Path::new(path), 0)?;
+        Some(repo.repo.find_blob(e.id).unwrap().content().to_vec())
+    }
+
+    fn line_of(diff: &FileDiff, raw: &[u8]) -> usize {
+        diff.lines
+            .iter()
+            .position(|l| l.raw == raw && matches!(l.kind, LineKind::Added | LineKind::Removed))
+            .unwrap_or_else(|| panic!("no line {:?}", String::from_utf8_lossy(raw)))
+    }
+
+    fn kinds(list: &[FileChange], path: &str) -> Vec<ChangeKind> {
+        list.iter()
+            .filter(|f| f.path == path)
+            .map(|f| f.kind)
+            .collect()
+    }
+
+    #[test]
+    fn stage_and_unstage_lines_of_a_new_file() {
+        use crate::partial::Act;
+        let t = setup();
+        let d = t.path();
+        git(d, &["config", "core.autocrlf", "false"]);
+        let path = "new dir/ใหม่ file.txt";
+        let content: &[u8] = b"l1\r\nl2\r\nl3\r\nl4";
+        fs::create_dir_all(d.join("new dir")).unwrap();
+        fs::write(d.join(path), content).unwrap();
+        let repo = Repo::open(d).unwrap();
+        let unstaged = repo
+            .diff(&DiffTarget::Unstaged { path: path.into() }, 3)
+            .unwrap();
+        assert_eq!(unstaged.delta, Some(ChangeKind::Untracked));
+        // stage l1 + l4 (the last line, without a final newline)
+        let (a, b) = (line_of(&unstaged, b"l1\r"), line_of(&unstaged, b"l4"));
+        assert!(partial(d, &unstaged, &|i| i == a || i == b, Act::Stage));
+        assert_eq!(index_blob(&repo, path).unwrap(), b"l1\r\nl4");
+        let st = repo.status().unwrap();
+        assert_eq!(kinds(&st.staged, path), [ChangeKind::Added]);
+        assert_eq!(kinds(&st.unstaged, path), [ChangeKind::Modified]);
+        assert_eq!(
+            fs::read(d.join(path)).unwrap(),
+            content,
+            "working copy untouched"
+        );
+
+        // unstage l4 from the newly added file
+        let staged = repo
+            .diff(&DiffTarget::Staged { path: path.into() }, 3)
+            .unwrap();
+        assert_eq!(staged.delta, Some(ChangeKind::Added));
+        let l4 = line_of(&staged, b"l4");
+        assert!(partial(d, &staged, &|i| i == l4, Act::Unstage));
+        assert_eq!(index_blob(&repo, path).unwrap(), b"l1\r\n");
+        // the rest (every line) = unstage the whole file
+        let staged = repo
+            .diff(&DiffTarget::Staged { path: path.into() }, 3)
+            .unwrap();
+        assert!(!partial(d, &staged, &|_| true, Act::Unstage));
+        assert_eq!(fs::read(d.join(path)).unwrap(), content);
+    }
+
+    #[test]
+    fn new_file_lines_keep_non_utf8_bytes_and_the_final_newline() {
+        use crate::partial::Act;
+        let t = setup();
+        let d = t.path();
+        // Latin-1 text: not valid UTF-8
+        let content: &[u8] = b"caf\xe9\nna\xefve\nend";
+        fs::write(d.join("latin1.txt"), content).unwrap();
+        let repo = Repo::open(d).unwrap();
+        let diff = repo
+            .diff(
+                &DiffTarget::Unstaged {
+                    path: "latin1.txt".into(),
+                },
+                3,
+            )
+            .unwrap();
+        let (a, b) = (line_of(&diff, b"caf\xe9"), line_of(&diff, b"na\xefve"));
+        assert!(partial(d, &diff, &|i| i == a || i == b, Act::Stage));
+        assert_eq!(
+            index_blob(&repo, "latin1.txt").unwrap(),
+            b"caf\xe9\nna\xefve\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_lines_of_a_new_script_keeps_it_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = setup();
+        let d = t.path();
+        let p = d.join("run.sh");
+        fs::write(&p, "#!/bin/sh\necho hi\necho bye\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        let repo = Repo::open(d).unwrap();
+        let diff = repo
+            .diff(
+                &DiffTarget::Unstaged {
+                    path: "run.sh".into(),
+                },
+                3,
+            )
+            .unwrap();
+        let first = line_of(&diff, b"#!/bin/sh");
+        assert!(partial(
+            d,
+            &diff,
+            &|i| i == first,
+            crate::partial::Act::Stage
+        ));
+        assert!(
+            git_out(d, &["ls-files", "-s", "run.sh"]).starts_with("100755"),
+            "mode kept"
+        );
+    }
+
+    #[test]
+    fn discard_lines_of_an_untracked_file() {
+        use crate::partial::Act;
+        let t = setup();
+        let d = t.path();
+        fs::write(d.join("u.txt"), "x1\ny2\nz3\n").unwrap();
+        let repo = Repo::open(d).unwrap();
+        let diff = repo
+            .diff(
+                &DiffTarget::Unstaged {
+                    path: "u.txt".into(),
+                },
+                3,
+            )
+            .unwrap();
+        let y = line_of(&diff, b"y2");
+        assert!(partial(d, &diff, &|i| i == y, Act::Discard));
+        assert_eq!(fs::read_to_string(d.join("u.txt")).unwrap(), "x1\nz3\n");
+        assert!(index_blob(&repo, "u.txt").is_none(), "still untracked");
+        let diff = repo
+            .diff(
+                &DiffTarget::Unstaged {
+                    path: "u.txt".into(),
+                },
+                3,
+            )
+            .unwrap();
+        assert!(
+            !partial(d, &diff, &|_| true, Act::Discard),
+            "all = delete the file"
+        );
+    }
+
+    #[test]
+    fn stage_lines_of_a_deleted_file() {
+        use crate::partial::Act;
+        let t = setup();
+        let d = t.path();
+        git(d, &["config", "core.autocrlf", "false"]);
+        let path = "gone file.txt";
+        fs::write(d.join(path), b"a\r\nb\r\nc").unwrap();
+        git(d, &["add", "."]);
+        git(d, &["commit", "-q", "-m", "add gone"]);
+        fs::remove_file(d.join(path)).unwrap();
+        let repo = Repo::open(d).unwrap();
+        let diff = repo
+            .diff(&DiffTarget::Unstaged { path: path.into() }, 3)
+            .unwrap();
+        assert_eq!(diff.delta, Some(ChangeKind::Deleted));
+        // staging the removal of "b" only: the index keeps the file minus that line
+        let b = line_of(&diff, b"b\r");
+        assert!(partial(d, &diff, &|i| i == b, Act::Stage));
+        assert_eq!(index_blob(&repo, path).unwrap(), b"a\r\nc");
+        let st = repo.status().unwrap();
+        assert_eq!(kinds(&st.staged, path), [ChangeKind::Modified]);
+        assert_eq!(kinds(&st.unstaged, path), [ChangeKind::Deleted]);
+        // staging the last line (no final newline) too
+        let diff = repo
+            .diff(&DiffTarget::Unstaged { path: path.into() }, 3)
+            .unwrap();
+        let c = line_of(&diff, b"c");
+        assert!(partial(d, &diff, &|i| i == c, Act::Stage));
+        assert_eq!(index_blob(&repo, path).unwrap(), b"a\r\n");
+        // everything left = stage the deletion
+        let diff = repo
+            .diff(&DiffTarget::Unstaged { path: path.into() }, 3)
+            .unwrap();
+        assert!(!partial(d, &diff, &|_| true, Act::Stage));
+        assert!(Op::Stage(vec![path.into()]).run(d).ok);
+        assert!(index_blob(&repo, path).is_none());
+        assert_eq!(
+            kinds(&repo.status().unwrap().staged, path),
+            [ChangeKind::Deleted]
+        );
+    }
+
+    #[test]
+    fn line_staging_of_a_new_file_before_the_first_commit() {
+        use crate::partial::Act;
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        git(d, &["init", "-q", "-b", "main"]);
+        fs::write(d.join("first.txt"), "a\nb\nc\n").unwrap();
+        let repo = Repo::open(d).unwrap();
+        assert!(repo.is_head_unborn());
+        let diff = repo
+            .diff(
+                &DiffTarget::Unstaged {
+                    path: "first.txt".into(),
+                },
+                3,
+            )
+            .unwrap();
+        let (a, c) = (line_of(&diff, b"a"), line_of(&diff, b"c"));
+        assert!(partial(d, &diff, &|i| i == a || i == c, Act::Stage));
+        assert_eq!(index_blob(&repo, "first.txt").unwrap(), b"a\nc\n");
+        let staged = repo
+            .diff(
+                &DiffTarget::Staged {
+                    path: "first.txt".into(),
+                },
+                3,
+            )
+            .unwrap();
+        let c = line_of(&staged, b"c");
+        assert!(partial(d, &staged, &|i| i == c, Act::Unstage));
+        assert_eq!(index_blob(&repo, "first.txt").unwrap(), b"a\n");
+    }
+
+    #[test]
+    fn restore_lines_of_a_deleted_file_and_unstage_lines_of_a_deletion() {
+        use crate::partial::Act;
+        let t = setup();
+        let d = t.path();
+        git(d, &["config", "core.autocrlf", "false"]);
+        fs::write(d.join("w.txt"), b"one\r\ntwo\r\nthree").unwrap();
+        fs::write(d.join("s.txt"), b"one\ntwo\nthree").unwrap();
+        git(d, &["add", "."]);
+        git(d, &["commit", "-q", "-m", "two files"]);
+        let repo = Repo::open(d).unwrap();
+
+        // deleted in the working copy: discarding "three" brings back a file with just that line
+        fs::remove_file(d.join("w.txt")).unwrap();
+        let diff = repo
+            .diff(
+                &DiffTarget::Unstaged {
+                    path: "w.txt".into(),
+                },
+                3,
+            )
+            .unwrap();
+        let three = line_of(&diff, b"three");
+        assert!(partial(d, &diff, &|i| i == three, Act::Discard));
+        assert_eq!(fs::read(d.join("w.txt")).unwrap(), b"three");
+
+        // a staged deletion: unstaging "two" puts a file with just that line in the index
+        git(d, &["rm", "-q", "s.txt"]);
+        let diff = repo
+            .diff(
+                &DiffTarget::Staged {
+                    path: "s.txt".into(),
+                },
+                3,
+            )
+            .unwrap();
+        assert_eq!(diff.delta, Some(ChangeKind::Deleted));
+        let two = line_of(&diff, b"two");
+        assert!(partial(d, &diff, &|i| i == two, Act::Unstage));
+        assert_eq!(index_blob(&repo, "s.txt").unwrap(), b"two\n");
+        assert!(!d.join("s.txt").exists(), "working copy untouched");
     }
 
     #[test]

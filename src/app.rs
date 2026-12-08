@@ -232,7 +232,16 @@ impl RepoTab {
                 None
             };
         }
+        let before = (
+            self.diff_target.clone(),
+            self.diff.take(),
+            self.line_sel.clone(),
+        );
         self.reload_diff();
+        // a refresh that changed nothing (window focus, watcher) keeps the picked lines
+        if crate::partial::unchanged(&before.0, &before.1, &self.diff_target, &self.diff) {
+            self.line_sel = before.2;
+        }
         // forget the open conflicted file once it's resolved (picks survive other refreshes)
         if self
             .conflict
@@ -612,6 +621,9 @@ struct Saved {
     /// Hidden / solo / pinned branches and graph scope, per repository.
     #[serde(default)]
     graph_prefs: Vec<(PathBuf, crate::histfilter::Prefs)>,
+    /// Changes lists grouped by folder (List | Tree).
+    #[serde(default)]
+    changes_tree: bool,
 }
 
 /// Result of looking for `git` at startup.
@@ -860,6 +872,7 @@ impl FoxGitApp {
         app.agents.last_mode = saved.agent_mode;
         crate::terminal::set_font_size(app.term_font);
         crate::diffopts::init(saved.diff);
+        crate::filetree::set_tree_mode(saved.changes_tree);
         app.apply_theme(&cc.egui_ctx);
         app.start_git_check(&cc.egui_ctx);
         if chrono::Utc::now().timestamp() - app.last_update_check > 24 * 3600 {
@@ -4644,6 +4657,7 @@ impl eframe::App for FoxGitApp {
             wc: self.wc.saved.clone(),
             diff: crate::diffopts::get(),
             graph_prefs: crate::histfilter::saved(),
+            changes_tree: crate::filetree::tree_mode(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }

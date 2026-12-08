@@ -527,6 +527,7 @@ impl FoxGitApp {
                         "https://github.com/acme/monorepo.git",
                     ));
                 }
+                _ if crate::partial::demo(&mut self.tabs[i], ctx, k, arg) => {}
                 _ => {}
             }
         }

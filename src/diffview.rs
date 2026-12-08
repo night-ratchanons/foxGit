@@ -25,21 +25,25 @@ fn partial_mode(tab: &RepoTab) -> Option<Partial> {
     if diff.binary || diff.truncated || diff.hunks.is_empty() || diff.ignore_ws.ignores() {
         return None;
     }
-    // New / deleted / untracked / conflicted files are handled per file.
+    // Modified, new (untracked / added) and deleted text files; conflicted ones stay whole.
+    let by_line = |k: ChangeKind| {
+        k == ChangeKind::Modified
+            || (k != ChangeKind::Conflicted && crate::partial::shape(diff).is_some())
+    };
     match tab.diff_target.as_ref()? {
         DiffTarget::Unstaged { path } => tab
             .status
             .unstaged
             .iter()
             .find(|f| &f.path == path)
-            .filter(|f| f.kind == ChangeKind::Modified)
+            .filter(|f| by_line(f.kind))
             .map(|_| Partial::Unstaged),
         DiffTarget::Staged { path } => tab
             .status
             .staged
             .iter()
             .find(|f| &f.path == path)
-            .filter(|f| f.kind == ChangeKind::Modified)
+            .filter(|f| by_line(f.kind))
             .map(|_| Partial::Staged),
         DiffTarget::Commit { .. } => None,
     }
@@ -59,6 +63,14 @@ fn partial_op(
     lines: Option<&std::collections::BTreeSet<usize>>,
     op: PartialOp,
 ) -> Option<Action> {
+    if crate::partial::shape(diff).is_some() {
+        let act = match op {
+            PartialOp::Stage => crate::partial::Act::Stage,
+            PartialOp::Unstage => crate::partial::Act::Unstage,
+            PartialOp::Discard => crate::partial::Act::Discard,
+        };
+        return crate::partial::action(tab, diff, hunks, lines, act);
+    }
     let (cached, reverse) = match op {
         PartialOp::Stage => (true, false),
         PartialOp::Unstage => (true, true),
@@ -110,7 +122,7 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
         | DiffTarget::Unstaged { path } => path.clone(),
     };
     crate::diffopts::sync(tab);
-    let partial = partial_mode(tab);
+    let partial = partial_mode(tab).filter(|_| !crate::preview::previewing(ui.ctx(), &path));
 
     // ---------------------------------------------------------------- header
     let pl = crate::theme::pal(ui);
@@ -340,6 +352,10 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
         None => return,
     };
 
+    crate::preview::diff_toggle(ui, &path);
+    if crate::preview::diff_body(ui, tab, &diff) || crate::imagediff::show(ui, tab, &diff) {
+        return;
+    }
     if diff.binary {
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new("Binary file — no text preview").weak())
