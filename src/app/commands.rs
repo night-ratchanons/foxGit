@@ -395,6 +395,31 @@ impl FoxGitApp {
                         self.apply_actions(vec![Action::InteractiveRebase(b)], ctx);
                     }
                 }
+                "reword" | "squashsel" | "commitsel" | "rewritemenu" => {
+                    crate::rewrite::demo(&mut self.tabs[i], k, arg)
+                }
+                "absorb" | "absorbfake" => {
+                    self.tabs[i].view = View::FileStatus;
+                    crate::absorb::demo(&mut self.tabs[i], k, ctx);
+                }
+                // bisect:<bad>..<good> starts a real session in the repository (bisectreset
+                // ends it); bisectrun[:cmd] opens the Run command… window
+                "bisect" | "bisectreset" => {
+                    let (id, path) = (self.tabs[i].id, self.tabs[i].path.clone());
+                    let op = match arg.split_once("..") {
+                        _ if k == "bisectreset" => Op::BisectReset,
+                        Some((bad, good)) => Op::BisectStart {
+                            bad: Some(bad.to_string()),
+                            good: vec![good.to_string()],
+                        },
+                        None => Op::BisectStart {
+                            bad: (!arg.is_empty()).then(|| arg.to_string()),
+                            good: Vec::new(),
+                        },
+                    };
+                    self.enqueue(Some(id), path, super::JobKind::Op(op));
+                }
+                "bisectrun" => crate::bisect::demo(&mut self.tabs[i], k, arg),
                 "filehist" | "blame" => self.apply_actions(
                     vec![Action::FileHistory(arg.to_string(), k == "blame")],
                     ctx,

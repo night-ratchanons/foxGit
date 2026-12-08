@@ -64,6 +64,7 @@ pub fn describe(msg: &str) -> String {
             short_ref(rest.strip_prefix("moving to ").unwrap_or(rest))
         ),
         "cherry-pick" => format!("Cherry-pick {}", quoted(rest)),
+        "absorb" => format!("Absorb {}", rest.trim()),
         "revert" => format!("Revert {}", quoted(rest)),
         k if k.starts_with("merge ") => {
             let what = &k["merge ".len()..];
@@ -138,11 +139,28 @@ pub fn plan(entries: &[Entry], head: Oid, pushed: impl Fn(Oid) -> bool) -> Optio
     }
     let rebasing = |x: &str| x.starts_with("rebase") || x.starts_with("pull --rebase");
     if rebasing(m) {
-        // back to before the rebase started
+        // back to before the rebase started (`exec git commit --amend` lines of the todo — a
+        // reworded commit — log as commits in between)
         let start = entries
             .iter()
-            .take_while(|x| rebasing(&x.message))
-            .position(|x| x.message.contains("(start)"))?;
+            .take_while(|x| rebasing(&x.message) || x.message.starts_with("commit"))
+            .position(|x| rebasing(&x.message) && x.message.contains("(start)"))?;
+        // FoxGit's Absorb: fixup commits (`absorb:` entry), then this rebase → back to before
+        // both, the absorbed changes staged again
+        if let Some(a) = entries
+            .get(start + 1)
+            .filter(|a| a.message.starts_with("absorb:") && a.new == entries[start].old)
+        {
+            return Some(Plan {
+                label: "Undo absorb".into(),
+                op: Op::ResetTo {
+                    commit: a.old.to_string(),
+                    mode: "soft".into(),
+                },
+                warn: warn("The rewritten branch"),
+                when: e.when,
+            });
+        }
         return Some(Plan {
             label: "Undo rebase".into(),
             op: Op::ResetTo {
@@ -398,6 +416,48 @@ mod tests {
                 commit: oid(2).to_string(),
                 mode: "keep".into()
             }
+        );
+        // a reworded commit (exec git commit --amend) in the middle of it
+        let list = [
+            e(5, 6, "rebase (finish): returning to refs/heads/topic"),
+            e(4, 5, "rebase (pick): three"),
+            e(3, 4, "commit (amend): Two, better"),
+            e(2, 3, "rebase (start): checkout 1111111"),
+            e(1, 2, "commit: three"),
+        ];
+        let p = plan(&list, oid(6), never).unwrap();
+        assert_eq!(p.label, "Undo rebase");
+        assert_eq!(
+            p.op,
+            Op::ResetTo {
+                commit: oid(2).to_string(),
+                mode: "keep".into()
+            }
+        );
+        // Absorb: its fixups + the autosquash rebase → back to before both, softly
+        let list = [
+            e(4, 5, "rebase (finish): returning to refs/heads/topic"),
+            e(
+                3,
+                4,
+                "rebase (fixup): # This is a combination of 2 commits.",
+            ),
+            e(2, 3, "rebase (start): checkout 2222222"),
+            e(1, 2, "absorb: 2 changes into 1 commit"),
+            e(0, 1, "commit: one"),
+        ];
+        let p = plan(&list, oid(5), never).unwrap();
+        assert_eq!(p.label, "Undo absorb");
+        assert_eq!(
+            p.op,
+            Op::ResetTo {
+                commit: oid(1).to_string(),
+                mode: "soft".into()
+            }
+        );
+        assert_eq!(
+            describe("absorb: 2 changes into 1 commit"),
+            "Absorb 2 changes into 1 commit"
         );
         // a merge → reset --keep
         let p = plan(

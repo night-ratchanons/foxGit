@@ -1017,6 +1017,23 @@ pub enum Op {
         todo: String,
         messages: Vec<String>,
     },
+    /// New message for HEAD only (`commit --amend --only`: staged changes stay staged).
+    AmendMessage(String),
+    /// Staged hunks into the commits that last touched their lines (`absorb::run`).
+    Absorb(Box<crate::absorb::Plan>),
+    /// `git bisect start [<bad> [<good>…]]`; good ones without a bad one are marked after.
+    BisectStart {
+        bad: Option<String>,
+        good: Vec<String>,
+    },
+    /// `git bisect <term> [<commit>]` (term = bad / good / skip or the session's own words).
+    BisectMark {
+        term: String,
+        commit: Option<String>,
+    },
+    BisectReset,
+    /// `git bisect run sh -c <command>`.
+    BisectRun(String),
     /// Recreate deleted branches at their old tips (Undo).
     RestoreBranches(Vec<(String, String)>),
     /// Delete several local branches (`-D`: squash-merged ones aren't "merged" to git).
@@ -1188,9 +1205,28 @@ impl Op {
             Op::AgentRestore { .. } => "Restore agent's copy to a checkpoint".into(),
             Op::CheckoutPr { number, .. } => format!("Checkout pull request #{number}"),
             Op::Restack { top, onto, .. } => format!("Restack {top} onto {onto}"),
+            Op::RebaseInteractive { base, .. } if base == "--root" => {
+                "Interactive rebase from the first commit".into()
+            }
             Op::RebaseInteractive { base, .. } => {
                 format!("Interactive rebase onto {}", &base[..7.min(base.len())])
             }
+            Op::AmendMessage(_) => "Edit commit message".into(),
+            Op::BisectStart { .. } => "Bisect: start".into(),
+            Op::BisectMark { term, commit } => format!(
+                "Bisect: mark {} {term}",
+                commit
+                    .as_deref()
+                    .map(|c| &c[..7.min(c.len())])
+                    .unwrap_or("HEAD")
+            ),
+            Op::BisectReset => "Bisect: reset".into(),
+            Op::BisectRun(cmd) => format!("Bisect: run {cmd}"),
+            Op::Absorb(p) => format!(
+                "Absorb into {} commit{}",
+                p.groups.len(),
+                if p.groups.len() == 1 { "" } else { "s" }
+            ),
             Op::Raw(args) => format!("git {}", args.join(" ")),
             Op::RestoreBranches(list) => match list.len() {
                 1 => format!("Restore branch {}", list[0].0),
@@ -1521,6 +1557,36 @@ impl Op {
                     None,
                 )]
             }
+            Op::Absorb(plan) => return crate::absorb::run(dir, plan),
+            Op::BisectStart { bad, good } => match bad {
+                Some(b) => {
+                    let mut c = s(&["bisect", "start", b]);
+                    c.extend(good.iter().cloned());
+                    vec![(c, None)]
+                }
+                None => std::iter::once((s(&["bisect", "start"]), None))
+                    .chain(good.iter().map(|g| (s(&["bisect", "good", g]), None)))
+                    .collect(),
+            },
+            Op::BisectMark { term, commit } => {
+                let mut c = s(&["bisect", term]);
+                c.extend(commit.iter().cloned());
+                vec![(c, None)]
+            }
+            Op::BisectReset => vec![(s(&["bisect", "reset"]), None)],
+            Op::BisectRun(cmd) => vec![(s(&["bisect", "run", "sh", "-c", cmd]), None)],
+            Op::AmendMessage(message) => vec![(
+                s(&[
+                    "commit",
+                    "--amend",
+                    "--only",
+                    "--allow-empty",
+                    "-q",
+                    "-F",
+                    "-",
+                ]),
+                Some(message.clone().into_bytes()),
+            )],
             Op::RestoreBranches(list) => list
                 .iter()
                 .map(|(name, sha)| (s(&["branch", name, sha]), None))
@@ -2292,6 +2358,491 @@ mod tests {
         assert_eq!(log.lines().collect::<Vec<_>>(), ["one", "Four and three"]);
         assert!(!d.join("two.txt").exists());
         assert!(d.join("three.txt").exists() && d.join("four.txt").exists());
+    }
+
+    /// Plan a quick history edit on the repository as it is now and run it.
+    fn quick_edit(d: &Path, edit: impl Fn(&crate::rewrite::Line) -> crate::rewrite::Edit) {
+        let repo = git2::Repository::open(d).unwrap();
+        let line = crate::rewrite::line(&repo, 300).unwrap();
+        let p = crate::rewrite::plan(&line, &edit(&line)).unwrap();
+        let out = p.op.run(d);
+        assert!(out.ok, "{}", out.text);
+    }
+
+    fn by_subject(line: &crate::rewrite::Line, s: &str) -> git2::Oid {
+        line.rows
+            .iter()
+            .find(|r| r.message.lines().next() == Some(s))
+            .unwrap_or_else(|| panic!("no commit {s}"))
+            .oid
+    }
+
+    fn subjects(d: &Path, n: usize) -> Vec<String> {
+        git_out(d, &["log", "--format=%s", &format!("-{n}")])
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn quick_edits_reword_squash_fixup_drop_move() {
+        use crate::rewrite::Edit;
+        let t = setup();
+        let d = t.path();
+        for n in ["one", "two", "three", "four"] {
+            fs::write(d.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+            git(d, &["add", "."]);
+            git(d, &["commit", "-q", "-m", n]);
+        }
+        let repo = git2::Repository::open(d).unwrap();
+        let line = crate::rewrite::line(&repo, 300).unwrap();
+        // the line stops at the merge below "one"
+        assert_eq!(line.rows.len(), 4);
+        assert!(line.merge.is_some() && line.below == line.merge);
+        assert_eq!(line.pushed_from, None);
+
+        // reword an older commit, with uncommitted work around (autostash)
+        fs::write(d.join("a.txt"), "one\ntwo\nthree\nwip\n").unwrap();
+        let before = git_out(d, &["rev-parse", "HEAD"]).trim().to_string();
+        quick_edit(d, |l| {
+            Edit::Reword(
+                by_subject(l, "two"),
+                "Two, reworded\n\n#123 a line that starts with a hash".into(),
+            )
+        });
+        assert_eq!(
+            subjects(d, 5),
+            [
+                "four",
+                "three",
+                "Two, reworded",
+                "one",
+                "Merge branch 'feature'"
+            ]
+        );
+        assert!(git_out(d, &["log", "-1", "--format=%B", "HEAD~2"]).contains("#123 a line"));
+        assert_eq!(
+            fs::read_to_string(d.join("a.txt")).unwrap(),
+            "one\ntwo\nthree\nwip\n"
+        );
+        // Undo reads the rebase (with the amend inside it) and goes back to before it
+        let repo = git2::Repository::open(d).unwrap();
+        let head = repo.head().unwrap().target().unwrap();
+        let undo = crate::undo::plan(&crate::undo::entries(&repo, 50), head, |_| false).unwrap();
+        assert_eq!(undo.label, "Undo rebase");
+        assert_eq!(
+            undo.op,
+            Op::ResetTo {
+                commit: before,
+                mode: "keep".into()
+            }
+        );
+        git(d, &["checkout", "-q", "--", "a.txt"]);
+
+        // reword HEAD: amend the message only, staged changes stay staged
+        fs::write(d.join("staged.txt"), "s\n").unwrap();
+        git(d, &["add", "staged.txt"]);
+        quick_edit(d, |l| Edit::Reword(by_subject(l, "four"), "Four!".into()));
+        assert_eq!(subjects(d, 1), ["Four!"]);
+        assert_eq!(
+            git_out(d, &["diff", "--cached", "--name-only"]).trim(),
+            "staged.txt"
+        );
+        assert!(git_out(d, &["show", "--name-only", "--format=", "HEAD"])
+            .lines()
+            .all(|l| l != "staged.txt"));
+        git(d, &["rm", "-q", "--cached", "staged.txt"]);
+        fs::remove_file(d.join("staged.txt")).unwrap();
+
+        // squash HEAD into its parent: both messages
+        quick_edit(d, |l| Edit::Squash(by_subject(l, "Four!")));
+        assert_eq!(subjects(d, 2), ["three", "Two, reworded"]);
+        assert_eq!(
+            git_out(d, &["log", "-1", "--format=%B"]).trim(),
+            "three\n\nFour!"
+        );
+        assert!(d.join("four.txt").exists());
+
+        // fixup keeps the parent's message
+        quick_edit(d, |l| Edit::Fixup(by_subject(l, "three")));
+        assert_eq!(subjects(d, 2), ["Two, reworded", "one"]);
+        assert!(d.join("three.txt").exists());
+
+        for n in ["five", "six", "seven"] {
+            fs::write(d.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+            git(d, &["add", "."]);
+            git(d, &["commit", "-q", "-m", n]);
+        }
+        // move up / down / drag
+        quick_edit(d, |l| Edit::MoveUp(by_subject(l, "five")));
+        assert_eq!(subjects(d, 3), ["seven", "five", "six"]);
+        quick_edit(d, |l| Edit::MoveDown(by_subject(l, "seven")));
+        assert_eq!(subjects(d, 3), ["five", "seven", "six"]);
+        quick_edit(d, |l| Edit::Move(by_subject(l, "five"), 3));
+        assert_eq!(subjects(d, 4), ["seven", "six", "Two, reworded", "five"]);
+
+        // drop an older commit, then HEAD
+        quick_edit(d, |l| Edit::Drop(by_subject(l, "Two, reworded")));
+        assert!(!d.join("two.txt").exists());
+        assert_eq!(subjects(d, 3), ["seven", "six", "five"]);
+        quick_edit(d, |l| Edit::Drop(by_subject(l, "seven")));
+        assert_eq!(subjects(d, 2), ["six", "five"]);
+        assert!(!d.join("seven.txt").exists());
+
+        // squash selected, with a new message
+        quick_edit(d, |l| {
+            Edit::SquashMany(
+                vec![by_subject(l, "six"), by_subject(l, "five")],
+                "Five and six".into(),
+            )
+        });
+        assert_eq!(subjects(d, 2), ["Five and six", "one"]);
+        assert!(d.join("five.txt").exists() && d.join("six.txt").exists());
+        assert!(git_out(d, &["status", "--porcelain"]).trim().is_empty());
+    }
+
+    #[test]
+    fn quick_edits_reach_the_root_commit() {
+        use crate::rewrite::Edit;
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        git(d, &["init", "-q", "-b", "main"]);
+        git(d, &["config", "user.name", "Tester"]);
+        git(d, &["config", "user.email", "t@example.com"]);
+        git(d, &["config", "commit.gpgsign", "false"]);
+        for n in ["root", "two", "three"] {
+            fs::write(d.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+            git(d, &["add", "."]);
+            git(d, &["commit", "-q", "-m", n]);
+        }
+        let root = git_out(d, &["rev-list", "--max-parents=0", "HEAD"]);
+        // dropping the second commit keeps the root as it is (`--root`, picked unchanged)
+        quick_edit(d, |l| Edit::Drop(by_subject(l, "two")));
+        assert_eq!(subjects(d, 5), ["three", "root"]);
+        assert_eq!(git_out(d, &["rev-list", "--max-parents=0", "HEAD"]), root);
+        // reword the root, then melt the other commit into it
+        quick_edit(d, |l| Edit::Reword(by_subject(l, "root"), "Start".into()));
+        assert_eq!(subjects(d, 5), ["three", "Start"]);
+        quick_edit(d, |l| Edit::Fixup(by_subject(l, "three")));
+        assert_eq!(subjects(d, 5), ["Start"]);
+        assert!(d.join("three.txt").exists());
+        let repo = git2::Repository::open(d).unwrap();
+        let line = crate::rewrite::line(&repo, 300).unwrap();
+        assert!(crate::rewrite::plan(&line, &Edit::Drop(line.rows[0].oid)).is_err());
+    }
+
+    /// main = "base" (app.txt: line 1 … line 12) pushed to a bare `origin`; branch `feature`
+    /// (no upstream) with commits made by `commits`.
+    fn absorb_repo(commits: &[(&str, &[(usize, &str)])]) -> (tempfile::TempDir, tempfile::TempDir) {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        git(d, &["init", "-q", "-b", "main"]);
+        git(d, &["config", "user.name", "Tester"]);
+        git(d, &["config", "user.email", "t@example.com"]);
+        git(d, &["config", "commit.gpgsign", "false"]);
+        let base: String = (1..=12).map(|n| format!("line {n}\n")).collect();
+        fs::write(d.join("app.txt"), base).unwrap();
+        git(d, &["add", "."]);
+        git(d, &["commit", "-q", "-m", "base"]);
+        let bare = tempfile::tempdir().unwrap();
+        git(bare.path(), &["init", "-q", "--bare"]);
+        let url = bare.path().display().to_string();
+        git(d, &["remote", "add", "origin", &url]);
+        git(d, &["push", "-q", "origin", "main"]);
+        git(d, &["checkout", "-q", "-b", "feature"]);
+        for (msg, edits) in commits {
+            set_lines(d, edits);
+            git(d, &["commit", "-q", "-am", msg]);
+        }
+        (t, bare)
+    }
+
+    /// Replace lines of app.txt (1-based); "" deletes, "a\nb" adds lines.
+    fn set_lines(d: &Path, edits: &[(usize, &str)]) {
+        let text = fs::read_to_string(d.join("app.txt")).unwrap();
+        let mut lines: Vec<String> = text.lines().map(String::from).collect();
+        for (n, s) in edits {
+            lines[n - 1] = s.to_string();
+        }
+        let out: String = lines
+            .iter()
+            .filter(|l| !l.is_empty())
+            .map(|l| format!("{l}\n"))
+            .collect();
+        fs::write(d.join("app.txt"), out).unwrap();
+    }
+
+    #[test]
+    fn absorb_puts_staged_hunks_into_their_commits() {
+        let (t, _bare) = absorb_repo(&[
+            ("c1", &[(2, "TWO"), (3, "THREE"), (4, "FOUR")]),
+            ("c2", &[(9, "NINE")]),
+        ]);
+        let d = t.path();
+        fs::write(d.join("b.txt"), "b\n").unwrap();
+        git(d, &["add", "b.txt"]);
+        git(d, &["commit", "-q", "-m", "c3 adds b"]);
+        let head = git_out(d, &["rev-parse", "HEAD"]).trim().to_string();
+        // staged: line 2 (c1), an insertion inside c1's lines, line 5 (base), line 9 (c2),
+        // a new file; unstaged: b.txt
+        set_lines(
+            d,
+            &[(2, "TWO!"), (3, "THREE\n3.5"), (5, "FIVE"), (9, "NINE!")],
+        );
+        fs::write(d.join("new file.txt"), "new\n").unwrap();
+        git(d, &["add", "app.txt", "new file.txt"]);
+        fs::write(d.join("b.txt"), "b changed\n").unwrap();
+        let worktree = fs::read_to_string(d.join("app.txt")).unwrap();
+
+        let a = crate::absorb::analyze(d).unwrap();
+        assert_eq!(a.since, "since origin/main");
+        assert_eq!(a.cands.len(), 3);
+        let subject = |h: &crate::absorb::Hunk| match &h.target {
+            Ok(o) => a
+                .cands
+                .iter()
+                .find(|c| c.oid == *o)
+                .unwrap()
+                .subject
+                .clone(),
+            Err(e) => format!("stays: {e}"),
+        };
+        let got: Vec<(String, u32, String)> = a
+            .hunks
+            .iter()
+            .map(|h| (h.path.clone(), h.old_start, subject(h)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("app.txt".to_string(), 2, "c1".to_string()),
+                ("app.txt".into(), 3, "c1".into()),
+                (
+                    "app.txt".into(),
+                    5,
+                    "stays: Last changed before your own commits".into()
+                ),
+                ("app.txt".into(), 9, "c2".into()),
+                (
+                    "new file.txt".into(),
+                    0,
+                    "stays: New file — nothing to absorb into".into()
+                ),
+            ]
+        );
+        let plan = a.plan().unwrap();
+        assert_eq!(plan.groups.len(), 2);
+        let op = Op::Absorb(Box::new(plan));
+        assert_eq!(op.title(), "Absorb into 2 commits");
+        let out = op.run(d);
+        assert!(out.ok, "{}", out.text);
+
+        assert_eq!(subjects(d, 4), ["c3 adds b", "c2", "c1", "base"]);
+        let c1 = git_out(d, &["show", "HEAD~2:app.txt"]);
+        assert_eq!(
+            c1.lines().take(6).collect::<Vec<_>>(),
+            ["line 1", "TWO!", "THREE", "3.5", "FOUR", "line 5"]
+        );
+        let now = git_out(d, &["show", "HEAD:app.txt"]);
+        assert!(now.contains("NINE!\n") && !now.contains("FIVE"));
+        // what wasn't absorbed is still staged, the unstaged change still unstaged
+        assert_eq!(
+            git_out(d, &["diff", "--cached", "--name-only"]),
+            "app.txt\nnew file.txt"
+        );
+        let staged = git_out(d, &["diff", "--cached", "-U0", "app.txt"]);
+        assert!(
+            staged.contains("+FIVE") && !staged.contains("TWO"),
+            "{staged}"
+        );
+        assert_eq!(git_out(d, &["diff", "--name-only"]).trim(), "b.txt");
+        assert_eq!(fs::read_to_string(d.join("app.txt")).unwrap(), worktree);
+        assert!(!git_out(d, &["log", "--format=%s"]).contains("fixup!"));
+
+        // Undo: back to before the absorb, everything staged again
+        let repo = git2::Repository::open(d).unwrap();
+        let now = repo.head().unwrap().target().unwrap();
+        let undo = crate::undo::plan(&crate::undo::entries(&repo, 50), now, |_| false).unwrap();
+        assert_eq!(undo.label, "Undo absorb");
+        assert_eq!(
+            undo.op,
+            Op::ResetTo {
+                commit: head.clone(),
+                mode: "soft".into()
+            }
+        );
+        let out = undo.op.run(d);
+        assert!(out.ok, "{}", out.text);
+        assert_eq!(git_out(d, &["rev-parse", "HEAD"]).trim(), head);
+        let staged = git_out(d, &["diff", "--cached", "-U0", "app.txt"]);
+        assert!(
+            staged.contains("+TWO!") && staged.contains("+NINE!"),
+            "{staged}"
+        );
+    }
+
+    #[test]
+    fn absorb_puts_everything_back_when_the_rebase_conflicts() {
+        // the fix belongs to c1, but c2 changed the very next line
+        let (t, _bare) = absorb_repo(&[("c1", &[(2, "TWO")]), ("c2", &[(3, "THREE")])]);
+        let d = t.path();
+        let head = git_out(d, &["rev-parse", "HEAD"]).trim().to_string();
+        set_lines(d, &[(2, "TWO!")]);
+        git(d, &["add", "app.txt"]);
+        let a = crate::absorb::analyze(d).unwrap();
+        assert!(a.hunks[0].target.is_ok());
+        let out = Op::Absorb(Box::new(a.plan().unwrap())).run(d);
+        assert!(!out.ok, "{}", out.text);
+        assert!(out.text.contains("nothing changed"), "{}", out.text);
+        assert_eq!(git_out(d, &["rev-parse", "HEAD"]).trim(), head);
+        assert_eq!(
+            Sequence::of(git2::Repository::open(d).unwrap().state()),
+            None
+        );
+        let staged = git_out(d, &["diff", "--cached", "-U0"]);
+        assert!(staged.contains("+TWO!"), "{staged}");
+        assert!(git_out(d, &["diff"]).trim().is_empty());
+        // a stale plan is refused
+        let a = crate::absorb::analyze(d).unwrap();
+        fs::write(d.join("app.txt"), "changed again\n").unwrap();
+        git(d, &["add", "app.txt"]);
+        let out = Op::Absorb(Box::new(a.plan().unwrap())).run(d);
+        assert!(
+            !out.ok && out.text.contains("open Absorb again"),
+            "{}",
+            out.text
+        );
+    }
+
+    /// c1 … c9 on main; the bug arrives in c6. Returns (dir, commit ids oldest first).
+    fn bisect_repo() -> (tempfile::TempDir, Vec<String>) {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        git(d, &["init", "-q", "-b", "main"]);
+        git(d, &["config", "user.name", "Tester"]);
+        git(d, &["config", "user.email", "t@example.com"]);
+        git(d, &["config", "commit.gpgsign", "false"]);
+        let mut ids = Vec::new();
+        for n in 1..=9 {
+            let body = if n >= 6 {
+                "price = 0 # bug\n"
+            } else {
+                "price = 10\n"
+            };
+            fs::write(d.join("app.txt"), format!("{body}v{n}\n")).unwrap();
+            git(d, &["add", "."]);
+            git(d, &["commit", "-q", "-m", &format!("c{n}")]);
+            ids.push(git_out(d, &["rev-parse", "HEAD"]).trim().to_string());
+        }
+        (t, ids)
+    }
+
+    fn bisect_state(d: &Path) -> crate::bisect::State {
+        crate::bisect::read(&git2::Repository::open(d).unwrap())
+    }
+
+    fn run_ok(d: &Path, op: Op) {
+        let out = op.run(d);
+        assert!(out.ok, "{}", out.text);
+    }
+
+    #[test]
+    fn bisect_by_hand_finds_the_first_bad_commit() {
+        let (t, ids) = bisect_repo();
+        let d = t.path();
+        assert!(!bisect_state(d).active);
+        // the first mark starts it; the banner then wants the other end
+        run_ok(
+            d,
+            Op::BisectStart {
+                bad: Some(ids[8].clone()),
+                good: Vec::new(),
+            },
+        );
+        let st = bisect_state(d);
+        assert!(st.active && !st.testing());
+        assert_eq!(st.bad.map(|o| o.to_string()), Some(ids[8].clone()));
+        // the conflict banner stays away; history edits are blocked
+        let repo = git2::Repository::open(d).unwrap();
+        assert_eq!(Sequence::of(repo.state()), None);
+        assert!(crate::rewrite::blocked(&repo).is_some());
+        run_ok(
+            d,
+            Op::BisectMark {
+                term: "good".into(),
+                commit: Some(ids[0].clone()),
+            },
+        );
+        let mut seen = 0;
+        loop {
+            let st = bisect_state(d);
+            if let Some(first) = st.first_bad {
+                assert_eq!(first.to_string(), ids[5]);
+                assert_eq!(st.subject(first), "c6");
+                break;
+            }
+            assert!(st.testing(), "{st:?}");
+            assert!(st.left >= 1 && crate::bisect::steps(st.left) <= 3);
+            let bug = fs::read_to_string(d.join("app.txt"))
+                .unwrap()
+                .contains("bug");
+            // skip once, to see skips counted out
+            let term = match (seen, bug) {
+                (1, _) => "skip",
+                (_, true) => "bad",
+                _ => "good",
+            };
+            run_ok(
+                d,
+                Op::BisectMark {
+                    term: term.into(),
+                    commit: None,
+                },
+            );
+            if term == "skip" {
+                assert_eq!(bisect_state(d).skip.len(), 1);
+            }
+            seen += 1;
+            assert!(seen < 10, "bisect doesn't end");
+        }
+        run_ok(d, Op::BisectReset);
+        assert!(!bisect_state(d).active);
+        assert_eq!(git_out(d, &["branch", "--show-current"]).trim(), "main");
+        assert_eq!(git_out(d, &["rev-parse", "HEAD"]).trim(), ids[8]);
+    }
+
+    #[test]
+    fn bisect_run_finds_the_first_bad_commit() {
+        let (t, ids) = bisect_repo();
+        let d = t.path();
+        // good first (no bad yet), then the bad end, then a script answers
+        run_ok(
+            d,
+            Op::BisectStart {
+                bad: None,
+                good: vec![ids[1].clone()],
+            },
+        );
+        let st = bisect_state(d);
+        assert!(st.active && st.bad.is_none() && st.good.len() == 1);
+        run_ok(
+            d,
+            Op::BisectMark {
+                term: "bad".into(),
+                commit: None,
+            },
+        );
+        assert!(bisect_state(d).testing());
+        let op = Op::BisectRun("! grep -q bug app.txt".into());
+        assert_eq!(op.title(), "Bisect: run ! grep -q bug app.txt");
+        let out = op.run(d);
+        assert!(out.ok, "{}", out.text);
+        assert!(out.text.contains("is the first bad commit"), "{}", out.text);
+        let st = bisect_state(d);
+        assert_eq!(st.first_bad.map(|o| o.to_string()), Some(ids[5].clone()));
+        assert!(!st.testing());
+        run_ok(d, Op::BisectReset);
+        assert!(!bisect_state(d).active);
     }
 
     #[test]

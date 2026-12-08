@@ -1628,8 +1628,8 @@ pub fn palette_action(tab: &RepoTab) -> Action {
 pub fn commit_menu(ui: &mut egui::Ui, tab: &RepoTab, oid: Oid, actions: &mut Vec<Action>) {
     ui.separator();
     let sha = oid.to_string();
-    if tab.commit_picks.len() == 2 && tab.commit_picks.contains(&oid) {
-        let (a, b) = pair_order(&tab.commits, tab.commit_picks[0], tab.commit_picks[1]);
+    if tab.commit_sel.len() == 2 && tab.commit_sel.contains(&oid) {
+        let (a, b) = pair_order(&tab.commits, tab.commit_sel[0], tab.commit_sel[1]);
         if ui
             .button(RichText::new("Compare these two").strong())
             .on_hover_text(format!("{} (A, older) ↔ {} (B)", short(a), short(b)))
@@ -1722,28 +1722,9 @@ pub fn ref_menu(
     }
 }
 
-/// ⌘/Ctrl-click in History: add / remove a commit from the picked ones (the selected commit
-/// is the first pick).
-pub fn toggle_pick(tab: &mut RepoTab, oid: Oid) {
-    if tab.commit_picks.is_empty() {
-        if let Some(s) = tab.selected_commit.filter(|s| *s != oid) {
-            tab.commit_picks.push(s);
-        }
-    }
-    match tab.commit_picks.iter().position(|o| *o == oid) {
-        Some(i) => {
-            tab.commit_picks.remove(i);
-        }
-        None => {
-            tab.commit_picks.push(oid);
-            tab.select_commit(oid);
-        }
-    }
-}
-
 /// "2 commits picked · Compare these two · Clear" above the commit list.
 pub fn picked_bar(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
-    if tab.commit_picks.len() < 2 {
+    if tab.commit_sel.len() < 2 {
         return;
     }
     let p = theme::pal(ui);
@@ -1755,15 +1736,14 @@ pub fn picked_bar(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                let n = tab.commit_picks.len();
+                let n = tab.commit_sel.len();
                 ui.label(RichText::new(format!("{n} commits picked")).strong());
                 if n == 2 {
                     if ui
                         .button(RichText::new("Compare these two").strong())
                         .clicked()
                     {
-                        let (a, b) =
-                            pair_order(&tab.commits, tab.commit_picks[0], tab.commit_picks[1]);
+                        let (a, b) = pair_order(&tab.commits, tab.commit_sel[0], tab.commit_sel[1]);
                         compare(actions, Some(a.to_string()), Some(b.to_string()));
                     }
                 } else {
@@ -1774,7 +1754,7 @@ pub fn picked_bar(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action
                 }
                 ui.label(
                     RichText::new(format!(
-                        "{} adds or removes · Esc clears",
+                        "{} adds or removes · ⇧click picks a range · Esc clears",
                         theme::shortcut("click")
                     ))
                     .small()
@@ -1786,7 +1766,7 @@ pub fn picked_bar(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action
     let esc = ui.ctx().memory(|m| m.focused().is_none())
         && ui.input(|i| i.key_pressed(egui::Key::Escape));
     if clear || esc {
-        tab.commit_picks.clear();
+        tab.commit_sel.clear();
     }
 }
 

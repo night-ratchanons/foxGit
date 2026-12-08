@@ -1031,6 +1031,8 @@ pub fn history_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
 
     egui::CentralPanel::default().show(ui, |ui| {
         crate::conflict::banner(ui, tab, actions);
+        crate::bisect::banner(ui, tab, actions);
+        crate::rewrite::prepare(ui.ctx(), tab);
         ui.horizontal(|ui| {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut tab.search)
@@ -1135,7 +1137,7 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
         };
         let idx = commit_index(tab, next);
         let oid = tab.commits[idx].oid;
-        tab.commit_picks.clear();
+        tab.commit_sel.clear();
         tab.select_commit(oid);
         let row = next + wip_rows;
         if row <= tab.history_range.0 || row + 1 >= tab.history_range.1 {
@@ -1161,7 +1163,7 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
 
     ui.spacing_mut().item_spacing.y = 0.0;
     let mut select: Option<git2::Oid> = None;
-    let mut pick: Option<git2::Oid> = None;
+    let mut pick: Option<(git2::Oid, egui::Modifiers)> = None;
     let mut goto_status = false;
     let mut load_more = false;
 
@@ -1169,7 +1171,7 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
         tab.history_range = (range.start, range.end);
         for row in range {
             let (rect, resp) =
-                ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+                ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click_and_drag());
             let cols = Columns::new(rect, graph_w, &widths);
 
             if show_wip && row == 0 {
@@ -1193,10 +1195,10 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
             }
             let idx = commit_index(tab, vis);
             let commit = &tab.commits[idx];
-            let selected = if tab.commit_picks.is_empty() {
+            let selected = if tab.commit_sel.is_empty() {
                 tab.selected_commit == Some(commit.oid)
             } else {
-                tab.commit_picks.contains(&commit.oid)
+                tab.commit_sel.contains(&commit.oid)
             };
 
             // Background
@@ -1247,6 +1249,14 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
                     x = paint_badge(ui, l, x, rect.center().y, cols.desc.right());
                 }
             }
+            x = crate::bisect::paint_mark(
+                ui,
+                &tab.bisect,
+                commit.oid,
+                x,
+                rect.center().y,
+                cols.desc.right(),
+            );
             let desc_rect = Rect::from_min_max(
                 pos2(x, rect.top()),
                 pos2(cols.desc.right() - 6.0, rect.bottom()),
@@ -1288,14 +1298,15 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
                 commit.oid
             ));
             if resp.clicked() {
-                // ⌘/Ctrl-click picks several commits (Compare these two)
-                if ui.input(|i| i.modifiers.command) {
-                    pick = Some(commit.oid);
+                let mods = ui.input(|i| i.modifiers);
+                if mods.command || mods.shift {
+                    pick = Some((commit.oid, mods));
                 } else {
                     select = Some(commit.oid);
                 }
             }
             let oid = commit.oid;
+            crate::rewrite::drag_row(ui, &resp, rect, commit.oid, &mut tab.rewrite);
             let oid_str = commit.oid.to_string();
             let short = commit.short.clone();
             let summary = commit.summary.clone();
@@ -1307,12 +1318,18 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
         }
     });
 
-    if let Some(oid) = pick {
-        crate::compare::toggle_pick(tab, oid);
-    }
+    crate::rewrite::drag_end(ui, tab, actions);
     if let Some(oid) = select {
-        tab.commit_picks.clear();
         tab.select_commit(oid);
+        tab.commit_sel.clear();
+        tab.commit_anchor = Some(oid);
+    }
+    if let Some((oid, mods)) = pick {
+        crate::rewrite::commit_click(tab, oid, mods);
+        // a ⌘-click that adds a commit also shows it (Compare / Squash read `commit_sel`)
+        if !mods.shift && tab.commit_sel.contains(&oid) {
+            tab.select_commit(oid);
+        }
     }
     if goto_status {
         tab.view = View::FileStatus;
@@ -1391,6 +1408,8 @@ fn commit_context_menu(
         actions.push(Action::InteractiveRebase(oid.into()));
         ui.close();
     }
+    crate::rewrite::menu(ui, oid, actions);
+    crate::bisect::menu(ui, oid, actions);
     ui.menu_button(format!("Reset {current} to this commit"), |ui| {
         for (mode, desc, danger) in [
             ("soft", "Soft — keep all changes staged", false),
@@ -2134,6 +2153,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
         .size_range(240.0..=800.0)
         .show(ui, |ui| {
             crate::conflict::banner(ui, tab, actions);
+            crate::bisect::banner(ui, tab, actions);
             radar_banner(ui, tab, actions);
             let unborn = tab.repo.is_head_unborn();
             let half = (ui.available_height() / 2.0 - 30.0).max(80.0);
@@ -2150,6 +2170,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
                     {
                         actions.push(Action::Run(Op::UnstageAll { unborn }));
                     }
+                    crate::absorb::header_button(ui, tab);
                 });
             });
             ui.separator();

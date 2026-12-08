@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // no console window on Windows release builds
 
+mod absorb;
 mod account;
 mod agent_review;
 mod agents;
 mod aicommit;
 mod app;
 mod askpass;
+mod bisect;
 mod branchtree;
 mod browse;
 mod cleanup;
@@ -31,6 +33,7 @@ mod radar;
 mod rebase;
 mod repotools;
 mod restore;
+mod rewrite;
 mod runner;
 mod search;
 mod shellenv;

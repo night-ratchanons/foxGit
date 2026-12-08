@@ -153,7 +153,8 @@ impl FoxGitApp {
                 let b = crate::compare::resolve(&t.repo.repo, "HEAD~1");
                 if let (Ok(a), Ok(b)) = (a, b) {
                     t.select_commit(a);
-                    crate::compare::toggle_pick(t, b);
+                    t.commit_sel = vec![a, b];
+                    t.select_commit(b);
                 }
             }
             _ => {}
