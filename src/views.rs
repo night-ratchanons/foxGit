@@ -389,40 +389,15 @@ pub fn sidebar(
                         for s in &stashes {
                             let mut row = SideRow::new(ui, "📦", &s.message);
                             row.icon_color = p.purple;
+                            row.selected = tab.view == View::History && tab.selected_commit == Some(s.oid);
                             let r = side_row(ui, row).on_hover_text(format!(
-                                "stash@{{{}}}: {}\nRight-click to apply / pop / drop",
+                                "stash@{{{}}}: {}\nClick to see its files · right-click to apply / pop / rename / drop",
                                 s.index, s.message
                             ));
                             if r.clicked() {
-                                tab.view = View::History;
-                                tab.selected_commit = Some(s.oid);
-                                tab.commit_files = tab.repo.commit_files(s.oid).unwrap_or_default();
-                                let first = tab.commit_files.first().map(|f| f.path.clone());
-                                tab.diff_target =
-                                    first.map(|path| DiffTarget::Commit { oid: s.oid, path });
-                                tab.reload_diff();
+                                crate::wc::stash::show(tab, s.oid);
                             }
-                            let i = s.index;
-                            r.context_menu(|ui| {
-                                if ui.button("Apply").clicked() {
-                                    actions.push(Action::Run(Op::StashApply(i)));
-                                    ui.close();
-                                }
-                                if ui.button("Pop (apply & delete)").clicked() {
-                                    actions.push(Action::Run(Op::StashPop(i)));
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.button("Drop…").clicked() {
-                                    actions.push(Action::Dialog(Dialog::Confirm {
-                                        title: "Drop stash".into(),
-                                        text: format!("Delete stash@{{{i}}} permanently?"),
-                                        op: Op::StashDrop(i),
-                                        danger: true,
-                                    }));
-                                    ui.close();
-                                }
-                            });
+                            crate::wc::menus::stash_row_menu(&r, s, actions);
                         }
                     }
                     crate::submodule::sidebar_section(ui, tab, actions);
@@ -883,6 +858,7 @@ fn local_branch_row(
         }
         let cur = Some(current.as_str()).filter(|c| !c.is_empty());
         crate::compare::ref_menu(ui, &b.name, b.target, cur, actions);
+        crate::wc::menus::branch_menu(ui, &b.name, actions);
         ui.separator();
         if ui
             .add_enabled(!b.is_head, egui::Button::new("Delete…"))
@@ -1451,6 +1427,7 @@ fn commit_context_menu(
         ui.ctx().copy_text(summary.into());
         ui.close();
     }
+    crate::wc::menus::commit_menu(ui, oid, current, actions);
 }
 
 fn visible_index_of(tab: &RepoTab, oid: git2::Oid) -> Option<usize> {
@@ -1770,6 +1747,9 @@ fn commit_details(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action
         });
         return;
     };
+    if let Some(i) = tab.refs.stashes.iter().position(|s| s.oid == oid) {
+        return crate::wc::stash::details(ui, tab, i, actions);
+    }
 
     egui::Panel::left("commit_files")
         .resizable(true)
@@ -2214,6 +2194,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
                                 ui.close();
                             }
                             crate::lfs::file_menu(ui, tab, &f.path, actions);
+                            crate::wc::menus::file_menu(ui, tab, f, if in_sel { &sel } else { &[] }, true, actions);
                         });
                     }
                 });
@@ -2291,6 +2272,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
                                 ui.close();
                             }
                             crate::lfs::file_menu(ui, tab, &f.path, actions);
+                            crate::wc::menus::file_menu(ui, tab, f, if in_sel { &sel } else { &[] }, false, actions);
                         });
                     }
                 });
@@ -2382,6 +2364,7 @@ fn commit_box(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                     actions.push(Action::AiCommitMessage);
                 }
             }
+            crate::wc::commitx::header_buttons(ui, tab);
             ui.label(
                 RichText::new(format!("{} to commit", theme::shortcut("Enter")))
                     .weak()
@@ -2389,6 +2372,7 @@ fn commit_box(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             );
         });
     });
+    crate::wc::commitx::before_editor(ui, tab);
     // the team's commit message rule, checked as you type
     let rule = match &tab.team {
         Some(Ok(t)) => t.check_message(&tab.commit_msg),
@@ -2410,8 +2394,9 @@ fn commit_box(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         );
     }
 
-    let can_commit =
-        !tab.commit_msg.trim().is_empty() && (!tab.status.staged.is_empty() || tab.amend);
+    let can_commit = !tab.commit_msg.trim().is_empty()
+        && (!tab.status.staged.is_empty() || tab.amend)
+        && crate::wc::commitx::message_ready(tab);
     let shortcut =
         resp.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
 
@@ -2426,6 +2411,7 @@ fn commit_box(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             }
         }
         ui.checkbox(&mut tab.push_after_commit, "Push changes immediately");
+        crate::wc::commitx::options_menu(ui, tab, actions);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let label = if tab.push_after_commit {
                 "  Commit & Push  "
@@ -2444,10 +2430,11 @@ fn commit_box(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                     _ => None,
                 };
                 actions.push(Action::Run(Op::Commit {
-                    message: tab.commit_msg.trim_end().to_string() + "\n",
+                    message: crate::wc::commitx::message_to_commit(tab),
                     amend: tab.amend,
                     upstream,
                     push: tab.push_after_commit,
+                    opts: tab.wc.commit.opts.clone(),
                 }));
             }
             if tab.status.staged.is_empty() && !tab.amend {

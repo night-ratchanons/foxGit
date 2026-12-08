@@ -38,6 +38,8 @@ pub enum Cmd {
     Compare,
     /// Submodule / LFS / sparse commands (repotools.rs).
     Tool(crate::repotools::PaletteCmd),
+    /// Stash / .gitignore / patch / custom action commands (`crate::wc`).
+    Wc(crate::wc::WcAction),
 }
 
 #[derive(Clone)]

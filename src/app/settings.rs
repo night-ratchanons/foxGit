@@ -383,6 +383,8 @@ impl FoxGitApp {
                     }
                 });
 
+                self.wc_settings(ui);
+
                 heading(ui, "THIS REPOSITORY — AUTHOR");
                 match self.tabs.get(self.active).filter(|_| tab_path.is_some()) {
                     None => {
