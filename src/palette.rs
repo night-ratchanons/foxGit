@@ -36,6 +36,8 @@ pub enum Cmd {
     Reveal,
     Dashboard,
     Compare,
+    /// Submodule / LFS / sparse commands (repotools.rs).
+    Tool(crate::repotools::PaletteCmd),
 }
 
 #[derive(Clone)]

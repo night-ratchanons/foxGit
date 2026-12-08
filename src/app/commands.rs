@@ -62,6 +62,7 @@ impl FoxGitApp {
                 Cmd::OpenTerminalApp,
             ));
             v.push(Item::new("Open", "Show in file manager", Cmd::Reveal));
+            v.extend(crate::repotools::palette_items(&self.tabs[self.active]));
             let tab = &mut self.tabs[self.active];
             for b in tab.refs.locals.iter().filter(|b| !b.is_head) {
                 v.push(Item::new(
@@ -218,6 +219,7 @@ impl FoxGitApp {
                 }
             }
             Cmd::Reveal => tabs::reveal_in_file_manager(&self.tabs[i].path),
+            Cmd::Tool(c) => actions.push(c.into_action()),
             _ => {}
         }
     }
@@ -455,6 +457,28 @@ impl FoxGitApp {
                     if let Ok(n) = arg.parse::<usize>() {
                         self.select_tab(n);
                     }
+                }
+                "submodules" | "subdiff" | "addsub" | "lfs" | "lfsdiff" | "sparse" => {
+                    crate::repotools::demo(&mut self.tabs[i], k, arg)
+                }
+                "lfsguard" => {
+                    self.tabs[i].view = View::FileStatus;
+                    self.dialog = self.guard_check(&Op::Commit {
+                        message: "Add intro video\n".into(),
+                        amend: false,
+                        push: false,
+                        upstream: None,
+                    });
+                }
+                "cloneopts" => {
+                    self.dialog = Some(super::Dialog::Clone {
+                        url: "https://github.com/acme/monorepo.git".into(),
+                        parent: self.clone_parent.clone(),
+                        name: "monorepo".into(),
+                    });
+                    self.clone_form = Some(crate::sparse::CloneForm::demo(
+                        "https://github.com/acme/monorepo.git",
+                    ));
                 }
                 _ => {}
             }

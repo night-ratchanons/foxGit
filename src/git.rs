@@ -1075,6 +1075,12 @@ pub enum Op {
         zero_context: bool,
         label: String,
     },
+    /// Submodule commands (submodule.rs).
+    Submodule(crate::submodule::SubOp),
+    /// Git LFS commands (lfs.rs).
+    Lfs(crate::lfs::LfsOp),
+    /// Sparse checkout / shallow history (sparse.rs).
+    Sparse(crate::sparse::SparseOp),
 }
 
 /// An operation that stops on conflicts and can be continued or aborted.
@@ -1208,6 +1214,9 @@ impl Op {
             Op::Abort(q) => format!("Abort {}", q.noun()),
             Op::SetIdentity { .. } => "Set author identity".into(),
             Op::ApplyPatch { label, .. } => label.clone(),
+            Op::Submodule(o) => o.title(),
+            Op::Lfs(o) => o.title(),
+            Op::Sparse(o) => o.title(),
         }
     }
 
@@ -1654,6 +1663,9 @@ impl Op {
                 c.push("-".into());
                 vec![(c, Some(patch.clone()))]
             }
+            Op::Submodule(o) => return o.run(dir),
+            Op::Lfs(o) => return o.run(dir),
+            Op::Sparse(o) => return o.run(dir),
         };
 
         let mut log = String::new();
@@ -1680,18 +1692,6 @@ impl Op {
 
 pub fn init_repo(path: &Path) -> Result<()> {
     Repository::init(path).map(|_| ()).map_err(e)
-}
-
-pub fn clone_repo(url: &str, dest_parent: &Path, dir_name: &str) -> CmdOutput {
-    let args = vec![
-        "clone".to_string(),
-        "--progress".to_string(),
-        url.to_string(),
-        dir_name.to_string(),
-    ];
-    let mut out = run_git(dest_parent, &args, None);
-    out.text = format!("$ git clone {url} {dir_name}\n{}", out.text);
-    out
 }
 
 #[cfg(test)]
