@@ -183,6 +183,9 @@ pub struct FileDiff {
     /// and deleted files needs both (see `partial.rs`).
     pub delta: Option<ChangeKind>,
     pub modes: (u32, u32),
+    /// Blob ids of the old / new side when libgit2 knows them (None for a working-copy file it
+    /// didn't hash) — the image diff loads and caches by these.
+    pub oids: (Option<Oid>, Option<Oid>),
 }
 
 impl FileDiff {
@@ -681,6 +684,8 @@ impl Repo {
                     u32::from(delta.old_file().mode()),
                     u32::from(delta.new_file().mode()),
                 );
+                let id = |f: git2::DiffFile| Some(f.id()).filter(|o| !o.is_zero());
+                fd.oids = (id(delta.old_file()), id(delta.new_file()));
             }
             if fd.lines.len() >= MAX_DIFF_LINES {
                 stopped = true;

@@ -19,6 +19,7 @@ mod github;
 mod graph;
 mod guard;
 mod hub;
+mod imagediff;
 mod inbox;
 mod instance;
 mod markdown;

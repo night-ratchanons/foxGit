@@ -346,6 +346,9 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
         None => return,
     };
 
+    if crate::imagediff::show(ui, tab, &diff) {
+        return;
+    }
     if diff.binary {
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new("Binary file — no text preview").weak())

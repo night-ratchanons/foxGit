@@ -29,6 +29,8 @@ notify = "8"
 regex = "1"
 # dev-only FOXGIT_SHOT screenshots (already in the tree via epaint)
 png = "0.18"
+# image diff / preview (already in the tree via eframe with png; adds the decoders below)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 
 [profile.release]
 opt-level = 3

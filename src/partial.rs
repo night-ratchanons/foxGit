@@ -308,10 +308,11 @@ pub fn unchanged(
 }
 
 /// Dev only (`FOXGIT_DEMO`): `diff:<path>` / `staged:<path>` show that working-copy diff in
-/// Changes, `lines:<from>-<to>` selects its changed lines (diff line indices, inclusive).
+/// Changes, `lines:<from>-<to>` selects its changed lines (diff line indices, inclusive),
+/// `commit:<rev>` selects a commit in History and `cdiff:<path>` one of its files.
 /// Returns false for keys it doesn't know.
 #[cfg(debug_assertions)]
-pub fn demo(tab: &mut RepoTab, k: &str, arg: &str) -> bool {
+pub fn demo(tab: &mut RepoTab, ctx: &eframe::egui::Context, k: &str, arg: &str) -> bool {
     match k {
         "diff" | "staged" => {
             tab.view = crate::app::View::FileStatus;
@@ -321,6 +322,21 @@ pub fn demo(tab: &mut RepoTab, k: &str, arg: &str) -> bool {
             } else {
                 DiffTarget::Unstaged { path }
             });
+        }
+        "commit" => {
+            let oid = tab.repo.repo.revparse_single(arg).map(|o| o.id());
+            if let Ok(oid) = oid {
+                tab.view = crate::app::View::History;
+                tab.select_commit(oid);
+            }
+        }
+        "cdiff" => {
+            if let Some(oid) = tab.selected_commit {
+                tab.select_diff(DiffTarget::Commit {
+                    oid,
+                    path: arg.to_string(),
+                });
+            }
         }
         "lines" => {
             let (a, b) = arg.split_once('-').unwrap_or((arg, arg));
@@ -338,7 +354,7 @@ pub fn demo(tab: &mut RepoTab, k: &str, arg: &str) -> bool {
                 tab.line_sel.extend(changed);
             }
         }
-        _ => return crate::filetree::demo(k),
+        _ => return crate::filetree::demo(k) || crate::imagediff::demo(ctx, k, arg),
     }
     true
 }
