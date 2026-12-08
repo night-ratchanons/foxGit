@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 mod commands;
 mod dashboard;
+mod remote;
 mod settings;
 
 pub const DEFAULT_COMMIT_LIMIT: usize = 3000;
@@ -4201,6 +4202,7 @@ impl eframe::App for FoxGitApp {
         for p in open {
             self.open_repo(&p);
         }
+        self.serve_cli(ctx);
         self.pump_jobs(ctx);
         self.watch_files(ctx);
         self.poll_scan();

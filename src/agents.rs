@@ -11,6 +11,7 @@ use crate::git;
 pub mod automations;
 mod checkpoint;
 pub mod panes;
+pub mod remote;
 pub mod workspace;
 
 use crate::prompts::{Profile, Snippet};
