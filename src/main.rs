@@ -31,6 +31,7 @@ mod rebase;
 mod runner;
 mod search;
 mod shellenv;
+mod signing;
 mod tabs;
 mod teamcfg;
 mod terminal;

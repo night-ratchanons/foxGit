@@ -1330,6 +1330,7 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
                 FontId::monospace(12.0),
                 if selected { pl.text } else { pl.faint },
             );
+            crate::signing::list_icon(ui, cols.hash, tab.sigs.get(commit.oid));
 
             let resp = resp.on_hover_text_at_pointer(format!(
                 "{}\n\n{} <{}>\n{}",
@@ -1351,6 +1352,7 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
         }
     });
 
+    crate::signing::want_visible(ui.ctx(), tab);
     if let Some(oid) = select {
         tab.select_commit(oid);
     }
@@ -1839,6 +1841,7 @@ fn commit_details(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action
                                 ui.label(RichText::new("Date").weak());
                                 ui.label(format_time(&c));
                                 ui.end_row();
+                                crate::signing::detail_row(ui, tab, oid);
                                 if let Some(checks) = tab.ci.as_ref().filter(|(o, _)| *o == oid) {
                                     ui.label(RichText::new("CI").weak());
                                     ui.horizontal(|ui| match &checks.1 {

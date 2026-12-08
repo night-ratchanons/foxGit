@@ -1058,6 +1058,8 @@ pub enum Op {
     },
     /// A branch dropped on a branch: checkout + merge, or rebase a branch that isn't checked out.
     BranchDrop(crate::branchdnd::DropOp),
+    /// Commit signing settings (`git config`), or an SSH allowed signer added.
+    Signing(crate::signing::SignOp),
     /// Stage / unstage / discard part of a file (hunks or individual lines).
     ApplyPatch {
         patch: Vec<u8>,
@@ -1197,6 +1199,7 @@ impl Op {
             Op::SetIdentity { .. } => "Set author identity".into(),
             Op::ApplyPatch { label, .. } => label.clone(),
             Op::BranchDrop(d) => d.title(),
+            Op::Signing(s) => s.title(),
         }
     }
 
@@ -1631,6 +1634,10 @@ impl Op {
                 vec![(c, Some(patch.clone()))]
             }
             Op::BranchDrop(d) => d.steps(),
+            Op::Signing(s) => match s.steps() {
+                Ok(v) => v,
+                Err(text) => return CmdOutput { ok: false, text },
+            },
         };
 
         let mut log = String::new();

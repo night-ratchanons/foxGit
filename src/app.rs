@@ -104,6 +104,8 @@ pub struct RepoTab {
     pub edit: Option<crate::editor::EditState>,
     /// History filters and branch visibility (hide / solo / pin, author, date, path).
     pub hist: crate::histfilter::Filter,
+    /// Verified commit signatures (seals in the commit list).
+    pub sigs: crate::signing::SigCache,
 }
 
 impl RepoTab {
@@ -156,6 +158,7 @@ impl RepoTab {
             find: Default::default(),
             edit: None,
             hist,
+            sigs: Default::default(),
         };
         tab.reload_fast();
         tab.start_history_load(None);
