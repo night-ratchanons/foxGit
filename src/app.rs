@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+mod branchwf;
 mod browse_compare;
 mod commands;
 mod dashboard;
@@ -407,6 +408,8 @@ enum AfterJob {
     AgentRestored(u64, String),
     /// Fetched: open New agent chat on an existing remote branch (repo, prompt, target).
     AgentOn(PathBuf, String, agents::PushTarget),
+    /// Branch workflow follow-up (`branchui`).
+    Branch(crate::branchui::After),
 }
 
 struct JobDone {
@@ -550,6 +553,8 @@ pub enum Action {
         head: String,
         base: String,
     },
+    /// Open a branch workflow dialog (rename, upstream, tag details, merge options, worktrees …).
+    Branch(crate::branchui::Open),
 }
 
 // ---------------------------------------------------------------------------
@@ -692,6 +697,8 @@ pub struct FoxGitApp {
     cb: crate::compare::Windows,
     /// Interactive rebase window.
     rebase: Option<crate::rebase::Editor>,
+    /// Branch workflow dialogs (`branchui`).
+    bw: crate::branchui::BranchUi,
     /// Branches FoxGit deleted: (repo, [(name, tip)], unix time) — Undo brings them back.
     deleted_branches: Vec<DeletedBranches>,
 
@@ -808,6 +815,7 @@ impl FoxGitApp {
             file_hist: Vec::new(),
             cb: Default::default(),
             rebase: None,
+            bw: Default::default(),
             deleted_branches: Vec::new(),
             guard_on: saved.guard.unwrap_or(true),
             protected_branches: saved.protected_branches.clone().unwrap_or_default(),
@@ -1333,6 +1341,7 @@ impl FoxGitApp {
                         self.agents.open_new_on(&repo, &name, &prompt, target);
                     }
                 }
+                Some(AfterJob::Branch(a)) => self.bw_after(a, done.ok),
                 Some(AfterJob::AgentRestored(id, note)) if done.ok => {
                     self.agents.restored(id, note)
                 }
@@ -1397,6 +1406,9 @@ impl FoxGitApp {
 
     fn apply_actions(&mut self, actions: Vec<Action>, ctx: &egui::Context) {
         for a in actions {
+            let Some(a) = self.bw_intercept(a, ctx) else {
+                continue;
+            };
             match a {
                 Action::Run(op) => {
                     self.remember_deleted(&op);
@@ -1594,6 +1606,7 @@ impl FoxGitApp {
                         });
                     }
                 }
+                Action::Branch(o) => self.bw_open(o, ctx),
                 Action::LoadMore => {
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.commit_limit *= 2;
@@ -2326,6 +2339,7 @@ impl FoxGitApp {
                         ui.close();
                         actions.push(Action::UndoHistory);
                     }
+                    self.bw_repo_menu(ui, actions);
                 }
                 if let Some(tab) = self.tabs.get(self.active).filter(|_| !self.show_launcher) {
                     let dir = tab.path.clone();
@@ -2480,6 +2494,7 @@ impl FoxGitApp {
                 {
                     actions.push(Action::Wc(crate::wc::WcAction::StashDialog));
                 }
+                self.bw_toolbar(ui, actions);
                 toolbar_divider(ui);
                 let running = self.tabs.get(self.active).map_or(0, |t| t.run.alive());
                 let run_btn = theme::ghost_button(ui, "▶", "Run", running, false).on_hover_text(
@@ -4455,6 +4470,7 @@ impl eframe::App for FoxGitApp {
         // connected GitHub logins, for the "GitHub account" menu on remotes in the sidebar
         let logins = self.github.logins();
         ctx.data_mut(|d| d.insert_temp(views::github_logins_id(), logins));
+        self.bw_prepare(&ctx);
         if self.show_launcher || self.tabs.is_empty() {
             egui::CentralPanel::default().show(ui, |ui| self.launcher_ui(ui));
         } else {
@@ -4590,6 +4606,7 @@ impl eframe::App for FoxGitApp {
         self.undo_window(&ctx);
         self.rebase_window(&ctx);
         self.wc_windows(&ctx);
+        self.bw_windows(&ctx);
         self.file_hist.retain_mut(|f| f.ui(&ctx));
         self.browse_compare_windows(&ctx);
         if self.show_log {

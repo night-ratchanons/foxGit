@@ -252,6 +252,36 @@ fn folder_row(
     side_row(ui, row)
 }
 
+/// A sidebar row drawn by another module's section (worktrees …), same look as the others.
+pub(crate) struct PlainRow<'a> {
+    pub depth: usize,
+    /// Some(open) = a folder row with a caret.
+    pub caret: Option<bool>,
+    pub icon: &'a str,
+    pub icon_color: Color32,
+    pub label: &'a str,
+    pub label_color: Color32,
+    pub selected: bool,
+    pub chips: Vec<(String, Color32)>,
+}
+
+pub(crate) fn plain_row(ui: &mut egui::Ui, r: PlainRow<'_>) -> egui::Response {
+    let mut row = SideRow::new(ui, r.icon, r.label);
+    row.depth = r.depth;
+    row.tree = true;
+    row.caret = r.caret;
+    row.icon_color = r.icon_color;
+    row.label_color = r.label_color;
+    row.selected = r.selected;
+    row.chips = r.chips;
+    side_row(ui, row)
+}
+
+/// A collapsible sidebar section header for another module ("WORKTREES 3").
+pub(crate) fn plain_section(ui: &mut egui::Ui, title: &str, count: usize) -> bool {
+    section(ui, title, count)
+}
+
 pub fn sidebar(
     ui: &mut egui::Ui,
     tab: &mut RepoTab,
@@ -297,6 +327,7 @@ pub fn sidebar(
                             }
                         }
                     }
+                    crate::worktree::sidebar_section(ui, tab, actions);
 
                     let remotes = tab.refs.remotes.clone();
                     let names = tab.refs.remote_names.clone();
@@ -363,6 +394,9 @@ pub fn sidebar(
                             let mut vis = crate::histfilter::eye(ui, &r, tab, &full);
                             if r.clicked() {
                                 jump_to(tab, *oid);
+                                actions.push(Action::Branch(crate::branchui::Open::TagDetails(
+                                    name.clone(),
+                                )));
                             }
                             r.context_menu(|ui| {
                                 if ui.button("Checkout (detached)").clicked() {
@@ -376,6 +410,7 @@ pub fn sidebar(
                                 let cur = tab.refs.head_name.as_deref();
                                 crate::compare::ref_menu(ui, name, Some(*oid), cur, actions);
                                 crate::histfilter::ref_menu(ui, tab, &full, &mut vis);
+                                crate::branchui::tag_menu(ui, tab, name, actions);
                                 ui.separator();
                                 if ui.button("Delete tag…").clicked() {
                                     actions.push(Action::Dialog(Dialog::Confirm {
@@ -879,6 +914,7 @@ fn local_branch_row(
         crate::compare::ref_menu(ui, &b.name, b.target, cur, actions);
         crate::wc::menus::branch_menu(ui, &b.name, actions);
         crate::histfilter::ref_menu(ui, tab, &full, &mut vis);
+        crate::branchui::local_branch_menu(ui, tab, b, actions);
         ui.separator();
         if ui
             .add_enabled(!b.is_head, egui::Button::new("Delete…"))
@@ -967,7 +1003,14 @@ fn remote_folder(
             actions.push(Action::Run(checkout_op.clone()));
         }
         r.context_menu(|ui| {
-            if ui.button("Checkout (track)").clicked() {
+            if ui
+                .button(if exists {
+                    format!("Checkout {}", rb.branch)
+                } else {
+                    "Checkout as local tracking branch".to_string()
+                })
+                .clicked()
+            {
                 actions.push(Action::Run(checkout_op.clone()));
                 ui.close();
             }
@@ -987,6 +1030,7 @@ fn remote_folder(
             let cur = tab.refs.head_name.as_deref();
             crate::compare::ref_menu(ui, &rb.name, rb.target, cur, actions);
             crate::histfilter::ref_menu(ui, tab, &full, &mut vis);
+            crate::branchui::remote_branch_menu(ui, tab, rb, actions);
         });
         if let Some(v) = vis {
             crate::histfilter::apply(tab, v, ui.ctx());
@@ -1067,6 +1111,7 @@ pub fn history_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
         crate::conflict::banner(ui, tab, actions);
         crate::bisect::banner(ui, tab, actions);
         crate::rewrite::prepare(ui.ctx(), tab);
+        crate::gitflow::paused_banner(ui, tab, actions);
         ui.horizontal(|ui| {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut tab.search)
@@ -2199,6 +2244,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
         .show(ui, |ui| {
             crate::conflict::banner(ui, tab, actions);
             crate::bisect::banner(ui, tab, actions);
+            crate::gitflow::paused_banner(ui, tab, actions);
             radar_banner(ui, tab, actions);
             let unborn = tab.repo.is_head_unborn();
             let half = (ui.available_height() / 2.0 - 30.0).max(80.0);

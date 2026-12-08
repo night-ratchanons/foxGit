@@ -528,6 +528,7 @@ impl FoxGitApp {
                     ));
                 }
                 _ if crate::partial::demo(&mut self.tabs[i], ctx, k, arg) => {}
+                _ if self.bw_demo(k, arg, ctx) => {}
                 _ => {}
             }
         }

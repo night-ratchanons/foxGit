@@ -1149,6 +1149,8 @@ pub enum Op {
     Sparse(crate::sparse::SparseOp),
     /// Stash / .gitignore / patches / custom actions (`crate::wc`).
     Wc(crate::wc::WcOp),
+    /// Branch / tag / upstream / merge options / worktree / Git Flow (`branchops`).
+    Branch(crate::branchops::BranchOp),
 }
 
 /// An operation that stops on conflicts and can be continued or aborted.
@@ -1308,6 +1310,7 @@ impl Op {
             Op::Wc(w) => w.title(),
             Op::BranchDrop(d) => d.title(),
             Op::Signing(s) => s.title(),
+            Op::Branch(b) => b.title(),
         }
     }
 
@@ -1784,6 +1787,7 @@ impl Op {
                 Ok(v) => v,
                 Err(text) => return CmdOutput { ok: false, text },
             },
+            Op::Branch(b) => b.steps(),
         };
 
         let mut log = String::new();
