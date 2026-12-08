@@ -169,6 +169,15 @@ impl TabTools {
                     self.snap = s;
                     self.gen += 1;
                     self.rx = None;
+                    // lockable files: know who holds which lock (quietly, no password prompt)
+                    let lfs = &self.snap.lfs;
+                    if lfs.installed
+                        && lfs.tracked.iter().any(|t| t.lockable)
+                        && self.locks.list.is_none()
+                        && self.locks.rx.is_none()
+                    {
+                        self.fetch_locks(true);
+                    }
                     if std::mem::take(&mut self.again) {
                         self.spawn();
                     }
