@@ -598,6 +598,9 @@ struct Saved {
     agent_tasks: Vec<agents::SavedTask>,
     #[serde(default)]
     last_agent: Option<agents::AgentKind>,
+    /// The model picked last in New chat, per agent.
+    #[serde(default)]
+    agent_models: Vec<(agents::AgentKind, String)>,
     /// Code editor picked in Settings (None = automatic).
     #[serde(default)]
     editor: Option<String>,
@@ -896,6 +899,7 @@ impl FoxGitApp {
         crate::desktop::set_preferred_editor(app.editor_pref.clone());
         crate::histfilter::set_saved(saved.graph_prefs.clone());
         app.agents.last_mode = saved.agent_mode;
+        app.agents.last_models = saved.agent_models.clone();
         app.agents.auto.list = saved.automations.clone();
         crate::terminal::set_font_size(app.term_font);
         crate::diffopts::init(saved.diff);
@@ -4710,6 +4714,7 @@ impl eframe::App for FoxGitApp {
             last_update_check: self.last_update_check,
             agent_tasks: self.agents.saved(),
             last_agent: Some(self.agents.last_kind),
+            agent_models: self.agents.last_models.clone(),
             editor: self.editor_pref.clone(),
             terminal_font: Some(self.term_font),
             agent_mode: self.agents.last_mode,

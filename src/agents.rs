@@ -18,6 +18,7 @@ pub mod hooks;
 mod meter;
 pub mod panes;
 pub mod remote;
+mod steps;
 pub mod workspace;
 
 use crate::prompts::{Profile, Snippet};
@@ -358,6 +359,18 @@ fn short_path(p: &str, cwd: &str) -> String {
         .map(|r| r.trim_start_matches('/').to_string())
         .unwrap_or_else(|| p.to_string())
 }
+
+/// The model last picked in New chat for `kind` ("" = the agent's default).
+fn last_model(last: &[(AgentKind, String)], kind: AgentKind) -> String {
+    last.iter()
+        .rev()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, m)| m.clone())
+        .unwrap_or_default()
+}
+
+/// Title of a chat started without a first message (renamed after the first one).
+const NEW_CHAT: &str = "New chat";
 
 fn first_line(t: &str, max: usize) -> String {
     let l = t.lines().next().unwrap_or("").trim();
@@ -728,6 +741,8 @@ struct Extra {
     hook: hooks::State,
     /// Split panes (`panes.rs`).
     panes: panes::Layout,
+    /// Messages lined up, each sent when the agent finishes the one before (`steps.rs`).
+    steps: steps::Steps,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -779,7 +794,11 @@ pub struct SavedTask {
     push_to: Option<PushTarget>,
     #[serde(default)]
     tokens: crate::usage::Tokens,
+    #[serde(default)]
     panes: panes::Layout,
+    /// Steps still waiting (`steps.rs`).
+    #[serde(default)]
+    steps: Vec<String>,
 }
 
 /// One row of the sidebar's AGENTS section.
@@ -961,6 +980,8 @@ pub struct Agents {
     pub last_kind: AgentKind,
     /// Chat or Terminal, as picked last time in New chat.
     pub last_mode: StartMode,
+    /// The model picked last time in New chat, per agent (`Saved::agent_models`).
+    pub last_models: Vec<(AgentKind, String)>,
     /// Agent profiles (separate accounts / config folders), from Settings.
     pub profiles: Vec<Profile>,
     /// Your own prompt snippets (Settings), shown with the built-in ones.
@@ -1065,6 +1086,7 @@ impl Agents {
                         push_to: t.push_to,
                         tokens: t.tokens,
                         panes: t.panes,
+                        steps: steps::Steps::restore(t.steps),
                         run_cmd,
                         test_cmd,
                         ..Default::default()
@@ -1079,6 +1101,7 @@ impl Agents {
             next_id,
             last_kind: last_kind.unwrap_or(AgentKind::Claude),
             last_mode: StartMode::Chat,
+            last_models: Vec::new(),
             profiles,
             snippets,
             files: HashMap::new(),
@@ -1130,6 +1153,7 @@ impl Agents {
                 push_to: t.x.push_to.clone(),
                 tokens: t.x.tokens,
                 panes: t.x.panes.clone(),
+                steps: t.x.steps.todo.clone(),
             })
             .collect()
     }
@@ -1716,7 +1740,7 @@ impl Agents {
             copies: 1,
             mode: self.last_mode,
             run_commands: true,
-            model: String::new(),
+            model: last_model(&self.last_models, kind),
             plan: false,
             profile: None,
             // "Ask an agent" on an issue: hand back a pull request
@@ -1743,6 +1767,7 @@ impl Agents {
         let mut start = false;
         let mut save = false;
         let mut edit_ws = false;
+        let last_models = &self.last_models;
         egui::Modal::new(egui::Id::unique("agent_new_task")).show(ctx, |ui| {
             ui.set_width(560.0);
             let p = pal(ui);
@@ -1803,7 +1828,7 @@ impl Agents {
                         if f.also.contains(&f.kind) {
                             f.also.retain(|x| *x != f.kind);
                         }
-                        f.model.clear();
+                        f.model = last_model(last_models, f.kind);
                         f.profile = None;
                     }
                 }
@@ -1877,7 +1902,7 @@ impl Agents {
             let r = ui.add(
                 egui::TextEdit::multiline(&mut f.prompt)
                     .hint_text(match f.mode {
-                        StartMode::Chat => "What should the agent do?  e.g. Fix the login timeout bug and add a test",
+                        StartMode::Chat => "What should the agent do? (optional — leave empty to just open the chat and talk to it)",
                         StartMode::Terminal => "First message (optional) — or leave empty and type in the terminal",
                     })
                     .desired_rows(6)
@@ -1934,10 +1959,12 @@ impl Agents {
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let ok = exe.is_some()
-                    && (f.mode == StartMode::Terminal || !f.prompt.trim().is_empty())
-                    && (f.mode == StartMode::Chat || total == 1 || !f.prompt.trim().is_empty());
+                // an empty prompt opens an empty chat (or the terminal) — several runs need a task
+                let ok = exe.is_some() && (total == 1 || !f.prompt.trim().is_empty());
                 let label = match f.mode {
+                    StartMode::Chat if f.prompt.trim().is_empty() => {
+                        format!("▶  Open chat  ({})", theme::shortcut("Enter"))
+                    }
                     StartMode::Chat => format!("▶  Start  ({})", theme::shortcut("Enter")),
                     StartMode::Terminal => format!("▶  Open in terminal  ({})", theme::shortcut("Enter")),
                 };
@@ -2174,6 +2201,10 @@ impl Agents {
         };
         self.last_kind = f.kind;
         self.last_mode = f.mode;
+        if f.also.is_empty() {
+            self.last_models.retain(|(k, _)| *k != f.kind);
+            self.last_models.push((f.kind, f.model.clone()));
+        }
         let kinds: Vec<AgentKind> = std::iter::once(f.kind)
             .chain(f.also.iter().copied())
             .collect();
@@ -2418,6 +2449,7 @@ impl Agents {
             "terminal" => t.pane = Pane::Terminal,
             "chat" => t.input = "Also cover pagination @src/orders.rs".into(),
             "split" | "split3" => panes::demo(t, pane),
+            "steps" => steps::demo(t),
             _ => return None,
         }
         Some(single)
@@ -2444,8 +2476,11 @@ impl Agents {
         );
         let worktree = self.worktree_root.join(repo_key).join(&slug);
         let terminal_mode = f.mode == StartMode::Terminal;
+        // Chat with no first message: an empty chat, waiting for you
+        let empty_chat = !terminal_mode && f.prompt.trim().is_empty();
         let title = match first_line(&f.prompt, 60) {
-            t if t.is_empty() => format!("{} in the terminal", f.kind.name()),
+            t if t.is_empty() && terminal_mode => format!("{} in the terminal", f.kind.name()),
+            t if t.is_empty() => NEW_CHAT.to_string(),
             t => t,
         };
         let mut envs = profile_env(&self.profiles, f.profile.as_deref(), f.kind);
@@ -2502,18 +2537,30 @@ impl Agents {
                 ..Default::default()
             },
         };
-        if terminal_mode {
-            // make its copy of the repository now, then run the agent's own interface in it
+        if terminal_mode || empty_chat {
+            // make its copy of the repository now; then run the agent's own interface in it
+            // (Terminal), or wait for the first message (empty chat)
             task.status = Status::Idle;
-            task.pane = Pane::Terminal;
-            task.launch = Some(f.prompt.clone());
-            task.push(
-                Role::Info,
-                format!(
-                    "Started {} in the Terminal tab. Chat messages here run it headless in the same copy of the repository.",
-                    f.kind.name()
-                ),
-            );
+            if terminal_mode {
+                task.pane = Pane::Terminal;
+                task.launch = Some(f.prompt.clone());
+                task.push(
+                    Role::Info,
+                    format!(
+                        "Started {} in the Terminal tab. Chat messages here run it headless in the same copy of the repository.",
+                        f.kind.name()
+                    ),
+                );
+            } else {
+                task.push(
+                    Role::Info,
+                    format!(
+                        "Ready — type your first message below. {} works in its own copy of the repository (branch {}); the Files and Terminal tabs open it.",
+                        f.kind.name(),
+                        task.branch
+                    ),
+                );
+            }
             let (tx, rx) = channel();
             let (repo, wt, branch, base, ctx) = (
                 task.repo.clone(),
@@ -2554,6 +2601,12 @@ impl Agents {
                         Ok(()) => {
                             t.worktree_ready = true;
                             t.refresh_changes();
+                            // a message typed in an empty chat while its copy was being made
+                            if t.mode == StartMode::Chat && t.runner.is_none() {
+                                if let (Some(next), Some(exe)) = (t.queue.pop_front(), t.exe()) {
+                                    t.send(next, exe, &ctx);
+                                }
+                            }
                         }
                         Err(e) => {
                             t.launch = None;
@@ -2707,6 +2760,10 @@ impl Agents {
                     ok,
                 ));
             }
+        }
+        // steps: the next message once the agent is free
+        for t in &mut self.tasks {
+            steps::advance(t, &ctx);
         }
         std::mem::take(&mut self.notes)
     }
@@ -3129,6 +3186,7 @@ impl Agents {
                     });
                 });
                 ui.add_space(4.0);
+                steps::panel(ui, t);
                 let input_focus = ui.horizontal(|ui| {
                     let w = ui.available_width() - 90.0;
                     let r = ui.add(
@@ -3164,6 +3222,7 @@ impl Agents {
                 }
                 ui.horizontal_wrapped(|ui| {
                     // attach files
+                    steps::toggle_button(ui, t);
                     let r = ui.small_button("📎 Attach file").on_hover_text("Mention files so the agent reads them (@path)");
                     if r.clicked() {
                         t.attach = if t.attach.is_empty() { " ".into() } else { String::new() };
@@ -4033,7 +4092,21 @@ impl Task {
 
     /// Send a message now, or queue it while the agent is busy.
     fn say(&mut self, msg: String, ctx: &egui::Context) {
-        if self.runner.is_some() {
+        // an empty chat is named after its first message
+        if self.title == NEW_CHAT && !self.log.iter().any(|l| l.role == Role::You) {
+            let t = first_line(&msg, 60);
+            if !t.is_empty() {
+                self.title = t;
+            }
+        }
+        if self.creating.is_some() {
+            // its copy of the repository is still being made (empty chat): send it then
+            self.queue.push_back(msg.clone());
+            self.push(
+                Role::You,
+                format!("{msg}\n(queued — sent when its copy of the repository is ready)"),
+            );
+        } else if self.runner.is_some() {
             self.queue.push_back(msg.clone());
             self.push(
                 Role::You,
@@ -4710,6 +4783,263 @@ mod tests {
 
     /// The whole pipeline with a stand-in agent: worktree on a new branch, the CLI run there
     /// with the prompt on stdin, its JSON lines turned into chat lines, the follow-up resumed.
+    /// Saved state from before split panes / steps existed still loads (missing fields default).
+    #[test]
+    fn saved_tasks_from_older_versions_still_load() {
+        let old = serde_json::json!({
+            "id": 7, "kind": "Claude", "title": "t", "repo": "/r", "worktree": "/w",
+            "branch": "agent/t", "base": "main", "run_commands": true, "status": "Idle",
+            "session": null
+        });
+        let t: SavedTask = serde_json::from_value(old).expect("old saved task loads");
+        assert!(t.steps.is_empty());
+        assert_eq!(t.panes, panes::Layout::default());
+    }
+
+    /// Steps run one after another; a failing step pauses the rest.
+    #[test]
+    #[cfg(unix)]
+    fn steps_are_sent_in_order_and_pause_on_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let git = |args: &[&str]| {
+            let out = git::run_git(
+                r,
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                None,
+            );
+            assert!(out.ok, "{}", out.text);
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.com"]);
+        std::fs::write(r.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        let bin = tempfile::tempdir().unwrap();
+        let exe = bin.path().join("claude");
+        std::fs::write(
+            &exe,
+            r#"#!/bin/sh
+prompt=$(cat)
+case "$prompt" in *boom*) echo "it broke" >&2; exit 1;; esac
+echo '{"type":"system","subtype":"init","session_id":"sess-s"}'
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"Got: %s"}]}}\n' "$prompt"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"sess-s"}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = egui::Context::default();
+        let mut agents = Agents::new(
+            &ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            Vec::new(),
+        );
+        let wt_root = tempfile::tempdir().unwrap();
+        agents.worktree_root = wt_root.path().to_path_buf();
+        let id = agents.create(
+            NewTask {
+                repo: r.to_path_buf(),
+                repo_name: "demo".into(),
+                base: "main".into(),
+                prompt: "one".into(),
+                kind: AgentKind::Claude,
+                also: Vec::new(),
+                copies: 1,
+                mode: StartMode::Chat,
+                run_commands: false,
+                model: String::new(),
+                plan: false,
+                profile: None,
+                auto_pr: false,
+                installed: Vec::new(),
+                focus: false,
+                target: None,
+            },
+            exe.clone(),
+        );
+        {
+            let t = agents.tasks.iter_mut().find(|t| t.id == id).unwrap();
+            t.x.steps.todo = vec!["two".into(), "boom".into(), "four".into()];
+            t.x.steps.running = true;
+        }
+        let said = |agents: &Agents| -> Vec<String> {
+            let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+            t.log
+                .iter()
+                .filter(|l| l.role == Role::Agent && l.text.starts_with("Got:"))
+                .map(|l| l.text.clone())
+                .collect()
+        };
+        for _ in 0..1200 {
+            agents.poll();
+            let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+            if !t.x.steps.running && t.runner.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(
+            said(&agents),
+            ["Got: one", "Got: two"],
+            "boom failed, four not sent"
+        );
+        assert_eq!(t.status, Status::Failed);
+        assert_eq!(t.x.steps.todo, ["four"]);
+        assert!(t.x.steps.paused.is_some(), "paused with a reason");
+
+        // ▶ goes on with the rest
+        let t = agents.tasks.iter_mut().find(|t| t.id == id).unwrap();
+        t.x.steps.running = true;
+        t.x.steps.paused = None;
+        for _ in 0..1200 {
+            agents.poll();
+            let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+            if !t.x.steps.running && t.runner.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(said(&agents), ["Got: one", "Got: two", "Got: four"]);
+        let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+        assert!(t.x.steps.todo.is_empty() && !t.x.steps.running);
+        let _ = Op::AgentCleanup {
+            worktree: t.worktree.display().to_string(),
+            branch: t.branch.clone(),
+            delete_branch: true,
+        }
+        .run(r);
+    }
+
+    #[test]
+    fn last_model_is_per_agent() {
+        let last = vec![
+            (AgentKind::Claude, "claude-sonnet-5-5".to_string()),
+            (AgentKind::Codex, String::new()),
+            (AgentKind::Claude, "claude-opus-5-5".to_string()),
+        ];
+        assert_eq!(last_model(&last, AgentKind::Claude), "claude-opus-5-5");
+        assert_eq!(last_model(&last, AgentKind::Codex), "");
+        assert_eq!(
+            last_model(&last, AgentKind::Gemini),
+            "",
+            "never picked: default"
+        );
+    }
+
+    /// New chat with no first message: an empty chat whose copy is made right away; the first
+    /// message (even typed while the copy is being made) runs the agent with the picked model.
+    #[test]
+    #[cfg(unix)]
+    fn empty_chat_waits_for_the_first_message() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let git = |args: &[&str]| {
+            let out = git::run_git(
+                r,
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                None,
+            );
+            assert!(out.ok, "{}", out.text);
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.com"]);
+        std::fs::write(r.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        let bin = tempfile::tempdir().unwrap();
+        let exe = bin.path().join("claude");
+        std::fs::write(
+            &exe,
+            r#"#!/bin/sh
+prompt=$(cat)
+echo "$*" > args.txt
+echo '{"type":"system","subtype":"init","session_id":"sess-9"}'
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"Got: %s"}]}}\n' "$prompt"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"sess-9"}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut agents = Agents::new(
+            &ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            Vec::new(),
+        );
+        let wt_root = tempfile::tempdir().unwrap();
+        agents.worktree_root = wt_root.path().to_path_buf();
+        let id = agents.create(
+            NewTask {
+                repo: r.to_path_buf(),
+                repo_name: "demo".into(),
+                base: "main".into(),
+                prompt: "  ".into(),
+                kind: AgentKind::Claude,
+                also: Vec::new(),
+                copies: 1,
+                mode: StartMode::Chat,
+                run_commands: false,
+                model: "claude-opus-5-5".into(),
+                plan: false,
+                profile: None,
+                auto_pr: false,
+                installed: Vec::new(),
+                focus: false,
+                target: None,
+            },
+            exe.clone(),
+        );
+        let t = agents.tasks.iter_mut().find(|t| t.id == id).unwrap();
+        assert!(t.runner.is_none(), "nothing runs until you write");
+        assert_eq!(t.status, Status::Idle);
+        assert_eq!(t.title, NEW_CHAT);
+        assert!(t.creating.is_some(), "its copy is being made right away");
+        t.say("fix the login bug".into(), &ctx);
+        assert_eq!(
+            t.title, "fix the login bug",
+            "named after the first message"
+        );
+        for _ in 0..800 {
+            agents.poll();
+            let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+            if t.worktree_ready && t.runner.is_none() && t.queue.is_empty() && t.session.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+        assert!(
+            t.log
+                .iter()
+                .any(|l| l.role == Role::Agent && l.text == "Got: fix the login bug"),
+            "{:?}",
+            t.log.iter().map(|l| &l.text).collect::<Vec<_>>()
+        );
+        let args = std::fs::read_to_string(t.worktree.join("args.txt")).unwrap();
+        assert!(args.contains("--model claude-opus-5-5"), "{args}");
+        let _ = Op::AgentCleanup {
+            worktree: t.worktree.display().to_string(),
+            branch: t.branch.clone(),
+            delete_branch: true,
+        }
+        .run(r);
+    }
+
     #[test]
     #[cfg(unix)]
     fn fake_agent_runs_in_its_own_worktree() {

@@ -221,6 +221,14 @@ into the GitHub Release notes.
   settings and Codex `notify` keep working.
 - **Files tab in agent chats**: the files of the agent's copy as a tree with a filter and a
   preview (Markdown, pictures, text); **Open in editor**, **Reveal** and **Mention in prompt**.
+- **Steps in agent chats** (☰ Steps under the message box): line up what the agent should do
+  next — each step is sent when it finishes the one before ("write tests" → "run them and fix what
+  fails" → "commit"). Reorder, edit or remove steps while it works; a step that fails, or Stop,
+  pauses the rest until you press ▶. Steps are saved with the chat.
+- **Empty agent chats**: New chat starts without a first message (**Open chat**) — its copy of the
+  repository is made right away and the agent starts on your first message, which also names the
+  chat. The model list has **Opus 5.5**, Sonnet 5.5, Haiku 5.5 and Fable 5.2, and New chat
+  remembers the model you picked last for each agent.
 - **Split panes in agent chats** (▥ Split in the chat header, or ⌘\ / Ctrl+\): Chat, Changes,
   Terminal and Files side by side in two or three resizable panes, each with its own tabs; drag a
   divider (double-click for even widths). The message box stays with the Chat pane, and every

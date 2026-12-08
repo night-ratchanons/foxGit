@@ -37,11 +37,13 @@ pub fn builtin() -> Vec<Snippet> {
 /// Model suggestions (value, label). The empty value means the agent's default.
 pub fn models(kind: AgentKind) -> &'static [(&'static str, &'static str)] {
     match kind {
+        // full model ids (Claude Code's `--model` takes them as well as the opus / sonnet aliases)
         AgentKind::Claude => &[
             ("", "Default"),
-            ("opus", "Opus — most capable"),
-            ("sonnet", "Sonnet — balanced"),
-            ("haiku", "Haiku — fastest"),
+            ("claude-opus-5-5", "Opus 5.5"),
+            ("claude-sonnet-5-5", "Sonnet 5.5 — faster"),
+            ("claude-haiku-5-5", "Haiku 5.5 — fastest"),
+            ("claude-fable-5-2", "Fable 5.2 — most capable, pricier"),
         ],
         AgentKind::Codex => &[("", "Default")],
         AgentKind::Hermes => &[("", "Default")],
