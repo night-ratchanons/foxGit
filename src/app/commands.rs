@@ -448,6 +448,7 @@ impl FoxGitApp {
                         self.select_tab(n);
                     }
                 }
+                _ if self.bw_demo(k, arg, ctx) => {}
                 _ => {}
             }
         }

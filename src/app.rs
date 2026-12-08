@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+mod branchwf;
 mod commands;
 mod dashboard;
 mod settings;
@@ -366,6 +367,8 @@ enum AfterJob {
     AgentRestored(u64, String),
     /// Fetched: open New agent chat on an existing remote branch (repo, prompt, target).
     AgentOn(PathBuf, String, agents::PushTarget),
+    /// Branch workflow follow-up (`branchui`).
+    Branch(crate::branchui::After),
 }
 
 struct JobDone {
@@ -501,6 +504,8 @@ pub enum Action {
     FileHistory(String, bool),
     /// Interactive rebase of the commits after this one.
     InteractiveRebase(String),
+    /// Open a branch workflow dialog (rename, upstream, tag details, merge options, worktrees …).
+    Branch(crate::branchui::Open),
 }
 
 // ---------------------------------------------------------------------------
@@ -629,6 +634,8 @@ pub struct FoxGitApp {
     file_hist: Vec<crate::filehist::FileHistory>,
     /// Interactive rebase window.
     rebase: Option<crate::rebase::Editor>,
+    /// Branch workflow dialogs (`branchui`).
+    bw: crate::branchui::BranchUi,
     /// Branches FoxGit deleted: (repo, [(name, tip)], unix time) — Undo brings them back.
     deleted_branches: Vec<DeletedBranches>,
 
@@ -740,6 +747,7 @@ impl FoxGitApp {
             undo_history: None,
             file_hist: Vec::new(),
             rebase: None,
+            bw: Default::default(),
             deleted_branches: Vec::new(),
             guard_on: saved.guard.unwrap_or(true),
             protected_branches: saved.protected_branches.clone().unwrap_or_default(),
@@ -1260,6 +1268,7 @@ impl FoxGitApp {
                         self.agents.open_new_on(&repo, &name, &prompt, target);
                     }
                 }
+                Some(AfterJob::Branch(a)) => self.bw_after(a, done.ok),
                 Some(AfterJob::AgentRestored(id, note)) if done.ok => {
                     self.agents.restored(id, note)
                 }
@@ -1319,6 +1328,9 @@ impl FoxGitApp {
 
     fn apply_actions(&mut self, actions: Vec<Action>, ctx: &egui::Context) {
         for a in actions {
+            let Some(a) = self.bw_intercept(a, ctx) else {
+                continue;
+            };
             match a {
                 Action::Run(op) => {
                     self.remember_deleted(&op);
@@ -1494,6 +1506,7 @@ impl FoxGitApp {
                         });
                     }
                 }
+                Action::Branch(o) => self.bw_open(o, ctx),
                 Action::LoadMore => {
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.commit_limit *= 2;
@@ -4462,6 +4475,7 @@ impl eframe::App for FoxGitApp {
         self.cleanup_window(&ctx);
         self.undo_window(&ctx);
         self.rebase_window(&ctx);
+        self.bw_windows(&ctx);
         self.file_hist.retain_mut(|f| f.ui(&ctx));
         if self.show_log {
             self.log_window(&ctx);

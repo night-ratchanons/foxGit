@@ -1064,6 +1064,8 @@ pub enum Op {
         zero_context: bool,
         label: String,
     },
+    /// Branch / tag / upstream / merge options / worktree / Git Flow (`branchops`).
+    Branch(crate::branchops::BranchOp),
 }
 
 /// An operation that stops on conflicts and can be continued or aborted.
@@ -1194,6 +1196,7 @@ impl Op {
             Op::Abort(q) => format!("Abort {}", q.noun()),
             Op::SetIdentity { .. } => "Set author identity".into(),
             Op::ApplyPatch { label, .. } => label.clone(),
+            Op::Branch(b) => b.title(),
         }
     }
 
@@ -1627,6 +1630,7 @@ impl Op {
                 c.push("-".into());
                 vec![(c, Some(patch.clone()))]
             }
+            Op::Branch(b) => b.steps(),
         };
 
         let mut log = String::new();

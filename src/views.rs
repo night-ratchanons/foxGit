@@ -355,6 +355,9 @@ pub fn sidebar(
                             let r = side_row(ui, row);
                             if r.clicked() {
                                 jump_to(tab, *oid);
+                                actions.push(Action::Branch(crate::branchui::Open::TagDetails(
+                                    name.clone(),
+                                )));
                             }
                             r.context_menu(|ui| {
                                 if ui.button("Checkout (detached)").clicked() {
@@ -365,6 +368,7 @@ pub fn sidebar(
                                     ui.ctx().copy_text(name.clone());
                                     ui.close();
                                 }
+                                crate::branchui::tag_menu(ui, tab, name, actions);
                                 ui.separator();
                                 if ui.button("Delete tag…").clicked() {
                                     actions.push(Action::Dialog(Dialog::Confirm {
@@ -877,6 +881,7 @@ fn local_branch_row(
             ui.ctx().copy_text(b.name.clone());
             ui.close();
         }
+        crate::branchui::local_branch_menu(ui, tab, b, actions);
         ui.separator();
         if ui
             .add_enabled(!b.is_head, egui::Button::new("Delete…"))
@@ -955,7 +960,14 @@ fn remote_folder(
             actions.push(Action::Run(checkout_op.clone()));
         }
         r.context_menu(|ui| {
-            if ui.button("Checkout (track)").clicked() {
+            if ui
+                .button(if exists {
+                    format!("Checkout {}", rb.branch)
+                } else {
+                    "Checkout as local tracking branch".to_string()
+                })
+                .clicked()
+            {
                 actions.push(Action::Run(checkout_op.clone()));
                 ui.close();
             }
@@ -972,6 +984,7 @@ fn remote_folder(
                 ui.ctx().copy_text(rb.name.clone());
                 ui.close();
             }
+            crate::branchui::remote_branch_menu(ui, tab, rb, actions);
         });
     }
 }
