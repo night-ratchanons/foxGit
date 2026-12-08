@@ -4244,8 +4244,17 @@ impl FoxGitApp {
     }
 }
 
+/// Dev only: `FOXGIT_SHOT` (scripted screenshot) runs keep the window hidden unless
+/// `FOXGIT_SHOT_VISIBLE` is set.
+#[cfg(debug_assertions)]
+pub fn shot_hidden() -> bool {
+    std::env::var_os("FOXGIT_SHOT").is_some() && std::env::var_os("FOXGIT_SHOT_VISIBLE").is_none()
+}
+
 impl eframe::App for FoxGitApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(debug_assertions)]
+        self.shot_logic(ctx);
         // folders from a second launch, or dropped onto the window
         let mut open: Vec<PathBuf> = Vec::new();
         if let Some(rx) = &self.incoming {

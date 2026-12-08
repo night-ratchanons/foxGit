@@ -93,6 +93,13 @@ fn main() -> eframe::Result {
     {
         viewport = viewport.with_icon(icon);
     }
+    // Dev only: `FOXGIT_SHOT` runs (scripted screenshots) keep the window hidden and never take
+    // focus — it's painted anyway (see `FoxGitApp::shot_logic`), so nothing pops up on screen.
+    // `FOXGIT_SHOT_VISIBLE=1` shows it.
+    #[cfg(debug_assertions)]
+    if app::shot_hidden() {
+        viewport = viewport.with_visible(false).with_active(false);
+    }
     let options = eframe::NativeOptions {
         viewport,
         // Thai / CJK / other scripts in commit messages and file names are rendered with

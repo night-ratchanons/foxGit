@@ -227,6 +227,15 @@ impl FoxGitApp {
 
 #[cfg(debug_assertions)]
 impl FoxGitApp {
+    /// Dev only: a hidden `FOXGIT_SHOT` window isn't painted by eframe (only `App::logic`
+    /// runs), so ask for a full pass every frame — the UI runs and paints as if on screen.
+    pub(super) fn shot_logic(&mut self, ctx: &egui::Context) {
+        if super::shot_hidden() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint();
+        }
+    }
+
     /// Dev only: `FOXGIT_SHOT=/tmp/shot.png` saves a PNG of the window (after `FOXGIT_DEMO`
     /// ran) and quits — for checking UI changes without a screen recorder. The shot is taken
     /// `FOXGIT_SHOT_DELAY` seconds after start (default 2.5, so history / diffs can load).
