@@ -90,8 +90,10 @@ impl<'a> SideRow<'a> {
 }
 
 pub(crate) fn side_row(ui: &mut egui::Ui, r: SideRow<'_>) -> egui::Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(vec2(ui.available_width(), SIDE_ROW_H), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(ui.available_width(), SIDE_ROW_H),
+        Sense::click_and_drag(),
+    );
     if !ui.is_rect_visible(rect) {
         return resp;
     }
@@ -274,6 +276,7 @@ pub fn sidebar(
 
                     let locals = tab.refs.locals.clone();
                     if section(ui, "BRANCHES", locals.len()) {
+                        crate::histfilter::show_all_row(ui, tab);
                         if locals.is_empty() {
                             empty_row(ui, "No branches yet");
                         }
@@ -350,9 +353,14 @@ pub fn sidebar(
                             empty_row(ui, "No tags");
                         }
                         for (name, oid) in &tags {
+                            let full = format!("refs/tags/{name}");
                             let mut row = SideRow::new(ui, "🏷", name);
                             row.icon_color = p.yellow;
+                            if !crate::histfilter::visible(tab, &full) {
+                                (row.icon_color, row.label_color) = (p.faint, p.faint);
+                            }
                             let r = side_row(ui, row);
+                            let mut vis = crate::histfilter::eye(ui, &r, tab, &full);
                             if r.clicked() {
                                 jump_to(tab, *oid);
                             }
@@ -367,6 +375,7 @@ pub fn sidebar(
                                 }
                                 let cur = tab.refs.head_name.as_deref();
                                 crate::compare::ref_menu(ui, name, Some(*oid), cur, actions);
+                                crate::histfilter::ref_menu(ui, tab, &full, &mut vis);
                                 ui.separator();
                                 if ui.button("Delete tag…").clicked() {
                                     actions.push(Action::Dialog(Dialog::Confirm {
@@ -378,6 +387,9 @@ pub fn sidebar(
                                     ui.close();
                                 }
                             });
+                            if let Some(v) = vis {
+                                crate::histfilter::apply(tab, v, ui.ctx());
+                            }
                         }
                     }
 
@@ -404,6 +416,7 @@ pub fn sidebar(
                     crate::lfs::sidebar_section(ui, tab, actions);
                     ui.add_space(12.0);
                 });
+            crate::branchdnd::overlay(ui, tab, actions);
         });
 }
 
@@ -786,7 +799,13 @@ fn local_branch_row(
     if b.behind > 0 {
         row.chips.push((format!("↓{}", b.behind), p.orange));
     }
+    let full = format!("refs/heads/{}", b.name);
+    if !crate::histfilter::visible(tab, &full) {
+        (row.icon_color, row.label_color) = (p.faint, p.faint);
+    }
     let r = side_row(ui, row);
+    crate::branchdnd::row(ui, &r, tab.id, crate::branchdnd::Dragged::local(&b.name));
+    let mut vis = crate::histfilter::eye(ui, &r, tab, &full);
     let tip = match &b.upstream {
         Some(up) => format!("{}\nTracking {up}\nDouble-click to checkout", b.name),
         None => format!("{}\nDouble-click to checkout", b.name),
@@ -859,6 +878,7 @@ fn local_branch_row(
         let cur = Some(current.as_str()).filter(|c| !c.is_empty());
         crate::compare::ref_menu(ui, &b.name, b.target, cur, actions);
         crate::wc::menus::branch_menu(ui, &b.name, actions);
+        crate::histfilter::ref_menu(ui, tab, &full, &mut vis);
         ui.separator();
         if ui
             .add_enabled(!b.is_head, egui::Button::new("Delete…"))
@@ -879,6 +899,9 @@ fn local_branch_row(
             ui.close();
         }
     });
+    if let Some(v) = vis {
+        crate::histfilter::apply(tab, v, ui.ctx());
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -918,7 +941,14 @@ fn remote_folder(
         row.depth = depth;
         row.tree = true;
         row.icon_color = p.faint;
-        let r = side_row(ui, row).on_hover_text(format!("{}\nDouble-click to checkout", rb.name));
+        let full = format!("refs/remotes/{}", rb.name);
+        if !crate::histfilter::visible(tab, &full) {
+            row.label_color = p.faint;
+        }
+        let r = side_row(ui, row);
+        crate::branchdnd::row(ui, &r, tab.id, crate::branchdnd::Dragged::remote(&rb.name));
+        let mut vis = crate::histfilter::eye(ui, &r, tab, &full);
+        let r = r.on_hover_text(format!("{}\nDouble-click to checkout", rb.name));
         if r.clicked() {
             if let Some(oid) = rb.target {
                 jump_to(tab, oid);
@@ -956,7 +986,11 @@ fn remote_folder(
             }
             let cur = tab.refs.head_name.as_deref();
             crate::compare::ref_menu(ui, &rb.name, rb.target, cur, actions);
+            crate::histfilter::ref_menu(ui, tab, &full, &mut vis);
         });
+        if let Some(v) = vis {
+            crate::histfilter::apply(tab, v, ui.ctx());
+        }
     }
 }
 
@@ -1054,9 +1088,11 @@ pub fn history_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
                 ui.add(egui::Spinner::new());
                 ui.label(RichText::new("Loading history…").weak());
             }
+            crate::histfilter::toolbar(ui, tab);
         });
         ui.add_space(6.0);
         crate::compare::picked_bar(ui, tab, actions);
+        crate::histfilter::pills(ui, tab);
         commit_list(ui, tab, actions);
     });
 }
@@ -1245,8 +1281,14 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
             // Description: ref badges + summary
             let mut x = cols.desc.left();
             if let Some(labels) = tab.refs.labels.get(&commit.oid) {
-                for l in labels {
+                for (i, l) in labels.iter().enumerate() {
+                    let x0 = x;
                     x = paint_badge(ui, l, x, rect.center().y, cols.desc.right());
+                    let r = Rect::from_x_y_ranges(
+                        x0..=x - 5.0,
+                        rect.center().y - 9.0..=rect.center().y + 9.0,
+                    );
+                    crate::branchdnd::badge(ui, r, l, tab.id, (commit.oid, i));
                 }
             }
             x = crate::bisect::paint_mark(
@@ -1289,6 +1331,7 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
                 FontId::monospace(12.0),
                 if selected { pl.text } else { pl.faint },
             );
+            crate::signing::list_icon(ui, cols.hash, tab.sigs.get(commit.oid));
 
             let resp = resp.on_hover_text_at_pointer(format!(
                 "{}\n\n{} <{}>\n{}",
@@ -1319,6 +1362,7 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
     });
 
     crate::rewrite::drag_end(ui, tab, actions);
+    crate::signing::want_visible(ui.ctx(), tab);
     if let Some(oid) = select {
         tab.select_commit(oid);
         tab.commit_sel.clear();
@@ -1823,6 +1867,7 @@ fn commit_details(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action
                                 ui.label(RichText::new("Date").weak());
                                 ui.label(format_time(&c));
                                 ui.end_row();
+                                crate::signing::detail_row(ui, tab, oid);
                                 if let Some(checks) = tab.ci.as_ref().filter(|(o, _)| *o == oid) {
                                     ui.label(RichText::new("CI").weak());
                                     ui.horizontal(|ui| match &checks.1 {

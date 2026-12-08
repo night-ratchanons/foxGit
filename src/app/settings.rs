@@ -22,6 +22,8 @@ pub struct SettingsState {
     new_profile_kind: Option<AgentKind>,
     snip_name: String,
     snip_text: String,
+    /// Commit signing section.
+    pub signing: crate::signing::SettingsUi,
 }
 
 fn read_identity(repo: &git2::Repository) -> (String, String, (String, String)) {
@@ -450,6 +452,8 @@ impl FoxGitApp {
                         }
                     }
                 }
+                let tab = self.tabs.get(self.active).filter(|_| tab_path.is_some());
+                crate::signing::settings_section(ui, &mut self.settings.signing, tab, actions);
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui.button("GitHub accounts…").clicked() {

@@ -5,7 +5,7 @@ use crate::agents;
 use crate::askpass::{self, AskRequest};
 use crate::git::{self, CommitInfo, DiffTarget, FileChange, FileDiff, Op, Refs, Repo, WorkStatus};
 use crate::github;
-use crate::graph::{self, GraphRow};
+use crate::graph::GraphRow;
 use crate::hub;
 use crate::tabs::{self, LauncherEvent, LauncherMode, LauncherState, Project, TabEvent, TabInfo};
 use crate::theme;
@@ -117,6 +117,10 @@ pub struct RepoTab {
     pub absorb: Option<crate::absorb::Absorb>,
     /// Bisect session (read from .git) + its Run command… window.
     pub bisect: crate::bisect::Bisect,
+    /// History filters and branch visibility (hide / solo / pin, author, date, path).
+    pub hist: crate::histfilter::Filter,
+    /// Verified commit signatures (seals in the commit list).
+    pub sigs: crate::signing::SigCache,
 }
 
 impl RepoTab {
@@ -124,6 +128,7 @@ impl RepoTab {
         let repo = Repo::open(path)?;
         let path = repo.workdir.clone();
         let name = repo.name();
+        let hist = crate::histfilter::Filter::for_repo(&path);
         let mut tab = RepoTab {
             id,
             repo,
@@ -174,6 +179,8 @@ impl RepoTab {
             rewrite: Default::default(),
             absorb: None,
             bisect: Default::default(),
+            hist,
+            sigs: Default::default(),
         };
         tab.reload_fast();
         tab.start_history_load(None);
@@ -253,13 +260,11 @@ impl RepoTab {
         let path = self.path.clone();
         let limit = self.commit_limit;
         let ctx = ctx.cloned();
+        let query = self.hist.query();
         std::thread::spawn(move || {
             let res = (|| {
                 let repo = Repo::open(&path)?;
-                let commits = repo.commits(limit)?;
-                let input: Vec<_> = commits.iter().map(|c| (c.oid, c.parents.clone())).collect();
-                let rows = graph::layout(&input);
-                Ok((commits, rows))
+                crate::histfilter::load(&repo, &query, limit)
             })();
             let _ = tx.send(res);
             if let Some(ctx) = ctx {
@@ -531,6 +536,11 @@ pub enum Action {
     Tool(crate::repotools::ToolAction),
     /// Stash, .gitignore, patches, custom actions (`crate::wc`, applied in app/workcopy.rs).
     Wc(crate::wc::WcAction),
+    /// New pull request form for `head` into `base` (a branch dropped on a branch).
+    CreatePr {
+        head: String,
+        base: String,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -599,6 +609,9 @@ struct Saved {
     /// Diff layout / whitespace / tab width / syntax highlighting.
     #[serde(default)]
     diff: crate::diffopts::DiffPrefs,
+    /// Hidden / solo / pinned branches and graph scope, per repository.
+    #[serde(default)]
+    graph_prefs: Vec<(PathBuf, crate::histfilter::Prefs)>,
 }
 
 /// Result of looking for `git` at startup.
@@ -843,6 +856,7 @@ impl FoxGitApp {
             shot_asked: false,
         };
         crate::desktop::set_preferred_editor(app.editor_pref.clone());
+        crate::histfilter::set_saved(saved.graph_prefs.clone());
         app.agents.last_mode = saved.agent_mode;
         crate::terminal::set_font_size(app.term_font);
         crate::diffopts::init(saved.diff);
@@ -1462,6 +1476,26 @@ impl FoxGitApp {
                     }
                 }
                 Action::CompareBrowse(req) => self.open_browse_compare(req),
+                Action::CreatePr { head, base } => {
+                    if !self.tabs.is_empty() {
+                        let info = self.hub_info(self.active);
+                        // a local branch the GitHub remote doesn't have (at this commit) is pushed first
+                        let needs_push = info.locals.iter().any(|l| l.name == head && !l.pushed);
+                        let title = hub::title_from_branch(&head);
+                        let res = self.hub.open_create(
+                            &info,
+                            &head,
+                            needs_push,
+                            None,
+                            &title,
+                            "",
+                            Some(&base),
+                        );
+                        if let Err(e) = res {
+                            self.notify(e, false);
+                        }
+                    }
+                }
                 Action::InteractiveRebase(base) => {
                     if let Some(tab) = self.tabs.get(self.active) {
                         match crate::rebase::Editor::open(&tab.path, &base) {
@@ -4609,6 +4643,7 @@ impl eframe::App for FoxGitApp {
             auto_update: Some(self.auto_update),
             wc: self.wc.saved.clone(),
             diff: crate::diffopts::get(),
+            graph_prefs: crate::histfilter::saved(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }

@@ -7,6 +7,7 @@
 //! (lines leaving towards parents below).
 
 use git2::Oid;
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pos {
@@ -36,13 +37,22 @@ pub struct GraphRow {
 
 /// Compute graph rows for commits given as `(oid, parents)` in topological order.
 pub fn layout(commits: &[(Oid, Vec<Oid>)]) -> Vec<GraphRow> {
+    layout_pinned(commits, &HashSet::new())
+}
+
+/// Like [`layout`], but the commits in `pinned` — one first-parent chain, e.g. `main` pinned to
+/// the left in the sidebar — always sit in lane 0 (colour 0); every other commit keeps out of it.
+pub fn layout_pinned(commits: &[(Oid, Vec<Oid>)], pinned: &HashSet<Oid>) -> Vec<GraphRow> {
     // Each lane remembers which commit it is waiting for, plus its color.
     let mut lanes: Vec<Option<(Oid, usize)>> = Vec::new();
-    let mut next_color = 0usize;
+    // first lane (and colour) other commits may take: lane 0 is kept for the pinned chain
+    let reserve = usize::from(!pinned.is_empty());
+    let mut next_color = reserve;
     let mut rows = Vec::with_capacity(commits.len());
 
     for (oid, parents) in commits {
         let mut segments = Vec::new();
+        let is_pinned = pinned.contains(oid);
 
         // Lanes that were waiting for this commit.
         let waiting: Vec<usize> = lanes
@@ -54,18 +64,36 @@ pub fn layout(commits: &[(Oid, Vec<Oid>)]) -> Vec<GraphRow> {
             })
             .collect();
 
-        let (lane, color) = if let Some(&first) = waiting.first() {
+        let (lane, color) = if is_pinned {
+            // lane 0 is free or already waiting for this very commit (only pinned ones go there)
+            if lanes.is_empty() {
+                lanes.push(None);
+            }
+            (0, 0)
+        } else if let Some(&first) = waiting.first() {
             (first, lanes[first].unwrap().1)
         } else {
             // A branch tip: take the first free lane.
-            let idx = first_free(&lanes);
+            let idx = first_free(&lanes, reserve);
             let c = next_color;
             next_color += 1;
-            if idx == lanes.len() {
-                lanes.push(None);
+            if idx >= lanes.len() {
+                lanes.resize(idx + 1, None);
             }
             (idx, c)
         };
+
+        // Should lane 0 ever wait for something else when a pinned commit arrives, that line
+        // steps aside in this row instead of being cut.
+        let mut moved = None;
+        if is_pinned && lanes[0].is_some_and(|(o, _)| o != *oid) {
+            let k = first_free(&lanes, 1);
+            if k >= lanes.len() {
+                lanes.resize(k + 1, None);
+            }
+            lanes[k] = lanes[0].take();
+            moved = Some(k);
+        }
 
         // Top half: pass-through lanes and lanes merging into this node.
         for (i, l) in lanes.iter().enumerate() {
@@ -80,7 +108,7 @@ pub fn layout(commits: &[(Oid, Vec<Oid>)]) -> Vec<GraphRow> {
                     });
                 } else {
                     segments.push(Segment {
-                        from_lane: i,
+                        from_lane: if moved == Some(i) { 0 } else { i },
                         from_pos: Pos::Top,
                         to_lane: i,
                         to_pos: Pos::Bottom,
@@ -107,11 +135,12 @@ pub fn layout(commits: &[(Oid, Vec<Oid>)]) -> Vec<GraphRow> {
                 // Join an existing lane (for the first parent only when that lane is to the left,
                 // so the main line stays straight and side branches fold into it).
                 found
-            } else if pi == 0 {
+            } else if pi == 0 && (!is_pinned || pinned.contains(parent)) {
                 lanes[lane] = Some((*parent, color));
                 (lane, color)
             } else {
-                let idx = first_free_except(&lanes, lane);
+                // (a pinned commit's first parent off the chain moves out, keeping lane 0 pinned)
+                let idx = first_free_except(&lanes, lane, reserve);
                 let c = next_color;
                 next_color += 1;
                 if idx >= lanes.len() {
@@ -150,19 +179,21 @@ pub fn layout(commits: &[(Oid, Vec<Oid>)]) -> Vec<GraphRow> {
     rows
 }
 
-fn first_free(lanes: &[Option<(Oid, usize)>]) -> usize {
-    lanes
-        .iter()
-        .position(|l| l.is_none())
-        .unwrap_or(lanes.len())
-}
-
-fn first_free_except(lanes: &[Option<(Oid, usize)>], except: usize) -> usize {
+/// First free lane at or after `from`.
+fn first_free(lanes: &[Option<(Oid, usize)>], from: usize) -> usize {
     lanes
         .iter()
         .enumerate()
-        .position(|(i, l)| l.is_none() && i != except)
-        .unwrap_or(lanes.len().max(except + 1))
+        .position(|(i, l)| l.is_none() && i >= from)
+        .unwrap_or(lanes.len().max(from))
+}
+
+fn first_free_except(lanes: &[Option<(Oid, usize)>], except: usize, from: usize) -> usize {
+    lanes
+        .iter()
+        .enumerate()
+        .position(|(i, l)| l.is_none() && i != except && i >= from)
+        .unwrap_or(lanes.len().max(except + 1).max(from))
 }
 
 #[cfg(test)]
@@ -218,6 +249,84 @@ mod tests {
         assert_eq!(rows[0].lane, 0);
         assert_eq!(rows[1].lane, 1);
         assert_eq!(rows[2].lane, 0);
+    }
+
+    fn set(ns: &[u8]) -> HashSet<Oid> {
+        ns.iter().map(|n| oid(*n)).collect()
+    }
+
+    #[test]
+    fn pinned_chain_takes_lane_zero() {
+        // feature 5 -> 3 is newer than main's tip 4 -> 3; then 3 -> 2 -> 1
+        let c = vec![
+            (oid(5), vec![oid(3)]),
+            (oid(4), vec![oid(3)]),
+            (oid(3), vec![oid(2)]),
+            (oid(2), vec![oid(1)]),
+            (oid(1), vec![]),
+        ];
+        let plain = layout(&c);
+        assert_eq!(
+            (plain[0].lane, plain[1].lane),
+            (0, 1),
+            "newest tip goes left"
+        );
+        let rows = layout_pinned(&c, &set(&[4, 3, 2, 1]));
+        assert_eq!(rows[0].lane, 1, "feature keeps out of lane 0");
+        assert!(
+            rows[1..].iter().all(|r| r.lane == 0),
+            "main stays in lane 0"
+        );
+        // the pinned chain has colour 0, the feature another one
+        assert!(rows[3].segments.iter().all(|s| s.color == 0));
+        assert!(rows[0].segments.iter().all(|s| s.color != 0));
+        // feature folds into main at 3
+        assert!(rows[2]
+            .segments
+            .iter()
+            .any(|s| s.from_lane == 1 && s.to_lane == 0 && s.from_pos == Pos::Top));
+        assert_eq!(rows[4].width, 1);
+    }
+
+    #[test]
+    fn pinned_merges_keep_side_branches_right() {
+        // main: 6 = merge(4, 5); feature 5 -> 2; main 4 -> 3 -> 2 -> 1; tip 7 on another branch
+        let c = vec![
+            (oid(7), vec![oid(4)]),
+            (oid(6), vec![oid(4), oid(5)]),
+            (oid(5), vec![oid(2)]),
+            (oid(4), vec![oid(3)]),
+            (oid(3), vec![oid(2)]),
+            (oid(2), vec![oid(1)]),
+            (oid(1), vec![]),
+        ];
+        let rows = layout_pinned(&c, &set(&[6, 4, 3, 2, 1]));
+        for (i, r) in rows.iter().enumerate() {
+            let pinned = i != 0 && i != 2;
+            assert_eq!(r.lane == 0, pinned, "row {i} lane {}", r.lane);
+        }
+        // nothing but the pinned chain ever runs straight through lane 0
+        for r in &rows {
+            for s in &r.segments {
+                if s.from_lane == 0 && s.to_lane == 0 {
+                    assert_eq!(s.color, 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pinned_chain_cut_short_moves_the_parent_out() {
+        // only the tip is pinned (the rest of its chain was filtered out)
+        let c = vec![
+            (oid(3), vec![oid(2)]),
+            (oid(2), vec![oid(1)]),
+            (oid(1), vec![]),
+        ];
+        let rows = layout_pinned(&c, &set(&[3]));
+        assert_eq!(rows[0].lane, 0);
+        assert_eq!(rows[1].lane, 1);
+        assert_eq!(rows[2].lane, 1);
     }
 
     #[test]

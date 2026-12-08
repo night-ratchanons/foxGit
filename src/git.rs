@@ -1102,6 +1102,10 @@ pub enum Op {
         name: String,
         email: String,
     },
+    /// A branch dropped on a branch: checkout + merge, or rebase a branch that isn't checked out.
+    BranchDrop(crate::branchdnd::DropOp),
+    /// Commit signing settings (`git config`), or an SSH allowed signer added.
+    Signing(crate::signing::SignOp),
     /// Stage / unstage / discard part of a file (hunks or individual lines).
     ApplyPatch {
         patch: Vec<u8>,
@@ -1275,6 +1279,8 @@ impl Op {
             Op::Lfs(o) => o.title(),
             Op::Sparse(o) => o.title(),
             Op::Wc(w) => w.title(),
+            Op::BranchDrop(d) => d.title(),
+            Op::Signing(s) => s.title(),
         }
     }
 
@@ -1746,6 +1752,11 @@ impl Op {
             Op::Submodule(o) => return o.run(dir),
             Op::Lfs(o) => return o.run(dir),
             Op::Sparse(o) => return o.run(dir),
+            Op::BranchDrop(d) => d.steps(),
+            Op::Signing(s) => match s.steps() {
+                Ok(v) => v,
+                Err(text) => return CmdOutput { ok: false, text },
+            },
         };
 
         let mut log = String::new();
