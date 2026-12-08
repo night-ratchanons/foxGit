@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+mod browse_compare;
 mod commands;
 mod dashboard;
 mod settings;
@@ -102,6 +103,8 @@ pub struct RepoTab {
     pub find: crate::search::Search,
     /// Quick-edit window for a working-copy file.
     pub edit: Option<crate::editor::EditState>,
+    /// Commits picked in History with ⌘/Ctrl-click (several commits at once).
+    pub commit_picks: Vec<git2::Oid>,
 }
 
 impl RepoTab {
@@ -152,6 +155,7 @@ impl RepoTab {
             ai_msg: None,
             find: Default::default(),
             edit: None,
+            commit_picks: Vec::new(),
         };
         tab.reload_fast();
         tab.start_history_load(None);
@@ -501,6 +505,8 @@ pub enum Action {
     FileHistory(String, bool),
     /// Interactive rebase of the commits after this one.
     InteractiveRebase(String),
+    /// Open the Compare or Browse window for the active tab.
+    CompareBrowse(crate::compare::Open),
 }
 
 // ---------------------------------------------------------------------------
@@ -627,6 +633,8 @@ pub struct FoxGitApp {
     undo_history: Option<crate::undo::History>,
     /// File history / blame windows.
     file_hist: Vec<crate::filehist::FileHistory>,
+    /// Compare and Browse windows.
+    cb: crate::compare::Windows,
     /// Interactive rebase window.
     rebase: Option<crate::rebase::Editor>,
     /// Branches FoxGit deleted: (repo, [(name, tip)], unix time) — Undo brings them back.
@@ -739,6 +747,7 @@ impl FoxGitApp {
             cleanup: None,
             undo_history: None,
             file_hist: Vec::new(),
+            cb: Default::default(),
             rebase: None,
             deleted_branches: Vec::new(),
             guard_on: saved.guard.unwrap_or(true),
@@ -1409,6 +1418,7 @@ impl FoxGitApp {
                         ));
                     }
                 }
+                Action::CompareBrowse(req) => self.open_browse_compare(req),
                 Action::InteractiveRebase(base) => {
                     if let Some(tab) = self.tabs.get(self.active) {
                         match crate::rebase::Editor::open(&tab.path, &base) {
@@ -4463,6 +4473,7 @@ impl eframe::App for FoxGitApp {
         self.undo_window(&ctx);
         self.rebase_window(&ctx);
         self.file_hist.retain_mut(|f| f.ui(&ctx));
+        self.browse_compare_windows(&ctx);
         if self.show_log {
             self.log_window(&ctx);
         }

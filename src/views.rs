@@ -365,6 +365,8 @@ pub fn sidebar(
                                     ui.ctx().copy_text(name.clone());
                                     ui.close();
                                 }
+                                let cur = tab.refs.head_name.as_deref();
+                                crate::compare::ref_menu(ui, name, Some(*oid), cur, actions);
                                 ui.separator();
                                 if ui.button("Delete tag…").clicked() {
                                     actions.push(Action::Dialog(Dialog::Confirm {
@@ -877,6 +879,8 @@ fn local_branch_row(
             ui.ctx().copy_text(b.name.clone());
             ui.close();
         }
+        let cur = Some(current.as_str()).filter(|c| !c.is_empty());
+        crate::compare::ref_menu(ui, &b.name, b.target, cur, actions);
         ui.separator();
         if ui
             .add_enabled(!b.is_head, egui::Button::new("Delete…"))
@@ -972,6 +976,8 @@ fn remote_folder(
                 ui.ctx().copy_text(rb.name.clone());
                 ui.close();
             }
+            let cur = tab.refs.head_name.as_deref();
+            crate::compare::ref_menu(ui, &rb.name, rb.target, cur, actions);
         });
     }
 }
@@ -1070,6 +1076,7 @@ pub fn history_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
             }
         });
         ui.add_space(6.0);
+        crate::compare::picked_bar(ui, tab, actions);
         commit_list(ui, tab, actions);
     });
 }
@@ -1150,6 +1157,7 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
         };
         let idx = commit_index(tab, next);
         let oid = tab.commits[idx].oid;
+        tab.commit_picks.clear();
         tab.select_commit(oid);
         let row = next + wip_rows;
         if row <= tab.history_range.0 || row + 1 >= tab.history_range.1 {
@@ -1175,6 +1183,7 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
 
     ui.spacing_mut().item_spacing.y = 0.0;
     let mut select: Option<git2::Oid> = None;
+    let mut pick: Option<git2::Oid> = None;
     let mut goto_status = false;
     let mut load_more = false;
 
@@ -1206,7 +1215,11 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
             }
             let idx = commit_index(tab, vis);
             let commit = &tab.commits[idx];
-            let selected = tab.selected_commit == Some(commit.oid);
+            let selected = if tab.commit_picks.is_empty() {
+                tab.selected_commit == Some(commit.oid)
+            } else {
+                tab.commit_picks.contains(&commit.oid)
+            };
 
             // Background
             let row_bg = if selected {
@@ -1297,19 +1310,30 @@ fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) 
                 commit.oid
             ));
             if resp.clicked() {
-                select = Some(commit.oid);
+                // ⌘/Ctrl-click picks several commits (Compare these two)
+                if ui.input(|i| i.modifiers.command) {
+                    pick = Some(commit.oid);
+                } else {
+                    select = Some(commit.oid);
+                }
             }
+            let oid = commit.oid;
             let oid_str = commit.oid.to_string();
             let short = commit.short.clone();
             let summary = commit.summary.clone();
             let current = tab.refs.head_name.clone().unwrap_or_else(|| "HEAD".into());
             resp.context_menu(|ui| {
                 commit_context_menu(ui, &oid_str, &short, &summary, &current, actions);
+                crate::compare::commit_menu(ui, tab, oid, actions);
             });
         }
     });
 
+    if let Some(oid) = pick {
+        crate::compare::toggle_pick(tab, oid);
+    }
     if let Some(oid) = select {
+        tab.commit_picks.clear();
         tab.select_commit(oid);
     }
     if goto_status {
@@ -1767,6 +1791,7 @@ fn commit_details(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action
                                     if ui.small_button("⎘").on_hover_text("Copy SHA").clicked() {
                                         ui.ctx().copy_text(c.oid.to_string());
                                     }
+                                    crate::browse::button(ui, c.oid, actions);
                                 });
                                 ui.end_row();
                                 if !c.parents.is_empty() {
@@ -1830,9 +1855,17 @@ fn commit_details(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action
                             path: f.path.clone(),
                         };
                         let selected = tab.diff_target.as_ref() == Some(&target);
-                        if file_row(ui, f, selected, None).0.clicked() {
+                        let (r, _) = file_row(ui, f, selected, None);
+                        if r.clicked() {
                             tab.select_diff(target);
                         }
+                        r.context_menu(|ui| {
+                            let repo = &tab.repo.repo;
+                            if let Some(q) = crate::restore::file_menu(ui, repo, oid, &f.path, None)
+                            {
+                                actions.push(crate::restore::to_action(q));
+                            }
+                        });
                     }
                 });
         });

@@ -33,6 +33,11 @@ impl FoxGitApp {
             v.push(Item::new("Git", "Undo history…", Cmd::UndoHistory));
             v.push(Item::new(
                 "Git",
+                "Compare branches or commits…",
+                Cmd::Compare,
+            ));
+            v.push(Item::new(
+                "Git",
                 "Git console — commands and output",
                 Cmd::Console,
             ));
@@ -160,6 +165,7 @@ impl FoxGitApp {
             Cmd::CleanupBranches => actions.push(Action::CleanupBranches),
             Cmd::Undo => actions.push(Action::Undo),
             Cmd::UndoHistory => actions.push(Action::UndoHistory),
+            Cmd::Compare => actions.push(crate::compare::palette_action(&self.tabs[i])),
             Cmd::Console => self.show_log = true,
             Cmd::Fetch => actions.push(Action::Run(Op::Fetch)),
             Cmd::Pull => actions.push(Action::Dialog(Dialog::Pull { rebase: false })),
@@ -389,6 +395,8 @@ impl FoxGitApp {
                     ctx,
                 ),
                 "undohistory" => self.apply_actions(vec![Action::UndoHistory], ctx),
+                "compare" | "comparecommits" | "browse" | "restoreconfirm" | "picks" | "histat"
+                | "blameat" => self.browse_compare_demo(k, arg, ctx),
                 "push" => self.dialog = Some(super::push_dialog_for(&self.tabs[i])),
                 "guard" => {
                     let f = |what: &str, path: &str, line: Option<usize>, severe: bool| {

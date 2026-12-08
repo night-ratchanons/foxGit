@@ -647,7 +647,12 @@ impl Repo {
                     .map_err(e)?
             }
         };
+        Self::to_file_diff(&diff)
+    }
 
+    /// A libgit2 diff (one file) → `FileDiff`: lines, hunks, word ranges; capped at
+    /// `MAX_DIFF_LINES` (`truncated`). Also used for tree-to-tree diffs (Compare).
+    pub fn to_file_diff(diff: &git2::Diff<'_>) -> Result<FileDiff> {
         let mut fd = FileDiff::default();
         let mut stopped = false;
         let res = diff.print(git2::DiffFormat::Patch, |delta, hunk, line| {
@@ -895,6 +900,12 @@ pub enum Op {
         tracked: Vec<String>,
         untracked: Vec<String>,
     },
+    /// Put one file of the working copy back to its version in `source` (a commit), leaving
+    /// the index alone: `git restore --source=<source> --worktree -- <path>`.
+    RestoreFile {
+        source: String,
+        path: String,
+    },
     Commit {
         message: String,
         amend: bool,
@@ -1117,6 +1128,9 @@ impl Op {
             Op::Discard { tracked, untracked } => {
                 format!("Discard {} file(s)", tracked.len() + untracked.len())
             }
+            Op::RestoreFile { source, path } => {
+                format!("Restore {path} from {}", &source[..7.min(source.len())])
+            }
             Op::Commit { amend, .. } => if *amend { "Amend commit" } else { "Commit" }.into(),
             Op::Checkout(b) => format!("Checkout {b}"),
             Op::CheckoutRemote { local, .. } => format!("Checkout {local}"),
@@ -1234,6 +1248,19 @@ impl Op {
                 }
                 v
             }
+            // literal pathspec: `[`, `*` or `?` in a file name must not act as a glob
+            Op::RestoreFile { source, path } => vec![(
+                with_paths(
+                    &[
+                        "--literal-pathspecs",
+                        "restore",
+                        &format!("--source={source}"),
+                        "--worktree",
+                    ],
+                    std::slice::from_ref(path),
+                ),
+                None,
+            )],
             Op::Commit {
                 message,
                 amend,
