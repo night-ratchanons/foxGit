@@ -292,6 +292,13 @@ impl FoxGitApp {
                 self.bw.flow.invalidate();
                 let repo = p.repo.clone();
                 if ok {
+                    // the branch is gone now (refs not reloaded yet): Undo can bring it back
+                    if !p.opts.keep && self.tabs.get(self.active).is_some_and(|t| t.path == repo) {
+                        self.remember_deleted(&Op::DeleteBranch {
+                            name: p.branch.clone(),
+                            force: true,
+                        });
+                    }
                     self.bw.flow.set_paused(None, &repo);
                     self.notify(format!("Finished {} ✔", p.branch), true);
                 } else {
