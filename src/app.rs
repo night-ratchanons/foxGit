@@ -695,6 +695,7 @@ impl FoxGitApp {
         let (job_tx, job_rx) = channel();
         let dark = saved.dark.unwrap_or(true);
         agents::custom::set(saved.custom_agents.clone());
+        agents::hooks::start(&cc.egui_ctx); // before the chats get their environment
         std::thread::spawn(agents::attach::prune_staging);
         let mut app = Self {
             tabs: Vec::new(),
@@ -4238,6 +4239,11 @@ impl eframe::App for FoxGitApp {
                 &text,
             );
             self.notify(text, ok);
+        }
+        // the agents' own hooks: "needs your input" / finished in its terminal
+        for (title, text) in self.agents.poll_hooks() {
+            os_notify(ctx, &title, &text);
+            self.notify(text, true);
         }
         let acts = self.agents.take_actions();
         if !acts.is_empty() {

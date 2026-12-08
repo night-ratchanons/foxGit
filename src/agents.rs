@@ -12,6 +12,7 @@ pub mod attach;
 mod checkpoint;
 pub mod clis;
 pub mod custom;
+pub mod hooks;
 mod meter;
 pub mod workspace;
 
@@ -717,6 +718,8 @@ struct Extra {
     push_to: Option<PushTarget>,
     /// Tokens used by this chat so far (see `meter.rs`).
     tokens: crate::usage::Tokens,
+    /// What the agent's own hooks last said (working / needs you / done — `hooks.rs`).
+    hook: hooks::State,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -778,6 +781,8 @@ pub struct RowInfo {
     pub queued: usize,
     /// Started in Terminal mode.
     pub terminal: bool,
+    /// Its hooks say it waits for you (a permission, a question).
+    pub needs: bool,
 }
 
 /// Something the app has to do for a task (needs the job queue, tabs or a confirmation).
@@ -1130,10 +1135,11 @@ impl Agents {
             .map(|t| RowInfo {
                 id: t.id,
                 title: t.title.clone(),
-                status: t.status,
+                status: t.row_status(),
                 kind: t.kind,
                 queued: t.queue.len(),
                 terminal: t.mode == StartMode::Terminal,
+                needs: t.needs_you(),
             })
             .collect()
     }
@@ -1149,10 +1155,11 @@ impl Agents {
                     RowInfo {
                         id: t.id,
                         title: t.title.clone(),
-                        status: t.status,
+                        status: t.row_status(),
                         kind: t.kind,
                         queued: t.queue.len(),
                         terminal: t.mode == StartMode::Terminal,
+                        needs: t.needs_you(),
                     },
                 )
             })
@@ -1316,6 +1323,8 @@ impl Agents {
                         let (f, c) = t.changes;
                         if t.status == Status::Merged {
                             4
+                        } else if let Some(c) = t.hook_column() {
+                            c
                         } else if t.runner.is_some() || t.creating.is_some() || t.x.testing.is_some() {
                             1
                         } else if f + c > 0 && t.status != Status::Failed {
@@ -2804,6 +2813,8 @@ impl Agents {
                                 RichText::new(format!("working · {}:{:02}", secs / 60, secs % 60))
                                     .color(p.accent_hover),
                             );
+                        } else if let Some((txt, c)) = t.hook_label(p) {
+                            ui.label(RichText::new(txt).color(c));
                         } else {
                             let (txt, c) = status_label(t.status, p);
                             ui.label(RichText::new(txt).color(c));
@@ -3546,6 +3557,8 @@ fn board_card(ui: &mut egui::Ui, t: &Task, compare: bool, width: f32, out: &mut 
                         format!("working · {}:{:02}", secs / 60, secs % 60),
                         p.accent_hover,
                     )
+                } else if let Some(h) = t.hook_label(p) {
+                    h
                 } else {
                     let (a, b) = status_label(t.status, p);
                     (a.to_string(), b)
@@ -3783,6 +3796,7 @@ impl Task {
         let log_len = self.log.len();
         self.push(Role::You, prompt.clone());
         self.status = Status::Running;
+        self.x.hook = hooks::State::Unknown;
         self.started = Some(Instant::now());
         let mut resume = self
             .kind
@@ -4011,6 +4025,8 @@ impl Task {
         let line = self
             .kind
             .interactive_line(&exe, resume.as_deref(), first, &self.opts());
+        // Claude Code hooks / Codex notify → "Needs you" (hooks.rs)
+        let line = hooks::terminal_line(self.kind, &line, &exe, &self.envs);
         self.run.envs = self.envs.clone();
         self.pane = Pane::Terminal;
         self.run
@@ -4353,6 +4369,9 @@ fn spawn_run(spec: RunSpec, ctx: egui::Context) -> Runner {
             &spec.opts,
             spec.fork,
         );
+        if spec.kind == AgentKind::Claude {
+            cmd.args(hooks::claude_args(&spec.envs));
+        }
         cmd.current_dir(&spec.worktree)
             .stdin(if stdin_text.is_some() {
                 Stdio::piped()

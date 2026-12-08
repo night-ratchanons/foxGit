@@ -350,6 +350,17 @@ impl FoxGitApp {
                     }
                 }
                 "usage" => self.usage.demo(arg == "window"),
+                "needsyou" => {
+                    let (p, n) = (self.tabs[i].path.clone(), self.tabs[i].name.clone());
+                    let base = self.tabs[i]
+                        .refs
+                        .head_name
+                        .clone()
+                        .unwrap_or_else(|| "main".into());
+                    self.tabs[i].view = View::Agents;
+                    self.tabs[i].agent_chat = self.agents.demo_fill(&p, &n, &base, arg);
+                    self.agents.demo_hooks();
+                }
                 "customagent" => {
                     crate::agents::custom::demo(ctx);
                     self.settings.open = true;
