@@ -598,15 +598,27 @@ fn agents_sidebar(
         actions.push(Action::NewAgentTask(String::new()));
     }
     ui.add_space(8.0);
+    let auto_page = crate::agents::automations::page_open(ui.ctx());
+    let mut autos = SideRow::new(ui, "⏱", "Automations");
+    autos.selected = tab.agent_chat.is_none() && auto_page;
+    autos.icon_color = p.accent_hover;
+    if side_row(ui, autos)
+        .on_hover_text("Agent runs on a schedule")
+        .clicked()
+    {
+        tab.agent_chat = None;
+        crate::agents::automations::set_page_open(ui.ctx(), true);
+    }
     if rows.is_empty() {
         ui.label(RichText::new("No chats yet.").color(p.faint));
         return;
     }
     let mut board = SideRow::new(ui, "▦", "Board — all chats");
-    board.selected = tab.agent_chat.is_none();
+    board.selected = tab.agent_chat.is_none() && !auto_page;
     board.icon_color = p.accent_hover;
     if side_row(ui, board).clicked() {
         tab.agent_chat = None;
+        crate::agents::automations::set_page_open(ui.ctx(), false);
     }
     ui.add_space(4.0);
     for r in rows {

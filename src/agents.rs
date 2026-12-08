@@ -8,6 +8,7 @@
 //! When done, the work is reviewed (worktree opened as a tab), merged, or discarded.
 
 use crate::git;
+pub mod automations;
 mod checkpoint;
 pub mod panes;
 pub mod workspace;
@@ -904,6 +905,8 @@ pub struct Agents {
     worktree_root: PathBuf,
     /// Which agent CLIs are installed (re-checked every few seconds while shown).
     installed: Option<(Instant, Vec<(AgentKind, bool)>)>,
+    /// Scheduled agent runs (`automations.rs`).
+    pub auto: automations::Automations,
 }
 
 impl Agents {
@@ -1004,6 +1007,7 @@ impl Agents {
             notes: Vec::new(),
             opened: None,
             installed: None,
+            auto: Default::default(),
             worktree_root: eframe::storage_dir(crate::APP_NAME)
                 .unwrap_or_else(std::env::temp_dir)
                 .join("worktrees"),
@@ -1187,6 +1191,10 @@ impl Agents {
     /// Working → Needs you → Review → Done, like Vibe Kanban), with runs of the same task
     /// compared side by side on top. Falls back to the intro when there's nothing yet.
     pub fn board(&mut self, ui: &mut egui::Ui, repo: &Path) -> Vec<BoardAction> {
+        if automations::page_open(ui.ctx()) {
+            automations::page(self, ui, repo);
+            return Vec::new();
+        }
         let mut out = Vec::new();
         let has_drafts = self.drafts.iter().any(|d| d.repo == repo);
         if !self.tasks.iter().any(|t| t.repo == repo) && !has_drafts {
@@ -2460,6 +2468,7 @@ impl Agents {
 
     /// Read what the agents printed. Returns toasts (text, ok).
     pub fn poll(&mut self) -> Vec<(String, bool)> {
+        automations::tick(self);
         let ctx = self.ctx.clone();
         for t in &mut self.tasks {
             if let Some(rx) = &t.creating {

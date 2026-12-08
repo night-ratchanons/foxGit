@@ -563,6 +563,9 @@ struct Saved {
     /// Download and install updates by itself (None = on).
     #[serde(default)]
     auto_update: Option<bool>,
+    /// Scheduled agent runs.
+    #[serde(default)]
+    automations: Vec<agents::automations::Automation>,
 }
 
 /// Result of looking for `git` at startup.
@@ -799,6 +802,7 @@ impl FoxGitApp {
         };
         crate::desktop::set_preferred_editor(app.editor_pref.clone());
         app.agents.last_mode = saved.agent_mode;
+        app.agents.auto.list = saved.automations.clone();
         crate::terminal::set_font_size(app.term_font);
         app.apply_theme(&cc.egui_ctx);
         app.start_git_check(&cc.egui_ctx);
@@ -4212,6 +4216,12 @@ impl eframe::App for FoxGitApp {
             self.start_update_check(ctx, false);
         }
         self.poll_publish();
+        // open projects, for the automations' repository picker
+        self.agents.auto.repos = self
+            .tabs
+            .iter()
+            .map(|t| (t.path.clone(), t.name.clone()))
+            .collect();
         for (text, ok) in self.agents.poll() {
             // an agent finished or stopped: tell the user even when FoxGit is in the background
             os_notify(
@@ -4521,6 +4531,7 @@ impl eframe::App for FoxGitApp {
             agent_repos: self.agents.repo_cfg.clone().into_iter().collect(),
             agent_drafts: self.agents.drafts.clone(),
             auto_update: Some(self.auto_update),
+            automations: self.agents.auto.list.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
