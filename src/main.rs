@@ -16,6 +16,7 @@ mod diffview;
 mod editor;
 mod filehist;
 mod git;
+mod gitflow;
 mod github;
 mod graph;
 mod guard;

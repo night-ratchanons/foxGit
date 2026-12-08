@@ -139,6 +139,11 @@ pub enum BranchOp {
         path: String,
     },
     PruneWorktrees,
+    /// A planned Git Flow sequence (see `gitflow`).
+    Flow {
+        title: String,
+        steps: Vec<Vec<String>>,
+    },
 }
 
 /// `a` and `a/b` can't both be refs (one would be a file, the other a folder).
@@ -183,6 +188,7 @@ impl BranchOp {
             BranchOp::LockWorktree { path, .. } => format!("Lock worktree {}", folder(path)),
             BranchOp::UnlockWorktree { path } => format!("Unlock worktree {}", folder(path)),
             BranchOp::PruneWorktrees => "Prune worktrees".into(),
+            BranchOp::Flow { title, .. } => title.clone(),
         }
     }
 
@@ -314,6 +320,7 @@ impl BranchOp {
             }
             BranchOp::UnlockWorktree { path } => vec![(s(&["worktree", "unlock", path]), None)],
             BranchOp::PruneWorktrees => vec![(s(&["worktree", "prune", "-v"]), None)],
+            BranchOp::Flow { steps, .. } => steps.iter().map(|c| (c.clone(), None)).collect(),
         }
     }
 
@@ -328,8 +335,13 @@ pub fn command_line(args: &[String]) -> String {
     let mut out = String::from("git");
     for a in args {
         out.push(' ');
-        if a.is_empty() || a.contains(|c: char| c.is_whitespace() || "'\"$`\\|&;<>()*?".contains(c))
-        {
+        let special = |c: char| c.is_whitespace() || "'\"$`\\|&;<>()*?!#~".contains(c);
+        if a.contains('\'') && !a.contains(['"', '$', '`', '\\', '!']) {
+            // "Merge branch 'x'" reads better than 'Merge branch '\''x'\'''
+            out.push('"');
+            out.push_str(a);
+            out.push('"');
+        } else if a.is_empty() || a.contains(special) {
             out.push('\'');
             out.push_str(&a.replace('\'', "'\\''"));
             out.push('\'');
@@ -705,7 +717,12 @@ pub(crate) mod tests {
                 message: Some("Merge it's done".into()),
             }
             .commands(),
-            ["git merge --no-ff -m 'Merge it'\\''s done' feature/x"]
+            ["git merge --no-ff -m \"Merge it's done\" feature/x"]
+        );
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            command_line(&args(&["commit", "-m", "it's $HOME", ""])),
+            "git commit -m 'it'\\''s $HOME' ''"
         );
     }
 }

@@ -1091,6 +1091,7 @@ pub fn history_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
 
     egui::CentralPanel::default().show(ui, |ui| {
         crate::conflict::banner(ui, tab, actions);
+        crate::gitflow::paused_banner(ui, tab, actions);
         ui.horizontal(|ui| {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut tab.search)
@@ -2163,6 +2164,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
         .size_range(240.0..=800.0)
         .show(ui, |ui| {
             crate::conflict::banner(ui, tab, actions);
+            crate::gitflow::paused_banner(ui, tab, actions);
             radar_banner(ui, tab, actions);
             let unborn = tab.repo.is_head_unborn();
             let half = (ui.available_height() / 2.0 - 30.0).max(80.0);

@@ -43,6 +43,8 @@ pub enum Open {
     },
     /// Worktree manager: New worktree…, lock, remove … (`worktree`).
     Worktree(crate::worktree::Req),
+    /// Git Flow: initialize, start, finish, continue (`gitflow`).
+    Flow(crate::gitflow::Req),
 }
 
 /// Bookkeeping when a job of this module finishes (`AfterJob::Branch`).
@@ -52,6 +54,10 @@ pub enum After {
     OpenTab(PathBuf),
     /// Worktrees changed: reload the list.
     Worktrees,
+    /// Git Flow settings may have changed.
+    Flow,
+    /// A Git Flow finish ran: when it stopped, offer to continue it.
+    FlowFinish(crate::gitflow::Paused),
     /// A squash merge ran in `repo`: put `message` (else one made from git's SQUASH_MSG, with
     /// `title` as its summary) in the commit box.
     SquashMsg {
@@ -540,6 +546,7 @@ enum Dlg {
         check: Pending,
     },
     Worktree(crate::worktree::Dlg),
+    Flow(crate::gitflow::Dlg),
 }
 
 #[derive(Default)]
@@ -550,6 +557,8 @@ pub struct BranchUi {
     pub wt: crate::worktree::Cache,
     /// A job was running last frame (one ending → reload worktree states).
     pub was_busy: bool,
+    /// Git Flow settings per repository and paused finishes.
+    pub flow: crate::gitflow::Flow,
 }
 
 impl BranchUi {
@@ -671,6 +680,13 @@ impl BranchUi {
                 let (d, outs) = crate::worktree::open(r, tab);
                 if let Some(d) = d {
                     self.dialog = Some(Dlg::Worktree(d));
+                }
+                return outs;
+            }
+            Open::Flow(r) => {
+                let (d, outs) = crate::gitflow::open(r, tab, &mut self.flow);
+                if let Some(d) = d {
+                    self.dialog = Some(Dlg::Flow(d));
                 }
                 return outs;
             }
@@ -1159,6 +1175,7 @@ fn dialog_ui(ctx: &egui::Context, dlg: &mut Dlg, tab: &RepoTab, out: &mut Vec<Ou
             !(ok || cancel)
         }),
         Dlg::Worktree(d) => crate::worktree::dialog(ctx, d, tab, out),
+        Dlg::Flow(d) => crate::gitflow::dialog(ctx, d, tab, out),
         Dlg::Merge {
             target,
             label,

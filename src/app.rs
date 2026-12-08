@@ -2385,6 +2385,7 @@ impl FoxGitApp {
                         message: String::new(),
                     }));
                 }
+                self.bw_toolbar(ui, actions);
                 toolbar_divider(ui);
                 let running = self.tabs.get(self.active).map_or(0, |t| t.run.alive());
                 let run_btn = theme::ghost_button(ui, "▶", "Run", running, false).on_hover_text(

@@ -4,6 +4,7 @@
 use super::{Action, AfterJob, Dialog, FoxGitApp, View};
 use crate::branchui::{After, Open, Out};
 use crate::git::Op;
+use crate::theme;
 use eframe::egui;
 use std::path::Path;
 
@@ -86,6 +87,7 @@ impl FoxGitApp {
         let busy = self.running.is_some();
         if self.bw.was_busy && !busy {
             self.bw.wt.invalidate();
+            self.bw.flow.invalidate();
         }
         self.bw.was_busy = busy;
         let Some(tab) = self.tabs.get(self.active).filter(|_| !self.show_launcher) else {
@@ -94,8 +96,42 @@ impl FoxGitApp {
         if !matches!(tab.view, View::History | View::FileStatus) {
             return;
         }
+        let paused = self.bw.flow.paused_in(&tab.path).cloned();
         let list = self.bw.wt.get(&tab.path, ctx).to_vec();
-        ctx.data_mut(|d| d.insert_temp(crate::worktree::data_id(), list));
+        ctx.data_mut(|d| {
+            d.insert_temp(crate::worktree::data_id(), list);
+            d.insert_temp(crate::gitflow::paused_id(), paused);
+        });
+    }
+
+    /// Toolbar: "Finish feature" (release, hotfix) while on a Git Flow branch.
+    pub(super) fn bw_toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let Some(tab) = self.tabs.get(self.active).filter(|_| !self.show_launcher) else {
+            return;
+        };
+        let Some(branch) = tab
+            .refs
+            .head_name
+            .clone()
+            .filter(|_| !tab.refs.head_detached)
+        else {
+            return;
+        };
+        let path = tab.path.clone();
+        let Some(cfg) = self.bw.flow.cfg(&path) else {
+            return;
+        };
+        let Some((kind, _)) = cfg.kind_of(&branch) else {
+            return;
+        };
+        if theme::ghost_button(ui, "✔", &format!("Finish {}", kind.noun()), 0, false)
+            .on_hover_text(format!("Git Flow: finish {branch}"))
+            .clicked()
+        {
+            actions.push(Action::Branch(Open::Flow(crate::gitflow::Req::Finish(
+                Some(branch),
+            ))));
+        }
     }
 
     /// Checking out a branch another worktree has: explain instead of a git error.
@@ -122,6 +158,59 @@ impl FoxGitApp {
                 None,
             ))));
         }
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let path = tab.path.clone();
+        let current = tab
+            .refs
+            .head_name
+            .clone()
+            .filter(|_| !tab.refs.head_detached);
+        let cfg = self.bw.flow.cfg(&path);
+        let paused = self.bw.flow.paused_in(&path).map(|p| p.branch.clone());
+        let flow = |r: crate::gitflow::Req| Action::Branch(Open::Flow(r));
+        use crate::gitflow::{Kind, Req};
+        ui.menu_button("Git Flow", |ui| {
+            let Some(cfg) = cfg else {
+                if ui
+                    .button("Initialize…")
+                    .on_hover_text("Feature / release / hotfix branches, the git-flow way")
+                    .clicked()
+                {
+                    ui.close();
+                    actions.push(flow(Req::Init));
+                }
+                return;
+            };
+            for k in Kind::ALL {
+                if ui.button(format!("Start {}…", k.noun())).clicked() {
+                    ui.close();
+                    actions.push(flow(Req::Start(k)));
+                }
+            }
+            ui.separator();
+            let on_flow = current.as_deref().filter(|c| cfg.kind_of(c).is_some());
+            if let Some(b) = &paused {
+                if ui.button(format!("Continue finishing {b}…")).clicked() {
+                    ui.close();
+                    actions.push(flow(Req::Continue));
+                }
+            }
+            let label = match on_flow {
+                Some(b) => format!("Finish {b}…"),
+                None => "Finish…".to_string(),
+            };
+            if ui.button(label).clicked() {
+                ui.close();
+                actions.push(flow(Req::Finish(on_flow.map(String::from))));
+            }
+            ui.separator();
+            if ui.button("Settings…").clicked() {
+                ui.close();
+                actions.push(flow(Req::Init));
+            }
+        });
     }
 
     /// The dialogs and windows, once a frame.
@@ -198,6 +287,17 @@ impl FoxGitApp {
                 }
             }
             After::Worktrees => self.bw.wt.invalidate(),
+            After::Flow => self.bw.flow.invalidate(),
+            After::FlowFinish(p) => {
+                self.bw.flow.invalidate();
+                let repo = p.repo.clone();
+                if ok {
+                    self.bw.flow.set_paused(None, &repo);
+                    self.notify(format!("Finished {} ✔", p.branch), true);
+                } else {
+                    self.bw.flow.set_paused(Some(p), &repo);
+                }
+            }
             // also after a conflict: the message is still worth having
             After::SquashMsg {
                 repo,
@@ -315,6 +415,41 @@ impl FoxGitApp {
             // busybranch:<branch> = check it out (it's in another worktree)
             "busybranch" => {
                 self.apply_actions(vec![Action::Run(Op::Checkout(arg.into()))], ctx);
+                return true;
+            }
+            // Git Flow: flowinit, flowstart:feature|release|hotfix, flowfinish[:branch],
+            // flowpaused:<branch> (the banner of a finish stopped on a conflict)
+            "flowinit" => Open::Flow(crate::gitflow::Req::Init),
+            "flowstart" => {
+                use crate::gitflow::Kind;
+                Open::Flow(crate::gitflow::Req::Start(match arg {
+                    "release" => Kind::Release,
+                    "hotfix" => Kind::Hotfix,
+                    _ => Kind::Feature,
+                }))
+            }
+            "flowfinish" => Open::Flow(crate::gitflow::Req::Finish(
+                Some(arg).filter(|a| !a.is_empty()).map(String::from),
+            )),
+            "flowpaused" => {
+                let Some(tab) = self.tabs.get_mut(self.active) else {
+                    return true;
+                };
+                tab.view = View::FileStatus;
+                let repo = tab.path.clone();
+                let kind = crate::gitflow::Kind::Release;
+                self.bw.flow.set_paused(
+                    Some(crate::gitflow::Paused {
+                        repo: repo.clone(),
+                        kind,
+                        branch: arg.to_string(),
+                        opts: crate::gitflow::FinishOpts {
+                            tag: true,
+                            ..Default::default()
+                        },
+                    }),
+                    &repo,
+                );
                 return true;
             }
             "deleteremote" => {
