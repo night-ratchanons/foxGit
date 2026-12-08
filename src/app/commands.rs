@@ -219,6 +219,30 @@ impl FoxGitApp {
 
 #[cfg(debug_assertions)]
 impl FoxGitApp {
+    /// Dev only: `FOXGIT_SHOT=/tmp/shot.png` saves a PNG of the window (after `FOXGIT_DEMO`
+    /// ran) and quits — for checking UI changes without a screen recorder. The shot is taken
+    /// `FOXGIT_SHOT_DELAY` seconds after start (default 2.5, so history / diffs can load).
+    pub(super) fn shot_hook(&mut self, ctx: &egui::Context) {
+        let Ok(path) = std::env::var("FOXGIT_SHOT") else {
+            return;
+        };
+        let delay = std::env::var("FOXGIT_SHOT_DELAY")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(2.5);
+        if !self.shot_asked && ctx.input(|i| i.time) >= delay {
+            self.shot_asked = true;
+            let ctx2 = ctx.clone();
+            ctx.request_screenshot(move |image| {
+                if let Err(e) = save_png(&path, &image) {
+                    eprintln!("FOXGIT_SHOT: {e}");
+                }
+                ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
+            });
+        }
+        ctx.request_repaint();
+    }
+
     /// Dev only: `FOXGIT_DEMO=search:hello | run:dev | changes | palette | settings | dashboard |
     /// update:ready | hubfake[:files|checks] | actions[:running|dispatch] | releases[:new] | guard | cleanup | undo | undohistory | filehist:<path> | blame:<path> | rebase:<rev> | pick | console | msg:<commit message> …`
     /// puts the window in that state once (screenshots without driving the UI).
@@ -428,4 +452,21 @@ impl FoxGitApp {
             }
         }
     }
+}
+
+/// Dev only: writes an egui screenshot as an RGBA PNG.
+#[cfg(debug_assertions)]
+fn save_png(path: &str, image: &egui::ColorImage) -> Result<(), String> {
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let [w, h] = image.size;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+    let data: Vec<u8> = image
+        .pixels
+        .iter()
+        .flat_map(|c| c.to_srgba_unmultiplied())
+        .collect();
+    writer.write_image_data(&data).map_err(|e| e.to_string())
 }

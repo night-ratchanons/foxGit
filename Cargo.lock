@@ -1243,6 +1243,7 @@ dependencies = [
  "keyring",
  "minisign-verify",
  "notify",
+ "png",
  "portable-pty",
  "regex",
  "rfd",

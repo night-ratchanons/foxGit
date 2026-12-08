@@ -672,6 +672,9 @@ pub struct FoxGitApp {
     /// Dev only: pretend a GitHub account is connected (fake PR data, no network).
     #[cfg(debug_assertions)]
     demo_token: bool,
+    /// Dev only: `FOXGIT_SHOT` screenshot already requested.
+    #[cfg(debug_assertions)]
+    shot_asked: bool,
 }
 
 impl FoxGitApp {
@@ -791,6 +794,8 @@ impl FoxGitApp {
             demo_done: false,
             #[cfg(debug_assertions)]
             demo_token: false,
+            #[cfg(debug_assertions)]
+            shot_asked: false,
         };
         crate::desktop::set_preferred_editor(app.editor_pref.clone());
         app.agents.last_mode = saved.agent_mode;
@@ -1831,7 +1836,10 @@ impl FoxGitApp {
                 })
                 .collect(),
             team_base: tab.team().and_then(|t| t.pr_base.clone()),
-            team_reviewers: tab.team().map(|t| t.pr_reviewers.clone()).unwrap_or_default(),
+            team_reviewers: tab
+                .team()
+                .map(|t| t.pr_reviewers.clone())
+                .unwrap_or_default(),
             team_labels: tab.team().map(|t| t.pr_labels.clone()).unwrap_or_default(),
         }
     }
@@ -4287,6 +4295,8 @@ impl eframe::App for FoxGitApp {
         let ctx = ui.ctx().clone();
         #[cfg(debug_assertions)]
         self.demo_hook(&ctx);
+        #[cfg(debug_assertions)]
+        self.shot_hook(&ctx);
         let mut actions = Vec::new();
         self.shortcuts(&ctx, &mut actions);
         // the palette takes its keys (arrows, Enter, Esc) before the views see them

@@ -27,6 +27,8 @@ minisign-verify = "0.2"
 yaml-rust2 = { version = "0.13", default-features = false }
 notify = "8"
 regex = "1"
+# dev-only FOXGIT_SHOT screenshots (already in the tree via epaint)
+png = "0.18"
 
 [profile.release]
 opt-level = 3
