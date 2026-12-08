@@ -440,6 +440,12 @@ pub fn prepare(ctx: &egui::Context, tab: &mut RepoTab) {
     let key = h.finish();
     if tab.rewrite.cache.as_ref().is_none_or(|c| c.0 != key) {
         let l = line(&tab.repo.repo, MAX_LINE).unwrap_or_default();
+        // HEAD moved (an edit ran, a checkout …): picked commits may be gone
+        let head = l.rows.first().map(|r| r.oid).or(l.merge);
+        let old = tab.rewrite.line();
+        if old.is_some_and(|o| o.rows.first().map(|r| r.oid).or(o.merge) != head) {
+            tab.commit_sel.clear();
+        }
         tab.rewrite.cache = Some((key, Arc::new(l)));
     }
     let m = MenuCtx {
@@ -796,7 +802,10 @@ pub fn drag_row(ui: &egui::Ui, resp: &egui::Response, rect: Rect, oid: Oid, st: 
     let Some(line) = st.line() else {
         return;
     };
-    if resp.drag_started() && line.pos(oid).is_some() && blocked_now(ui).is_none() {
+    if resp.drag_started_by(egui::PointerButton::Primary)
+        && line.pos(oid).is_some()
+        && blocked_now(ui).is_none()
+    {
         st.drag = Some(Drag {
             oid,
             target: None,
