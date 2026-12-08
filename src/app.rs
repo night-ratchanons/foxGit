@@ -5,7 +5,7 @@ use crate::agents;
 use crate::askpass::{self, AskRequest};
 use crate::git::{self, CommitInfo, DiffTarget, FileChange, FileDiff, Op, Refs, Repo, WorkStatus};
 use crate::github;
-use crate::graph::{self, GraphRow};
+use crate::graph::GraphRow;
 use crate::hub;
 use crate::tabs::{self, LauncherEvent, LauncherMode, LauncherState, Project, TabEvent, TabInfo};
 use crate::theme;
@@ -102,6 +102,8 @@ pub struct RepoTab {
     pub find: crate::search::Search,
     /// Quick-edit window for a working-copy file.
     pub edit: Option<crate::editor::EditState>,
+    /// History filters and branch visibility (hide / solo / pin, author, date, path).
+    pub hist: crate::histfilter::Filter,
 }
 
 impl RepoTab {
@@ -109,6 +111,7 @@ impl RepoTab {
         let repo = Repo::open(path)?;
         let path = repo.workdir.clone();
         let name = repo.name();
+        let hist = crate::histfilter::Filter::for_repo(&path);
         let mut tab = RepoTab {
             id,
             repo,
@@ -152,6 +155,7 @@ impl RepoTab {
             ai_msg: None,
             find: Default::default(),
             edit: None,
+            hist,
         };
         tab.reload_fast();
         tab.start_history_load(None);
@@ -230,13 +234,11 @@ impl RepoTab {
         let path = self.path.clone();
         let limit = self.commit_limit;
         let ctx = ctx.cloned();
+        let query = self.hist.query();
         std::thread::spawn(move || {
             let res = (|| {
                 let repo = Repo::open(&path)?;
-                let commits = repo.commits(limit)?;
-                let input: Vec<_> = commits.iter().map(|c| (c.oid, c.parents.clone())).collect();
-                let rows = graph::layout(&input);
-                Ok((commits, rows))
+                crate::histfilter::load(&repo, &query, limit)
             })();
             let _ = tx.send(res);
             if let Some(ctx) = ctx {
@@ -563,6 +565,9 @@ struct Saved {
     /// Download and install updates by itself (None = on).
     #[serde(default)]
     auto_update: Option<bool>,
+    /// Hidden / solo / pinned branches and graph scope, per repository.
+    #[serde(default)]
+    graph_prefs: Vec<(PathBuf, crate::histfilter::Prefs)>,
 }
 
 /// Result of looking for `git` at startup.
@@ -798,6 +803,7 @@ impl FoxGitApp {
             shot_asked: false,
         };
         crate::desktop::set_preferred_editor(app.editor_pref.clone());
+        crate::histfilter::set_saved(saved.graph_prefs.clone());
         app.agents.last_mode = saved.agent_mode;
         crate::terminal::set_font_size(app.term_font);
         app.apply_theme(&cc.egui_ctx);
@@ -4521,6 +4527,7 @@ impl eframe::App for FoxGitApp {
             agent_repos: self.agents.repo_cfg.clone().into_iter().collect(),
             agent_drafts: self.agents.drafts.clone(),
             auto_update: Some(self.auto_update),
+            graph_prefs: crate::histfilter::saved(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }

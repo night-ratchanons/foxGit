@@ -17,6 +17,7 @@ mod git;
 mod github;
 mod graph;
 mod guard;
+mod histfilter;
 mod hub;
 mod inbox;
 mod instance;

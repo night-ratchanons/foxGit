@@ -274,6 +274,7 @@ pub fn sidebar(
 
                     let locals = tab.refs.locals.clone();
                     if section(ui, "BRANCHES", locals.len()) {
+                        crate::histfilter::show_all_row(ui, tab);
                         if locals.is_empty() {
                             empty_row(ui, "No branches yet");
                         }
@@ -350,9 +351,14 @@ pub fn sidebar(
                             empty_row(ui, "No tags");
                         }
                         for (name, oid) in &tags {
+                            let full = format!("refs/tags/{name}");
                             let mut row = SideRow::new(ui, "🏷", name);
                             row.icon_color = p.yellow;
+                            if !crate::histfilter::visible(tab, &full) {
+                                (row.icon_color, row.label_color) = (p.faint, p.faint);
+                            }
                             let r = side_row(ui, row);
+                            let mut vis = crate::histfilter::eye(ui, &r, tab, &full);
                             if r.clicked() {
                                 jump_to(tab, *oid);
                             }
@@ -365,6 +371,7 @@ pub fn sidebar(
                                     ui.ctx().copy_text(name.clone());
                                     ui.close();
                                 }
+                                crate::histfilter::ref_menu(ui, tab, &full, &mut vis);
                                 ui.separator();
                                 if ui.button("Delete tag…").clicked() {
                                     actions.push(Action::Dialog(Dialog::Confirm {
@@ -376,6 +383,9 @@ pub fn sidebar(
                                     ui.close();
                                 }
                             });
+                            if let Some(v) = vis {
+                                crate::histfilter::apply(tab, v, ui.ctx());
+                            }
                         }
                     }
 
@@ -807,7 +817,12 @@ fn local_branch_row(
     if b.behind > 0 {
         row.chips.push((format!("↓{}", b.behind), p.orange));
     }
+    let full = format!("refs/heads/{}", b.name);
+    if !crate::histfilter::visible(tab, &full) {
+        (row.icon_color, row.label_color) = (p.faint, p.faint);
+    }
     let r = side_row(ui, row);
+    let mut vis = crate::histfilter::eye(ui, &r, tab, &full);
     let tip = match &b.upstream {
         Some(up) => format!("{}\nTracking {up}\nDouble-click to checkout", b.name),
         None => format!("{}\nDouble-click to checkout", b.name),
@@ -877,6 +892,7 @@ fn local_branch_row(
             ui.ctx().copy_text(b.name.clone());
             ui.close();
         }
+        crate::histfilter::ref_menu(ui, tab, &full, &mut vis);
         ui.separator();
         if ui
             .add_enabled(!b.is_head, egui::Button::new("Delete…"))
@@ -897,6 +913,9 @@ fn local_branch_row(
             ui.close();
         }
     });
+    if let Some(v) = vis {
+        crate::histfilter::apply(tab, v, ui.ctx());
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -936,7 +955,13 @@ fn remote_folder(
         row.depth = depth;
         row.tree = true;
         row.icon_color = p.faint;
-        let r = side_row(ui, row).on_hover_text(format!("{}\nDouble-click to checkout", rb.name));
+        let full = format!("refs/remotes/{}", rb.name);
+        if !crate::histfilter::visible(tab, &full) {
+            row.label_color = p.faint;
+        }
+        let r = side_row(ui, row);
+        let mut vis = crate::histfilter::eye(ui, &r, tab, &full);
+        let r = r.on_hover_text(format!("{}\nDouble-click to checkout", rb.name));
         if r.clicked() {
             if let Some(oid) = rb.target {
                 jump_to(tab, oid);
@@ -972,7 +997,11 @@ fn remote_folder(
                 ui.ctx().copy_text(rb.name.clone());
                 ui.close();
             }
+            crate::histfilter::ref_menu(ui, tab, &full, &mut vis);
         });
+        if let Some(v) = vis {
+            crate::histfilter::apply(tab, v, ui.ctx());
+        }
     }
 }
 
@@ -1068,8 +1097,10 @@ pub fn history_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
                 ui.add(egui::Spinner::new());
                 ui.label(RichText::new("Loading history…").weak());
             }
+            crate::histfilter::toolbar(ui, tab);
         });
         ui.add_space(6.0);
+        crate::histfilter::pills(ui, tab);
         commit_list(ui, tab, actions);
     });
 }
