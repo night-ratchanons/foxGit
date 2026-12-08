@@ -3715,8 +3715,11 @@ impl FoxGitApp {
                         ok_label = "Clone";
                         ok_enabled = !url.trim().is_empty() && !name.trim().is_empty();
                     }
-                    Dialog::Confirm { text, danger, .. } => {
+                    Dialog::Confirm { text, danger, op, .. } => {
                         ui.label(text.as_str());
+                        if let Some(o) = crate::lfs::guard_offer(ui, self.tabs.get(self.active), op) {
+                            run = Some(o);
+                        }
                         ok_label = if *danger { "Yes, do it" } else { "OK" };
                     }
                     Dialog::AddRemote {

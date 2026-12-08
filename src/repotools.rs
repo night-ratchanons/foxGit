@@ -293,8 +293,94 @@ impl TabTools {
 }
 
 // ---------------------------------------------------------------------------
-// Menus, status bar
+// Menus, status bar, command palette
 // ---------------------------------------------------------------------------
+
+/// A command palette entry of this module.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PaletteCmd {
+    Run(Op),
+    Show(ToolWindow),
+    Open(PathBuf),
+}
+
+impl PaletteCmd {
+    pub fn into_action(self) -> Action {
+        match self {
+            PaletteCmd::Run(op) => Action::Run(op),
+            PaletteCmd::Show(w) => Action::Tool(ToolAction::Show(w)),
+            PaletteCmd::Open(p) => Action::Tool(ToolAction::OpenRepo(p)),
+        }
+    }
+}
+
+/// Command palette items for the active tab.
+pub fn palette_items(tab: &RepoTab) -> Vec<crate::palette::Item> {
+    use crate::palette::{Cmd, Item};
+    let snap = &tab.tools.snap;
+    let item = |group, label: &str, c: PaletteCmd| Item::new(group, label, Cmd::Tool(c));
+    let update = |remote| {
+        PaletteCmd::Run(Op::Submodule(SubOp::Update {
+            paths: Vec::new(),
+            init: true,
+            remote,
+            recursive: true,
+        }))
+    };
+    let mut v = vec![item(
+        "Submodules",
+        "Add submodule…",
+        PaletteCmd::Show(ToolWindow::AddSubmodule),
+    )];
+    if !snap.subs.is_empty() {
+        v.push(item("Submodules", "Initialize & update all", update(false)));
+        v.push(item("Submodules", "Update all from remote", update(true)));
+        for s in snap.subs.iter().filter(|s| s.initialized()) {
+            v.push(
+                item(
+                    "Submodules",
+                    &format!("Open {}", s.path),
+                    PaletteCmd::Open(tab.path.join(&s.path)),
+                )
+                .hint(s.state.label()),
+            );
+        }
+    }
+    v.push(item(
+        "Git LFS",
+        "Track pattern…",
+        PaletteCmd::Show(if snap.lfs.installed {
+            ToolWindow::LfsTrack
+        } else {
+            ToolWindow::LfsHelp
+        }),
+    ));
+    if snap.lfs.used() {
+        v.push(item(
+            "Git LFS",
+            "Tracked patterns & locks…",
+            PaletteCmd::Show(ToolWindow::Lfs),
+        ));
+        v.push(item(
+            "Git LFS",
+            "Pull LFS objects",
+            PaletteCmd::Run(Op::Lfs(LfsOp::Pull { include: None })),
+        ));
+    }
+    v.push(item(
+        "Git",
+        "Sparse checkout…",
+        PaletteCmd::Show(ToolWindow::Sparse),
+    ));
+    if snap.shallow {
+        v.push(item(
+            "Git",
+            "Fetch full history (unshallow)",
+            PaletteCmd::Run(Op::Sparse(SparseOp::Unshallow)),
+        ));
+    }
+    v
+}
 
 /// Repository menu entries (Submodules ▸, Git LFS ▸, Sparse checkout…, Fetch full history).
 pub fn repo_menu(ui: &mut egui::Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
@@ -1202,5 +1288,19 @@ mod tests {
             None
         );
         assert!(tools.add_sub.is_some());
+    }
+
+    #[test]
+    fn palette_commands() {
+        let c = PaletteCmd::Run(Op::Sparse(SparseOp::Unshallow));
+        assert!(matches!(
+            c.into_action(),
+            Action::Run(Op::Sparse(SparseOp::Unshallow))
+        ));
+        let c = PaletteCmd::Open(PathBuf::from("/x"));
+        assert!(matches!(
+            c.into_action(),
+            Action::Tool(ToolAction::OpenRepo(p)) if p == Path::new("/x")
+        ));
     }
 }

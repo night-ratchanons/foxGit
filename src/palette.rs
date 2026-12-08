@@ -35,6 +35,8 @@ pub enum Cmd {
     OpenTerminalApp,
     Reveal,
     Dashboard,
+    /// Submodule / LFS / sparse commands (repotools.rs).
+    Tool(crate::repotools::PaletteCmd),
 }
 
 #[derive(Clone)]

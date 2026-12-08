@@ -376,6 +376,13 @@ pub enum LfsOp {
         path: String,
         force: bool,
     },
+    /// The commit guard's offer: track these patterns, then stage `paths` again so they
+    /// become pointers (`setup` = `git lfs install --local` first).
+    TrackAndStage {
+        patterns: Vec<String>,
+        paths: Vec<String>,
+        setup: bool,
+    },
 }
 
 impl LfsOp {
@@ -392,6 +399,9 @@ impl LfsOp {
                 "LFS: {} {path}",
                 if *force { "force unlock" } else { "unlock" }
             ),
+            LfsOp::TrackAndStage { patterns, .. } => {
+                format!("LFS: track {} and stage again", patterns.join(", "))
+            }
         }
     }
 
@@ -433,6 +443,24 @@ impl LfsOp {
                 c.push("--".into());
                 c.push(path.clone());
                 vec![c]
+            }
+            LfsOp::TrackAndStage {
+                patterns,
+                paths,
+                setup,
+            } => {
+                let mut v = Vec::new();
+                if *setup {
+                    v.push(s(&["lfs", "install", "--local"]));
+                }
+                let mut track = s(&["lfs", "track", "--"]);
+                track.extend(patterns.iter().cloned());
+                v.push(track);
+                v.push(s(&["add", "--", ".gitattributes"]));
+                let mut add = s(&["add", "--renormalize", "--"]);
+                add.extend(paths.iter().cloned());
+                v.push(add);
+                v
             }
         }
     }
@@ -799,6 +827,118 @@ pub fn sidebar_section(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<A
     }
 }
 
+/// Staged files the commit guard calls large (> 50 MB, not LFS pointers): (path, size).
+pub fn large_staged(repo: &Repository) -> Vec<(String, u64)> {
+    const LIMIT: u64 = 50 * 1024 * 1024;
+    let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+    let mut opts = git2::DiffOptions::new();
+    opts.ignore_submodules(true);
+    let Ok(diff) = repo.diff_tree_to_index(head.as_ref(), None, Some(&mut opts)) else {
+        return Vec::new();
+    };
+    diff.deltas()
+        .filter(|d| {
+            matches!(
+                d.status(),
+                git2::Delta::Added | git2::Delta::Modified | git2::Delta::Renamed
+            )
+        })
+        .filter_map(|d| {
+            let f = d.new_file();
+            let size = if f.size() > 0 {
+                f.size()
+            } else {
+                repo.find_blob(f.id()).map(|b| b.size() as u64).unwrap_or(0)
+            };
+            let path = f.path()?.to_string_lossy().replace('\\', "/");
+            (size > LIMIT).then_some((path, size))
+        })
+        .collect()
+}
+
+/// LFS patterns for files: `*.ext` by extension, else the path itself.
+pub fn patterns_for(paths: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in paths {
+        let name = p.rsplit('/').next().unwrap_or(p);
+        let pat = match name.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => format!("*.{ext}"),
+            _ => p.clone(),
+        };
+        if !out.contains(&pat) {
+            out.push(pat);
+        }
+    }
+    out
+}
+
+/// In the commit guard's dialog: offer to move the big staged files to LFS. Returns the op to
+/// run instead of the commit.
+pub fn guard_offer(ui: &mut egui::Ui, tab: Option<&RepoTab>, op: &Op) -> Option<Op> {
+    let tab = tab?;
+    if !matches!(op, Op::Commit { .. }) {
+        return None;
+    }
+    // once per index change, not every frame
+    let stamp = std::fs::metadata(tab.repo.repo.path().join("index"))
+        .and_then(|m| m.modified())
+        .ok();
+    let key = egui::Id::unique(("lfs_guard", tab.path.display().to_string(), stamp));
+    let big = match ui.data(|d| d.get_temp::<std::sync::Arc<Vec<(String, u64)>>>(key)) {
+        Some(b) => b,
+        None => {
+            let b = std::sync::Arc::new(large_staged(&tab.repo.repo));
+            ui.data_mut(|d| d.insert_temp(key, b.clone()));
+            b
+        }
+    };
+    if big.is_empty() {
+        return None;
+    }
+    let paths: Vec<String> = big.iter().map(|(p, _)| p.clone()).collect();
+    let patterns = patterns_for(&paths);
+    let lfs = &tab.tools.snap.lfs;
+    let p = pal(ui);
+    let mut run = None;
+    ui.add_space(8.0);
+    egui::Frame::new()
+        .fill(crate::theme::alpha(p.purple, 0.10))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(format!(
+                    "◆ Big files can live in Git LFS instead: {}",
+                    patterns.join(", ")
+                ))
+                .color(p.text),
+            );
+            if !lfs.installed {
+                ui.label(
+                    RichText::new("Install Git LFS first (Repository → Git LFS → How to install…).")
+                        .small()
+                        .color(p.faint),
+                );
+                return;
+            }
+            if ui
+                .button(format!("Track {} with LFS & stage again", patterns.join(", ")))
+                .on_hover_text(
+                    "git lfs track …, then git add --renormalize: the staged files become small LFS pointers. Commit again afterwards.",
+                )
+                .clicked()
+            {
+                run = Some(Op::Lfs(LfsOp::TrackAndStage {
+                    patterns: patterns.clone(),
+                    paths: paths.clone(),
+                    setup: !lfs.filter,
+                }));
+            }
+        });
+    run
+}
+
 pub fn untrack_dialog(t: &Tracked) -> Dialog {
     Dialog::Confirm {
         title: "Untrack LFS pattern".into(),
@@ -935,6 +1075,48 @@ mod tests {
     }
 
     #[test]
+    fn patterns_for_big_files() {
+        let paths = vec![
+            "video/intro.mp4".to_string(),
+            "video/outro.mp4".into(),
+            "data/dump".into(),
+            ".env".into(),
+        ];
+        assert_eq!(patterns_for(&paths), vec!["*.mp4", "data/dump", ".env"]);
+        assert_eq!(
+            LfsOp::TrackAndStage {
+                patterns: vec!["*.mp4".into()],
+                paths: vec!["video/intro.mp4".into()],
+                setup: true
+            }
+            .steps(),
+            vec![
+                vec!["lfs", "install", "--local"],
+                vec!["lfs", "track", "--", "*.mp4"],
+                vec!["add", "--", ".gitattributes"],
+                vec!["add", "--renormalize", "--", "video/intro.mp4"],
+            ]
+        );
+    }
+
+    #[test]
+    fn finds_large_staged_files() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        init(d);
+        commit(d, "README.md", "x\n", "init");
+        let f = fs::File::create(d.join("big.bin")).unwrap();
+        f.set_len(51 * 1024 * 1024).unwrap();
+        drop(f);
+        fs::write(d.join("small.txt"), "hi\n").unwrap();
+        git(d, &["add", "."]);
+        let repo = Repository::open(d).unwrap();
+        let big = large_staged(&repo);
+        assert_eq!(big.len(), 1, "{big:?}");
+        assert_eq!(big[0].0, "big.bin");
+    }
+
+    #[test]
     fn op_commands() {
         assert_eq!(
             LfsOp::Track {
@@ -1008,6 +1190,37 @@ mod tests {
         let (o, n) = pointer_sides(&diff.lines);
         assert!(o.is_none(), "added file: no old side");
         assert_eq!(n.map(|p| p.size), Some(12_345_678));
+    }
+
+    /// The commit guard's offer with the real git-lfs; skipped when it isn't installed.
+    #[test]
+    fn guard_track_and_stage_with_git_lfs() {
+        if crate::desktop::which("git-lfs").is_none() {
+            eprintln!("skipping guard_track_and_stage_with_git_lfs: git-lfs is not installed");
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        init(d);
+        commit(d, "README.md", "x\n", "init");
+        fs::create_dir_all(d.join("video")).unwrap();
+        fs::write(d.join("video/intro.mp4"), vec![1u8; 2048]).unwrap();
+        git(d, &["add", "."]);
+        let out = Op::Lfs(LfsOp::TrackAndStage {
+            patterns: vec!["*.mp4".into()],
+            paths: vec!["video/intro.mp4".into()],
+            setup: true,
+        })
+        .run(d);
+        assert!(out.ok, "{}", out.text);
+        let repo = Repository::open(d).unwrap();
+        assert_eq!(
+            index_pointer(&repo, "video/intro.mp4").map(|p| p.size),
+            Some(2048)
+        );
+        assert!(fs::read_to_string(d.join(".gitattributes"))
+            .unwrap()
+            .contains("*.mp4 filter=lfs"));
     }
 
     /// Track / untrack with the real git-lfs; skipped when it isn't installed.
