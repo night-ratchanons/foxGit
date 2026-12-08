@@ -13,6 +13,7 @@ mod desktop;
 mod diffview;
 mod editor;
 mod filehist;
+mod filetree;
 mod git;
 mod github;
 mod graph;

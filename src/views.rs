@@ -1952,7 +1952,7 @@ fn radar_banner(ui: &mut egui::Ui, tab: &RepoTab, actions: &mut Vec<Action>) {
 
 /// A click on row `i` of the Staged (`staged`) or Unstaged list: plain = show its diff,
 /// ⌘/Ctrl = add / remove it from the picked files, Shift = pick the range from the last click.
-fn file_click(
+pub fn file_click(
     tab: &mut RepoTab,
     staged: bool,
     files: &[FileChange],
@@ -2009,7 +2009,7 @@ fn file_click(
 }
 
 /// The picked files of a list (2 or more), still present.
-fn picked(tab: &RepoTab, staged: bool, files: &[FileChange]) -> Vec<FileChange> {
+pub fn picked(tab: &RepoTab, staged: bool, files: &[FileChange]) -> Vec<FileChange> {
     if tab.file_sel.0 != staged || tab.file_sel.1.len() < 2 {
         return Vec::new();
     }
@@ -2039,7 +2039,7 @@ fn discard_many(files: &[FileChange]) -> Dialog {
 }
 
 /// "3 files picked — Stage · Discard… · Clear" above a list.
-fn picked_bar(
+pub fn picked_bar(
     ui: &mut egui::Ui,
     tab: &mut RepoTab,
     staged: bool,
@@ -2129,6 +2129,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
                 ui.label(RichText::new("Staged files").strong().color(p.text_strong));
                 ui.label(RichText::new(tab.status.staged.len().to_string()).color(p.faint));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    crate::filetree::toggle(ui);
                     if ui
                         .add_enabled(!tab.status.staged.is_empty(), egui::Button::new("Unstage all"))
                         .clicked()
@@ -2144,6 +2145,9 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
                 .min_scrolled_height(half)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    if crate::filetree::show(ui, tab, true, unborn, actions) {
+                        return;
+                    }
                     if tab.status.staged.is_empty() {
                         ui.label(RichText::new("Nothing staged yet").weak());
                     }
@@ -2161,24 +2165,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
                         } else if r.clicked() {
                             file_click(tab, true, &files, i, mods);
                         }
-                        r.context_menu(|ui| {
-                            if in_sel {
-                                if ui.button(format!("Unstage {} files", sel.len())).clicked() {
-                                    let paths = sel.iter().map(|f| f.path.clone()).collect();
-                                    actions.push(Action::Run(Op::Unstage { paths, unborn }));
-                                    ui.close();
-                                }
-                                ui.separator();
-                            }
-                            if ui.button("Unstage").clicked() {
-                                actions.push(Action::Run(Op::Unstage { paths: vec![f.path.clone()], unborn }));
-                                ui.close();
-                            }
-                            if ui.button("Copy path").clicked() {
-                                ui.ctx().copy_text(f.path.clone());
-                                ui.close();
-                            }
-                        });
+                        r.context_menu(|ui| file_menu(ui, f, &sel, in_sel, true, unborn, actions));
                     }
                 });
 
@@ -2212,6 +2199,9 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
                 .id_salt("unstaged")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    if crate::filetree::show(ui, tab, false, unborn, actions) {
+                        return;
+                    }
                     if tab.status.unstaged.is_empty() {
                         ui.label(RichText::new("Working copy is clean ✔").weak());
                     }
@@ -2229,32 +2219,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
                         } else if r.clicked() {
                             file_click(tab, false, &files, i, mods);
                         }
-                        r.context_menu(|ui| {
-                            if in_sel {
-                                if ui.button(format!("Stage {} files", sel.len())).clicked() {
-                                    actions.push(Action::Run(Op::Stage(sel.iter().map(|f| f.path.clone()).collect())));
-                                    ui.close();
-                                }
-                                if ui.button(format!("Discard {} files…", sel.len())).clicked() {
-                                    actions.push(Action::Dialog(discard_many(&sel)));
-                                    ui.close();
-                                }
-                                ui.separator();
-                            }
-                            if ui.button("Stage").clicked() {
-                                actions.push(Action::Run(Op::Stage(vec![f.path.clone()])));
-                                ui.close();
-                            }
-                            if ui.button("Discard changes…").clicked() {
-                                let (tracked, untracked) = split_tracked(std::slice::from_ref(f));
-                                actions.push(Action::Dialog(discard_dialog(f, tracked, untracked)));
-                                ui.close();
-                            }
-                            if ui.button("Copy path").clicked() {
-                                ui.ctx().copy_text(f.path.clone());
-                                ui.close();
-                            }
-                        });
+                        r.context_menu(|ui| file_menu(ui, f, &sel, in_sel, false, unborn, actions));
                     }
                 });
         });
@@ -2298,6 +2263,63 @@ pub fn discard_dialog(f: &FileChange, tracked: Vec<String>, untracked: Vec<Strin
         text: format!("{what} '{}'?\nThis cannot be undone.", f.path),
         op: Op::Discard { tracked, untracked },
         danger: true,
+    }
+}
+
+/// Context menu of a file in the Staged (`staged`) or Unstaged list (list and tree views);
+/// `sel` = the picked files, `in_sel` = this file is one of them.
+pub fn file_menu(
+    ui: &mut egui::Ui,
+    f: &FileChange,
+    sel: &[FileChange],
+    in_sel: bool,
+    staged: bool,
+    unborn: bool,
+    actions: &mut Vec<Action>,
+) {
+    if staged {
+        if in_sel {
+            if ui.button(format!("Unstage {} files", sel.len())).clicked() {
+                let paths = sel.iter().map(|f| f.path.clone()).collect();
+                actions.push(Action::Run(Op::Unstage { paths, unborn }));
+                ui.close();
+            }
+            ui.separator();
+        }
+        if ui.button("Unstage").clicked() {
+            actions.push(Action::Run(Op::Unstage {
+                paths: vec![f.path.clone()],
+                unborn,
+            }));
+            ui.close();
+        }
+    } else {
+        if in_sel {
+            if ui.button(format!("Stage {} files", sel.len())).clicked() {
+                actions.push(Action::Run(Op::Stage(
+                    sel.iter().map(|f| f.path.clone()).collect(),
+                )));
+                ui.close();
+            }
+            if ui.button(format!("Discard {} files…", sel.len())).clicked() {
+                actions.push(Action::Dialog(discard_many(sel)));
+                ui.close();
+            }
+            ui.separator();
+        }
+        if ui.button("Stage").clicked() {
+            actions.push(Action::Run(Op::Stage(vec![f.path.clone()])));
+            ui.close();
+        }
+        if ui.button("Discard changes…").clicked() {
+            let (tracked, untracked) = split_tracked(std::slice::from_ref(f));
+            actions.push(Action::Dialog(discard_dialog(f, tracked, untracked)));
+            ui.close();
+        }
+    }
+    if ui.button("Copy path").clicked() {
+        ui.ctx().copy_text(f.path.clone());
+        ui.close();
     }
 }
 

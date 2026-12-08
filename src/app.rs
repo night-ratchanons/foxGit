@@ -572,6 +572,9 @@ struct Saved {
     /// Download and install updates by itself (None = on).
     #[serde(default)]
     auto_update: Option<bool>,
+    /// Changes lists grouped by folder (List | Tree).
+    #[serde(default)]
+    changes_tree: bool,
 }
 
 /// Result of looking for `git` at startup.
@@ -809,6 +812,7 @@ impl FoxGitApp {
         crate::desktop::set_preferred_editor(app.editor_pref.clone());
         app.agents.last_mode = saved.agent_mode;
         crate::terminal::set_font_size(app.term_font);
+        crate::filetree::set_tree_mode(saved.changes_tree);
         app.apply_theme(&cc.egui_ctx);
         app.start_git_check(&cc.egui_ctx);
         if chrono::Utc::now().timestamp() - app.last_update_check > 24 * 3600 {
@@ -4530,6 +4534,7 @@ impl eframe::App for FoxGitApp {
             agent_repos: self.agents.repo_cfg.clone().into_iter().collect(),
             agent_drafts: self.agents.drafts.clone(),
             auto_update: Some(self.auto_update),
+            changes_tree: crate::filetree::tree_mode(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }

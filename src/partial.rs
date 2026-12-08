@@ -338,7 +338,7 @@ pub fn demo(tab: &mut RepoTab, k: &str, arg: &str) -> bool {
                 tab.line_sel.extend(changed);
             }
         }
-        _ => return false,
+        _ => return crate::filetree::demo(k),
     }
     true
 }
