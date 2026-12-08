@@ -26,8 +26,10 @@ pub const MAX_BYTES: u64 = 50 << 20;
 pub const MAX_SIDE: u32 = 8192;
 /// Textures are at most this big (scaled down on the thread).
 const TEX_SIDE: u32 = 4096;
-/// Pictures kept as textures.
+/// Pictures kept as textures …
 const CACHE: usize = 24;
+/// … and the GPU memory they may take together (the newest one is always kept).
+const CACHE_BYTES: usize = 384 << 20;
 
 // ---------------------------------------------------------------------------
 // Formats, sizes, layout math (pure)
@@ -336,7 +338,8 @@ pub struct Images {
     pending: HashSet<Source>,
     resolved: HashMap<Source, Result<Oid, String>>,
     pics: HashMap<Oid, Pic>,
-    order: VecDeque<Oid>,
+    /// Oldest first: (blob id, texture bytes).
+    order: VecDeque<(Oid, usize)>,
 }
 
 impl Default for Images {
@@ -404,6 +407,7 @@ impl Images {
                             magnification: egui::TextureFilter::Nearest,
                             ..egui::TextureOptions::LINEAR
                         };
+                        let [w, h] = d.image.size;
                         let tex = ctx.load_texture(format!("image {oid}"), d.image, opts);
                         slot.insert(Pic {
                             tex,
@@ -411,9 +415,12 @@ impl Images {
                             bytes: d.bytes,
                             format: d.format,
                         });
-                        self.order.push_back(oid);
-                        while self.order.len() > CACHE {
-                            if let Some(old) = self.order.pop_front() {
+                        self.order.push_back((oid, w * h * 4));
+                        while self.order.len() > 1
+                            && (self.order.len() > CACHE
+                                || self.order.iter().map(|o| o.1).sum::<usize>() > CACHE_BYTES)
+                        {
+                            if let Some((old, _)) = self.order.pop_front() {
                                 self.pics.remove(&old);
                             }
                         }

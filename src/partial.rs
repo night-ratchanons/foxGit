@@ -309,11 +309,12 @@ pub fn unchanged(
 
 /// Dev only (`FOXGIT_DEMO`): `diff:<path>` / `staged:<path>` show that working-copy diff in
 /// Changes, `lines:<from>-<to>` selects its changed lines (diff line indices, inclusive),
-/// `commit:<rev>` selects a commit in History and `cdiff:<path>` one of its files.
-/// Returns false for keys it doesn't know.
+/// `commit:<rev>` selects a commit in History and `cdiff:<path>` one of its files, `light`
+/// switches to the light theme for this run. Returns false for keys it doesn't know.
 #[cfg(debug_assertions)]
 pub fn demo(tab: &mut RepoTab, ctx: &eframe::egui::Context, k: &str, arg: &str) -> bool {
     match k {
+        "light" => crate::theme::apply(ctx, false),
         "diff" | "staged" => {
             tab.view = crate::app::View::FileStatus;
             let path = arg.to_string();

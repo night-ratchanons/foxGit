@@ -2197,6 +2197,39 @@ mod tests {
     }
 
     #[test]
+    fn line_staging_of_a_new_file_before_the_first_commit() {
+        use crate::partial::Act;
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        git(d, &["init", "-q", "-b", "main"]);
+        fs::write(d.join("first.txt"), "a\nb\nc\n").unwrap();
+        let repo = Repo::open(d).unwrap();
+        assert!(repo.is_head_unborn());
+        let diff = repo
+            .diff(
+                &DiffTarget::Unstaged {
+                    path: "first.txt".into(),
+                },
+                3,
+            )
+            .unwrap();
+        let (a, c) = (line_of(&diff, b"a"), line_of(&diff, b"c"));
+        assert!(partial(d, &diff, &|i| i == a || i == c, Act::Stage));
+        assert_eq!(index_blob(&repo, "first.txt").unwrap(), b"a\nc\n");
+        let staged = repo
+            .diff(
+                &DiffTarget::Staged {
+                    path: "first.txt".into(),
+                },
+                3,
+            )
+            .unwrap();
+        let c = line_of(&staged, b"c");
+        assert!(partial(d, &staged, &|i| i == c, Act::Unstage));
+        assert_eq!(index_blob(&repo, "first.txt").unwrap(), b"a\n");
+    }
+
+    #[test]
     fn restore_lines_of_a_deleted_file_and_unstage_lines_of_a_deletion() {
         use crate::partial::Act;
         let t = setup();
