@@ -25,6 +25,7 @@ mod instance;
 mod markdown;
 mod palette;
 mod partial;
+mod preview;
 mod prform;
 mod prompts;
 mod radar;

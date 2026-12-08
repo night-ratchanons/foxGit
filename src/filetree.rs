@@ -145,11 +145,21 @@ pub fn is_under(path: &str, folder: &str) -> bool {
 // UI
 // ---------------------------------------------------------------------------
 
-/// List | Tree switch for the Changes lists (right-to-left header layout).
+/// List | Tree switch for the Changes lists.
 pub fn toggle(ui: &mut egui::Ui) {
+    let mut i = usize::from(tree_mode());
+    let r = ui.scope(|ui| mini_segmented(ui, &["List", "Tree"], &mut i));
+    if r.inner {
+        set_tree_mode(i == 1);
+    }
+    r.response
+        .on_hover_text("List: one flat list · Tree: grouped by folder");
+}
+
+/// A small (22 pt) segmented control, for headers. Returns true when the selection changed.
+pub fn mini_segmented(ui: &mut egui::Ui, labels: &[&str], selected: &mut usize) -> bool {
     let p = pal(ui);
     let font = FontId::proportional(11.5);
-    let labels = ["List", "Tree"];
     let painter = ui.painter().clone();
     let widths: Vec<f32> = labels
         .iter()
@@ -164,22 +174,12 @@ pub fn toggle(ui: &mut egui::Ui) {
     let (rect, _) =
         ui.allocate_exact_size(vec2(widths.iter().sum::<f32>() + 4.0, 22.0), Sense::hover());
     painter.rect_filled(rect, 6.0, p.surface0);
-    let tree = tree_mode();
+    let mut changed = false;
     let mut x = rect.left() + 2.0;
-    for (l, w) in labels.iter().zip(&widths) {
+    for (i, (l, w)) in labels.iter().zip(&widths).enumerate() {
         let seg = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(*w, 18.0));
-        let r = ui
-            .interact(
-                seg,
-                ui.scope_id().with(("changes_view", *l)),
-                Sense::click(),
-            )
-            .on_hover_text(if *l == "Tree" {
-                "Group the changed files by folder"
-            } else {
-                "One flat list of changed files"
-            });
-        let on = (*l == "Tree") == tree;
+        let r = ui.interact(seg, ui.scope_id().with(("mini_segment", i)), Sense::click());
+        let on = *selected == i;
         if on {
             painter.rect_filled(seg, 4.0, p.surface2);
         } else if r.hovered() {
@@ -192,11 +192,13 @@ pub fn toggle(ui: &mut egui::Ui) {
             font.clone(),
             if on { p.text_strong } else { p.subtext },
         );
-        if r.clicked() {
-            set_tree_mode(*l == "Tree");
+        if r.clicked() && !on {
+            *selected = i;
+            changed = true;
         }
         x += w;
     }
+    changed
 }
 
 /// Rows for `files`, rebuilt only when the files or the collapsed folders change.

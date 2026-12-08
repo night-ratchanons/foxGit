@@ -354,7 +354,11 @@ pub fn demo(tab: &mut RepoTab, ctx: &eframe::egui::Context, k: &str, arg: &str) 
                 tab.line_sel.extend(changed);
             }
         }
-        _ => return crate::filetree::demo(k) || crate::imagediff::demo(ctx, k, arg),
+        _ => {
+            return crate::filetree::demo(k)
+                || crate::imagediff::demo(ctx, k, arg)
+                || crate::preview::demo(ctx, k)
+        }
     }
     true
 }

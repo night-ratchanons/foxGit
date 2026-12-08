@@ -121,7 +121,7 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
         | DiffTarget::Staged { path }
         | DiffTarget::Unstaged { path } => path.clone(),
     };
-    let partial = partial_mode(tab);
+    let partial = partial_mode(tab).filter(|_| !crate::preview::previewing(ui.ctx(), &path));
 
     // ---------------------------------------------------------------- header
     let pl = crate::theme::pal(ui);
@@ -346,7 +346,8 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
         None => return,
     };
 
-    if crate::imagediff::show(ui, tab, &diff) {
+    crate::preview::diff_toggle(ui, &path);
+    if crate::preview::diff_body(ui, tab, &diff) || crate::imagediff::show(ui, tab, &diff) {
         return;
     }
     if diff.binary {
