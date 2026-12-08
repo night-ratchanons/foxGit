@@ -8,8 +8,13 @@
 //! When done, the work is reviewed (worktree opened as a tab), merged, or discarded.
 
 use crate::git;
+pub mod attach;
 mod checkpoint;
+pub mod clis;
+pub mod custom;
 mod files;
+pub mod hooks;
+mod meter;
 pub mod workspace;
 
 use crate::prompts::{Profile, Snippet};
@@ -38,6 +43,15 @@ pub enum AgentKind {
     Claude,
     Codex,
     Hermes,
+    // the newer CLIs: see agents/clis.rs
+    Gemini,
+    Cursor,
+    OpenCode,
+    Copilot,
+    Amp,
+    Aider,
+    /// A custom agent from Settings (agents/custom.rs), by its id.
+    Custom(u16),
 }
 
 /// How one turn runs: model, plan mode, whether it may run commands.
@@ -54,35 +68,44 @@ const PLAN_PREFIX: &str =
     "Plan only for now: explain step by step what you would change and why. Don't edit files or run commands that change anything until I say go.\n\n";
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Codex, AgentKind::Hermes];
+    /// The built-in agents (custom ones: `all()`).
+    pub const ALL: [AgentKind; 9] = [
+        AgentKind::Claude,
+        AgentKind::Codex,
+        AgentKind::Hermes,
+        AgentKind::Gemini,
+        AgentKind::Cursor,
+        AgentKind::OpenCode,
+        AgentKind::Copilot,
+        AgentKind::Amp,
+        AgentKind::Aider,
+    ];
+
+    /// Every agent that can be picked: the built-in ones, then the custom ones.
+    pub fn all() -> Vec<AgentKind> {
+        let mut v = Self::ALL.to_vec();
+        v.extend(custom::ids().into_iter().map(AgentKind::Custom));
+        v
+    }
 
     pub fn name(self) -> &'static str {
-        match self {
-            AgentKind::Claude => "Claude Code",
-            AgentKind::Codex => "Codex",
-            AgentKind::Hermes => "Hermes",
-        }
+        clis::name(self)
     }
 
     fn program(self) -> &'static str {
-        match self {
-            AgentKind::Claude => "claude",
-            AgentKind::Codex => "codex",
-            AgentKind::Hermes => "hermes",
-        }
+        clis::program(self)
     }
 
     pub fn install_url(self) -> &'static str {
-        match self {
-            AgentKind::Claude => "https://www.anthropic.com/claude-code",
-            AgentKind::Codex => "https://github.com/openai/codex",
-            AgentKind::Hermes => "https://github.com/NousResearch/hermes-agent",
-        }
+        clis::install_url(self)
     }
 
     /// Full path of the CLI if it is installed (looked up on the login-shell PATH).
     pub fn find(self) -> Option<PathBuf> {
-        crate::desktop::which(self.program())
+        match self {
+            AgentKind::Custom(id) => custom::find(id),
+            k => crate::desktop::which(k.program()),
+        }
     }
 
     /// The headless command for one turn, and what to write to its stdin.
@@ -143,12 +166,26 @@ impl AgentKind {
                 (c, Some(prompt.to_string()))
             }
             AgentKind::Codex => {
-                // Codex sandboxes its commands to the working directory (--full-auto).
-                c.args(["exec", "--json", "--full-auto", "--skip-git-repo-check"]);
+                // Codex sandboxes its commands to the working directory. (`--full-auto` is
+                // gone from codex-cli 0.17x; `--sandbox workspace-write` is what it meant.)
+                c.args([
+                    "exec",
+                    "--json",
+                    "--sandbox",
+                    "workspace-write",
+                    "--skip-git-repo-check",
+                ]);
                 if !o.model.is_empty() {
                     c.args(["-m", &o.model]);
                 }
-                c.arg("-C").arg(cwd).arg(prompt);
+                c.arg("-C").arg(cwd);
+                for img in attach::images_in(prompt, cwd) {
+                    c.arg("-i").arg(img);
+                }
+                if let Some(s) = resume {
+                    c.args(["resume", s]);
+                }
+                c.arg(prompt);
                 (c, None)
             }
             AgentKind::Hermes => {
@@ -173,6 +210,7 @@ impl AgentKind {
                 }
                 (c, Some(prompt.to_string()))
             }
+            other => clis::command(other, exe, prompt, cwd, resume, o),
         }
     }
 
@@ -186,13 +224,25 @@ impl AgentKind {
         o: &RunOpts,
     ) -> String {
         let q = shell_quote(&exe.to_string_lossy());
-        let first = prompt.map(str::trim).filter(|p| !p.is_empty()).map(|p| {
+        let raw = prompt.map(str::trim).filter(|p| !p.is_empty()).map(|p| {
             if o.plan && self != AgentKind::Claude {
-                shell_quote(&format!("{PLAN_PREFIX}{p}"))
+                format!("{PLAN_PREFIX}{p}")
             } else {
-                shell_quote(p)
+                p.to_string()
             }
         });
+        if let AgentKind::Custom(id) = self {
+            return custom::get(id)
+                .map(|c| c.terminal_line(exe, resume, raw.as_deref(), o))
+                .unwrap_or(q);
+        }
+        let first = raw.as_deref().map(shell_quote);
+        if !matches!(
+            self,
+            AgentKind::Claude | AgentKind::Codex | AgentKind::Hermes
+        ) {
+            return clis::interactive(self, &q, resume, first.as_deref(), o);
+        }
         let mut c = match self {
             AgentKind::Hermes => format!("{q} chat"),
             _ => q,
@@ -208,8 +258,10 @@ impl AgentKind {
         if o.plan && self == AgentKind::Claude {
             c.push_str(" --permission-mode plan");
         }
-        if let (Some(s), true) = (resume, self != AgentKind::Codex) {
-            c.push_str(&format!(" --resume {}", shell_quote(s)));
+        match (resume, self) {
+            (Some(s), AgentKind::Codex) => c.push_str(&format!(" resume {}", shell_quote(s))),
+            (Some(s), _) => c.push_str(&format!(" --resume {}", shell_quote(s))),
+            (None, _) => {}
         }
         if let Some(f) = first {
             // Hermes: on a TTY, -q seeds the interactive session with this first turn
@@ -224,7 +276,7 @@ impl AgentKind {
 
     /// Whether a later message can continue the agent's own session.
     fn can_resume(self) -> bool {
-        !matches!(self, AgentKind::Codex)
+        clis::can_resume(self)
     }
 }
 
@@ -280,6 +332,10 @@ pub enum Ev {
         cost: Option<f64>,
     },
     Fail(String),
+    /// Tokens / cost of the turn (from the agent's result or usage event).
+    Usage(crate::usage::Turn),
+    /// A plan-limit window the agent reported (Claude Code `rate_limit_event`).
+    Limit(crate::usage::Window),
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -332,6 +388,10 @@ fn describe_tool(name: &str, input: &Value, cwd: &str) -> String {
 }
 
 pub fn parse_line(kind: AgentKind, line: &str, cwd: &Path) -> Vec<Ev> {
+    // agents without JSON output (Aider, plain-text custom agents): the words as they come
+    if clis::is_text(kind) {
+        return vec![Ev::SayDelta(format!("{}\n", line.trim_end()))];
+    }
     let line = line.trim();
     if line.is_empty() {
         return Vec::new();
@@ -345,6 +405,7 @@ pub fn parse_line(kind: AgentKind, line: &str, cwd: &Path) -> Vec<Ev> {
         AgentKind::Claude => parse_claude(&v, &cwd),
         AgentKind::Codex => parse_codex(&v, &cwd),
         AgentKind::Hermes => parse_generic(&v),
+        other => clis::parse(other, &v, &cwd),
     }
 }
 
@@ -384,16 +445,25 @@ fn parse_claude(v: &Value, cwd: &str) -> Vec<Ev> {
                 }
             }
         }
+        "rate_limit_event" => out.extend(crate::usage::claude_rate_limit(v).map(Ev::Limit)),
         "result" => {
             if let Some(id) = s(v, "session_id") {
                 out.push(Ev::Session(id));
             }
+            // with usage, the cost travels with it (counted once, in `Task::add_usage`)
+            let turn = crate::usage::claude_turn(v);
+            let cost = if turn.is_some() {
+                None
+            } else {
+                v["total_cost_usd"].as_f64()
+            };
+            out.extend(turn.map(Ev::Usage));
             let ok =
                 v["is_error"] != true && v["subtype"].as_str().unwrap_or("success") == "success";
             out.push(Ev::Result {
                 ok,
                 text: s(v, "result"),
-                cost: v["total_cost_usd"].as_f64(),
+                cost,
             });
         }
         _ => {}
@@ -437,6 +507,7 @@ fn parse_codex(v: &Value, cwd: &str) -> Vec<Ev> {
                 _ => {}
             }
         }
+        "turn.completed" => out.extend(crate::usage::codex_turn(v).map(Ev::Usage)),
         "turn.failed" => out.push(Ev::Fail(
             s(&v["error"], "message").unwrap_or_else(|| "The turn failed".into()),
         )),
@@ -648,6 +719,10 @@ struct Extra {
     push_to: Option<PushTarget>,
     /// The Files tab (tree + preview of the agent's copy).
     files: files::Files,
+    /// Tokens used by this chat so far (see `meter.rs`).
+    tokens: crate::usage::Tokens,
+    /// What the agent's own hooks last said (working / needs you / done — `hooks.rs`).
+    hook: hooks::State,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -697,6 +772,8 @@ pub struct SavedTask {
     fork_from: Option<String>,
     #[serde(default)]
     push_to: Option<PushTarget>,
+    #[serde(default)]
+    tokens: crate::usage::Tokens,
 }
 
 /// One row of the sidebar's AGENTS section.
@@ -708,6 +785,8 @@ pub struct RowInfo {
     pub queued: usize,
     /// Started in Terminal mode.
     pub terminal: bool,
+    /// Its hooks say it waits for you (a permission, a question).
+    pub needs: bool,
 }
 
 /// Something the app has to do for a task (needs the job queue, tabs or a confirmation).
@@ -974,6 +1053,7 @@ impl Agents {
                         pr_opened: t.pr_opened,
                         fork_from: t.fork_from,
                         push_to: t.push_to,
+                        tokens: t.tokens,
                         run_cmd,
                         test_cmd,
                         ..Default::default()
@@ -1035,6 +1115,7 @@ impl Agents {
                 pr_opened: t.x.pr_opened,
                 fork_from: t.x.fork_from.clone(),
                 push_to: t.x.push_to.clone(),
+                tokens: t.x.tokens,
             })
             .collect()
     }
@@ -1058,10 +1139,11 @@ impl Agents {
             .map(|t| RowInfo {
                 id: t.id,
                 title: t.title.clone(),
-                status: t.status,
+                status: t.row_status(),
                 kind: t.kind,
                 queued: t.queue.len(),
                 terminal: t.mode == StartMode::Terminal,
+                needs: t.needs_you(),
             })
             .collect()
     }
@@ -1077,10 +1159,11 @@ impl Agents {
                     RowInfo {
                         id: t.id,
                         title: t.title.clone(),
-                        status: t.status,
+                        status: t.row_status(),
                         kind: t.kind,
                         queued: t.queue.len(),
                         terminal: t.mode == StartMode::Terminal,
+                        needs: t.needs_you(),
                     },
                 )
             })
@@ -1097,7 +1180,7 @@ impl Agents {
             .as_ref()
             .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(5));
         if stale {
-            let found = AgentKind::ALL
+            let found = AgentKind::all()
                 .iter()
                 .map(|k| (*k, k.find().is_some()))
                 .collect();
@@ -1144,29 +1227,8 @@ impl Agents {
                     }
                 });
                 ui.add_space(18.0);
-                ui.horizontal(|ui| {
-                    // centre the row of agents under the button
-                    let w = 3.0 * 150.0;
-                    ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                    for (k, ok) in &installed {
-                        egui::Frame::new()
-                            .fill(p.surface0)
-                            .stroke(egui::Stroke::new(1.0, p.border))
-                            .corner_radius(10.0)
-                            .inner_margin(egui::Margin::symmetric(12, 10))
-                            .show(ui, |ui| {
-                                ui.set_width(118.0);
-                                ui.vertical_centered(|ui| {
-                                    ui.label(RichText::new(k.name()).strong().color(p.text_strong));
-                                    if *ok {
-                                        ui.label(RichText::new("✔ installed").small().color(p.green));
-                                    } else if ui.link(RichText::new("Install").small()).clicked() {
-                                        ui.ctx().open_url(egui::OpenUrl::new_tab(k.install_url()));
-                                    }
-                                });
-                            });
-                    }
-                });
+                // the agents, installed first, in centred rows
+                clis::agent_cards(ui, &installed);
                 if !installed.iter().any(|(_, ok)| *ok) {
                     ui.add_space(10.0);
                     ui.label(
@@ -1221,6 +1283,9 @@ impl Agents {
                         if ui.button("⚙ Workspace").on_hover_text("Files to copy, install, run and test commands for every agent copy").clicked() {
                             workspace = true;
                         }
+                        if ui.button("◔ Usage").on_hover_text("Tokens, cost and plan limits of your agents").clicked() {
+                            crate::usage::request_open();
+                        }
                         if ui.add_enabled(installed, egui::Button::new("⌨  New terminal session")).clicked() {
                             self.last_mode = StartMode::Terminal;
                             out.push(BoardAction::New);
@@ -1262,6 +1327,8 @@ impl Agents {
                         let (f, c) = t.changes;
                         if t.status == Status::Merged {
                             4
+                        } else if let Some(c) = t.hook_column() {
+                            c
                         } else if t.runner.is_some() || t.creating.is_some() || t.x.testing.is_some() {
                             1
                         } else if f + c > 0 && t.status != Status::Failed {
@@ -1608,7 +1675,7 @@ impl Agents {
 
     /// Open the "New agent chat" dialog (`prompt` prefills the first message).
     pub fn open_new(&mut self, repo: &Path, repo_name: &str, base: &str, prompt: &str) {
-        let installed: Vec<_> = AgentKind::ALL.iter().map(|k| (*k, k.find())).collect();
+        let installed: Vec<_> = AgentKind::all().iter().map(|k| (*k, k.find())).collect();
         let kind = if installed
             .iter()
             .any(|(k, p)| *k == self.last_kind && p.is_some())
@@ -1687,8 +1754,10 @@ impl Agents {
             );
             ui.add_space(8.0);
             let profiles = &self.profiles;
-            ui.horizontal(|ui| {
-                for (k, path) in &f.installed {
+            ui.horizontal_wrapped(|ui| {
+                // installed agents (the rest are under "More agents")
+                let picked = f.kind;
+                for (k, path) in f.installed.iter().filter(|(k, p)| p.is_some() || *k == picked) {
                     let on = f.kind == *k || f.also.contains(k);
                     let label = if path.is_some() {
                         RichText::new(k.name())
@@ -1720,6 +1789,7 @@ impl Agents {
                         f.profile = None;
                     }
                 }
+                clis::missing_menu(ui, &f.installed);
                 ui.separator();
                 ui.label(RichText::new("Runs").color(p.subtext));
                 ui.add(egui::DragValue::new(&mut f.copies).range(1..=4).suffix(" ×"))
@@ -1783,12 +1853,7 @@ impl Agents {
             }
             let exe = f.installed.iter().find(|(k, _)| *k == f.kind).and_then(|(_, p)| p.clone());
             if exe.is_none() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} isn't installed (or not on your PATH).", f.kind.name())).color(p.yellow));
-                    if ui.link("How to install").clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(f.kind.install_url()));
-                    }
-                });
+                clis::install_note(ui, f.kind);
             }
             ui.add_space(8.0);
             let r = ui.add(
@@ -1806,17 +1871,17 @@ impl Agents {
                 f.focus = false;
             }
             let submit = r.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+            // images: ⌘V, drop, 📷 Screenshot (copied into the new copy when it starts)
+            if let Some(e) = attach::strip(ui, &mut f.prompt, None, true) {
+                self.notes.push((e, false));
+            }
             ui.add_space(6.0);
             if f.mode == StartMode::Chat {
                 ui.checkbox(&mut f.run_commands, "Let it run commands (tests, builds, installs)");
             }
             if f.mode == StartMode::Chat && f.run_commands {
-                let how = match f.kind {
-                    AgentKind::Claude => "Claude Code's auto mode approves safe commands itself and refuses risky ones.",
-                    AgentKind::Codex => "Codex runs commands in its sandbox, limited to the agent's copy of the repository.",
-                    AgentKind::Hermes => "Hermes will run every command without asking (--yolo). Its own copy keeps your folder safe, but commands can still reach the rest of the computer.",
-                };
-                ui.label(RichText::new(how).small().color(if f.kind == AgentKind::Hermes { p.yellow } else { p.subtext }));
+                let (how, warn) = clis::run_note(f.kind);
+                ui.label(RichText::new(how).small().color(if warn { p.yellow } else { p.subtext }));
             }
             if total == 1 {
                 ui.checkbox(&mut f.auto_pr, "Open a draft pull request when it's done")
@@ -1923,7 +1988,7 @@ impl Agents {
             return;
         };
         let d = self.drafts.remove(i);
-        let installed: Vec<_> = AgentKind::ALL.iter().map(|k| (*k, k.find())).collect();
+        let installed: Vec<_> = AgentKind::all().iter().map(|k| (*k, k.find())).collect();
         self.new_task = Some(NewTask {
             repo: d.repo,
             repo_name: d.repo_name,
@@ -2662,6 +2727,8 @@ impl Agents {
         let mut fan: Option<Vec<String>> = None;
         let mut restore: Option<usize> = None;
         let mut workspace_for: Option<PathBuf> = None;
+        // a dialog on top takes pasted / dropped images instead of the chat
+        let modal = self.new_task.is_some() || self.restore_ask.is_some();
         let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) else {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.centered_and_justified(|ui| {
@@ -2751,6 +2818,8 @@ impl Agents {
                                 RichText::new(format!("working · {}:{:02}", secs / 60, secs % 60))
                                     .color(p.accent_hover),
                             );
+                        } else if let Some((txt, c)) = t.hook_label(p) {
+                            ui.label(RichText::new(txt).color(c));
                         } else {
                             let (txt, c) = status_label(t.status, p);
                             ui.label(RichText::new(txt).color(c));
@@ -2768,7 +2837,8 @@ impl Agents {
                     if t.cost > 0.0 {
                         info.push_str(&format!(" · ≈ ${:.2} at API prices", t.cost));
                     }
-                    ui.label(RichText::new(info).small().color(p.faint));
+                    let r = ui.label(RichText::new(info).small().color(p.faint));
+                    t.usage_badge(ui, r);
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -2809,7 +2879,7 @@ impl Agents {
                                 ui.close();
                             }
                             ui.menu_button("Review with…", |ui| {
-                                for k in AgentKind::ALL {
+                                for k in AgentKind::all() {
                                     if ui.add_enabled(k.find().is_some(), egui::Button::new(k.name())).clicked() {
                                         match t.start_review(k, &ctx) {
                                             Ok(()) => t.pane = Pane::Changes,
@@ -2820,7 +2890,7 @@ impl Agents {
                                 }
                             });
                             ui.menu_button("Retry with another agent", |ui| {
-                                for k in AgentKind::ALL {
+                                for k in AgentKind::all() {
                                     if ui.button(k.name()).clicked() {
                                         let first = t
                                             .log
@@ -3024,7 +3094,7 @@ impl Agents {
                     });
                 });
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                let input_focus = ui.horizontal(|ui| {
                     let w = ui.available_width() - 90.0;
                     let r = ui.add(
                         egui::TextEdit::multiline(&mut t.input)
@@ -3049,7 +3119,14 @@ impl Agents {
                         t.input.clear();
                         t.say(msg, &ctx);
                     }
-                });
+                    r.has_focus()
+                })
+                .inner;
+                // images: ⌘V, drop, 📷 Screenshot → chips under the box
+                let take = !modal && (input_focus || !ui.ctx().egui_wants_keyboard_input());
+                if let Some(e) = attach::strip(ui, &mut t.input, Some(&t.worktree), take) {
+                    out.push(TaskAction::Notify(e, false));
+                }
                 ui.horizontal(|ui| {
                     // attach files
                     let r = ui.small_button("📎 Attach file").on_hover_text("Mention files so the agent reads them (@path)");
@@ -3191,7 +3268,7 @@ impl Agents {
                         } else if t.worktree_ready && t.changes.0 + t.changes.1 > 0 {
                             ui.horizontal(|ui| {
                                 ui.menu_button("🔍 Review with…", |ui| {
-                                    for k in AgentKind::ALL {
+                                    for k in AgentKind::all() {
                                         if ui.add_enabled(k.find().is_some(), egui::Button::new(k.name())).clicked() {
                                             if let Err(e) = t.start_review(k, &ctx) {
                                                 out.push(TaskAction::Notify(e, false));
@@ -3486,6 +3563,8 @@ fn board_card(ui: &mut egui::Ui, t: &Task, compare: bool, width: f32, out: &mut 
                         format!("working · {}:{:02}", secs / 60, secs % 60),
                         p.accent_hover,
                     )
+                } else if let Some(h) = t.hook_label(p) {
+                    h
                 } else {
                     let (a, b) = status_label(t.status, p);
                     (a.to_string(), b)
@@ -3640,6 +3719,7 @@ fn chat_line(ui: &mut egui::Ui, l: &Line, kind: AgentKind) {
                                 .wrap()
                                 .selectable(true),
                         );
+                        attach::thumbs(ui, &l.text);
                     } else {
                         // the agent writes Markdown: lists, code, tables …
                         crate::markdown::show(ui, &l.text);
@@ -3712,6 +3792,8 @@ impl Task {
                 self.push(Role::Error, e);
                 self.status = Status::Failed;
             }
+            Ev::Usage(u) => self.add_usage(u),
+            Ev::Limit(w) => self.add_limit(w),
         }
     }
 
@@ -3720,6 +3802,7 @@ impl Task {
         let log_len = self.log.len();
         self.push(Role::You, prompt.clone());
         self.status = Status::Running;
+        self.x.hook = hooks::State::Unknown;
         self.started = Some(Instant::now());
         let mut resume = self
             .kind
@@ -3769,6 +3852,7 @@ impl Task {
                     self.x.review_text.push_str(&t);
                 }
                 Msg::Ev(Ev::SayDelta(d)) => self.x.review_text.push_str(&d),
+                Msg::Ev(Ev::Usage(u)) => self.record_turn(&u, self.x.review_kind),
                 Msg::Ev(Ev::Result { text: Some(t), .. })
                     if self.x.review_text.trim().is_empty() =>
                 {
@@ -3947,6 +4031,8 @@ impl Task {
         let line = self
             .kind
             .interactive_line(&exe, resume.as_deref(), first, &self.opts());
+        // Claude Code hooks / Codex notify → "Needs you" (hooks.rs)
+        let line = hooks::terminal_line(self.kind, &line, &exe, &self.envs);
         self.run.envs = self.envs.clone();
         self.pane = Pane::Terminal;
         self.run
@@ -4268,6 +4354,13 @@ fn spawn_run(spec: RunSpec, ctx: egui::Context) -> Runner {
                 Err(e) => send(&tx, Msg::Ev(Ev::Note(e))),
             }
         }
+        // images mentioned in the message go into the copy (kept out of git)
+        let extra: &[&str] = if spec.kind == AgentKind::Aider {
+            &[".aider*"]
+        } else {
+            &[]
+        };
+        attach::prepare(&spec.worktree, &spec.prompt, extra);
         if let Some((base, n, log_len)) = &spec.checkpoint {
             match checkpoint::take(&spec.worktree, base, *n, *log_len) {
                 Ok(cp) => send(&tx, Msg::Checkpoint(cp)),
@@ -4282,6 +4375,9 @@ fn spawn_run(spec: RunSpec, ctx: egui::Context) -> Runner {
             &spec.opts,
             spec.fork,
         );
+        if spec.kind == AgentKind::Claude {
+            cmd.args(hooks::claude_args(&spec.envs));
+        }
         cmd.current_dir(&spec.worktree)
             .stdin(if stdin_text.is_some() {
                 Stdio::piped()
@@ -4966,7 +5062,11 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
         let (_, stdin) =
             AgentKind::Hermes.command(Path::new("x"), "hi", Path::new("/w"), None, &plan);
         assert!(stdin.unwrap().starts_with("Plan only"));
-        assert!(args(AgentKind::Codex, &o).contains("-m sonnet -C /w hi"));
+        // Codex: sandboxed to the copy (codex-cli 0.17x has no --full-auto), resumes its thread
+        assert_eq!(
+            args(AgentKind::Codex, &o),
+            "exec --json --sandbox workspace-write --skip-git-repo-check -m sonnet -C /w resume s hi"
+        );
     }
 
     #[test]

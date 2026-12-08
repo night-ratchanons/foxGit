@@ -638,6 +638,7 @@ fn agents_sidebar(
     ui.add_space(4.0);
     for r in rows {
         let (icon, color, state) = match r.status {
+            _ if r.needs => ("●", p.yellow, "needs your input"),
             Status::Running => ("⟳", p.accent_hover, "working…"),
             Status::Idle => ("●", p.green, "waiting for you"),
             Status::Failed => ("⚠", p.red, "stopped with an error"),

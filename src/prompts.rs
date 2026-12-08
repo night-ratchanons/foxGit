@@ -45,6 +45,41 @@ pub fn models(kind: AgentKind) -> &'static [(&'static str, &'static str)] {
         ],
         AgentKind::Codex => &[("", "Default")],
         AgentKind::Hermes => &[("", "Default")],
+        AgentKind::Gemini => &[
+            ("", "Default (auto)"),
+            ("pro", "Pro — most capable"),
+            ("flash", "Flash — fast"),
+            ("flash-lite", "Flash-Lite — fastest"),
+        ],
+        // the account's models: `cursor-agent models`
+        AgentKind::Cursor => &[("", "Default"), ("auto", "Auto")],
+        AgentKind::OpenCode => &[
+            ("", "Default"),
+            ("anthropic/claude-opus-5-5", "Claude Opus 5.5"),
+            ("anthropic/claude-sonnet-5-5", "Claude Sonnet 5.5"),
+            ("anthropic/claude-haiku-5-5", "Claude Haiku 5.5"),
+        ],
+        AgentKind::Copilot => &[
+            ("", "Default"),
+            ("auto", "Auto"),
+            ("claude-sonnet-5.5", "Claude Sonnet 5.5"),
+            ("claude-opus-5.5", "Claude Opus 5.5"),
+            ("gpt-5.4", "GPT-5.4"),
+        ],
+        AgentKind::Amp => &[
+            ("", "Default"),
+            ("anthropic/claude-opus-5-5", "Claude Opus 5.5"),
+            ("anthropic/claude-sonnet-5-5", "Claude Sonnet 5.5"),
+            ("anthropic/claude-haiku-5-5", "Claude Haiku 5.5"),
+        ],
+        AgentKind::Aider => &[
+            ("", "Default"),
+            ("sonnet", "Sonnet"),
+            ("opus", "Opus"),
+            ("haiku", "Haiku"),
+            ("gemini", "Gemini Pro"),
+        ],
+        AgentKind::Custom(_) => &[("", "Default")],
     }
 }
 
@@ -57,20 +92,17 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// The variable each CLI reads its config folder from.
+    /// The variable each CLI reads its config folder from ("" = it has none, no profiles).
     pub fn env_var(kind: AgentKind) -> &'static str {
-        match kind {
-            AgentKind::Claude => "CLAUDE_CONFIG_DIR",
-            AgentKind::Codex => "CODEX_HOME",
-            AgentKind::Hermes => "HERMES_HOME",
-        }
+        crate::agents::clis::config_env(kind)
     }
 
     pub fn env(&self) -> Vec<(String, String)> {
-        vec![(
-            Self::env_var(self.kind).to_string(),
-            self.dir.display().to_string(),
-        )]
+        let var = Self::env_var(self.kind);
+        if var.is_empty() {
+            return Vec::new();
+        }
+        vec![(var.to_string(), self.dir.display().to_string())]
     }
 
     /// Where a new profile's folder goes by default.

@@ -58,11 +58,14 @@ pub fn port_for(id: u64) -> u16 {
 
 /// Variables every process of a chat gets (setup, agent, terminals).
 pub fn env(repo: &Path, worktree: &Path, id: u64) -> Vec<(String, String)> {
-    vec![
+    let mut v: Vec<(String, String)> = vec![
         ("FOXGIT_ROOT_PATH".into(), repo.display().to_string()),
         ("FOXGIT_WORKSPACE".into(), worktree.display().to_string()),
         ("FOXGIT_PORT".into(), port_for(id).to_string()),
-    ]
+    ];
+    // where the agent's hooks report back (hooks.rs)
+    v.extend(super::hooks::env(id));
+    v
 }
 
 /// Copy the configured files from the repository into a fresh copy. Returns what was copied.

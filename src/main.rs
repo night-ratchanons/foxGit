@@ -60,6 +60,7 @@ mod terminal;
 mod theme;
 mod undo;
 mod update;
+mod usage;
 mod views;
 mod watch;
 mod wc;
@@ -71,6 +72,10 @@ use eframe::egui;
 pub const APP_NAME: &str = "FoxGit";
 
 fn main() -> eframe::Result {
+    // Started by an agent's hook (`foxgit --agent-hook`)? Tell the running app and exit.
+    if let Some(code) = agents::hooks::client_main() {
+        std::process::exit(code);
+    }
     // Started by git/ssh to ask for a password? Answer it and exit (no window).
     if let Some(code) = askpass::client_main() {
         std::process::exit(code);

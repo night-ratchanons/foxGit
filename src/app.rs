@@ -629,6 +629,9 @@ struct Saved {
     /// Changes lists grouped by folder (List | Tree).
     #[serde(default)]
     changes_tree: bool,
+    /// Custom agents (Settings → Custom agents).
+    #[serde(default)]
+    custom_agents: Vec<agents::custom::CustomAgent>,
 }
 
 /// Result of looking for `git` at startup.
@@ -731,6 +734,8 @@ pub struct FoxGitApp {
     publish: Option<PendingPublish>,
     next_tag: u64,
     agents: agents::Agents,
+    /// Agent usage / plan limits (toolbar chip, Usage window).
+    usage: crate::usage::Usage,
     hub: hub::Hub,
     inbox: crate::inbox::Inbox,
     palette: crate::palette::Palette,
@@ -763,6 +768,9 @@ impl FoxGitApp {
             .unwrap_or_default();
         let (job_tx, job_rx) = channel();
         let dark = saved.dark.unwrap_or(true);
+        agents::custom::set(saved.custom_agents.clone());
+        agents::hooks::start(&cc.egui_ctx); // before the chats get their environment
+        std::thread::spawn(agents::attach::prune_staging);
         let mut app = Self {
             tabs: Vec::new(),
             active: 0,
@@ -860,6 +868,7 @@ impl FoxGitApp {
                 saved.agent_repos.clone().into_iter().collect(),
                 saved.agent_drafts.clone(),
             ),
+            usage: crate::usage::Usage::new(&cc.egui_ctx),
             hub: hub::Hub::new(&cc.egui_ctx),
             inbox: crate::inbox::Inbox::default(),
             palette: Default::default(),
@@ -2559,6 +2568,7 @@ impl FoxGitApp {
                         }
                     });
                 }
+                self.usage.chip(ui);
                 if self.github.login().is_some() {
                     let n = self.inbox.review_count();
                     let inbox_open =
@@ -4351,8 +4361,13 @@ impl eframe::App for FoxGitApp {
             self.start_update_check(ctx, false);
         }
         self.poll_publish();
+        for (title, text) in self.usage.poll(&self.agents.profiles) {
+            os_notify(ctx, &title, &text);
+            self.notify(text, false);
+        }
         for (text, ok) in self.agents.poll() {
-            // an agent finished or stopped: tell the user even when FoxGit is in the background
+            self.usage.refresh(); // a turn ended: read the limits again
+                                  // an agent finished or stopped: tell the user even when FoxGit is in the background
             os_notify(
                 ctx,
                 if ok {
@@ -4363,6 +4378,11 @@ impl eframe::App for FoxGitApp {
                 &text,
             );
             self.notify(text, ok);
+        }
+        // the agents' own hooks: "needs your input" / finished in its terminal
+        for (title, text) in self.agents.poll_hooks() {
+            os_notify(ctx, &title, &text);
+            self.notify(text, true);
         }
         let acts = self.agents.take_actions();
         if !acts.is_empty() {
@@ -4614,6 +4634,7 @@ impl eframe::App for FoxGitApp {
         }
         self.about_window(&ctx);
         self.agents.dialog_ui(&ctx);
+        self.usage.window(&ctx);
         let acts = self.hub.create_dialog(&ctx);
         let mut more = Vec::new();
         self.apply_hub_actions(acts, &mut more);
@@ -4675,6 +4696,7 @@ impl eframe::App for FoxGitApp {
             diff: crate::diffopts::get(),
             graph_prefs: crate::histfilter::saved(),
             changes_tree: crate::filetree::tree_mode(),
+            custom_agents: agents::custom::list(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
