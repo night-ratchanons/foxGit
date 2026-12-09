@@ -6,10 +6,11 @@
 //! A new source = a [`Source`] variant (name, how its rows are read) and its arm in [`panel`];
 //! rows-based sources only fill [`Rows`] and get ticking, batch starts and Ask for free.
 
-use super::{card, card_title, HomeData, HomeEvent};
+use super::{HomeData, HomeEvent};
+use crate::look::{self, Kind};
 use crate::theme::{self, pal};
 use eframe::egui;
-use egui::{pos2, vec2, Color32, Rect, RichText, Sense, Stroke};
+use egui::{pos2, vec2, Color32, Id, Rect, RichText, Sense, Stroke};
 use std::path::PathBuf;
 
 /// The sources, in tab order (the indices match the Tasks page's switch).
@@ -146,70 +147,68 @@ pub fn panel(
         Source::GitHub
     };
     let source = st.source.unwrap_or(first_connected);
-    card(ui, |ui| {
+    look::card(ui, |ui| {
         let counts = [d.tasks.github.count(), d.tasks.linear.count(), None];
-        let mut picked = source;
-        card_title(ui, "☑", p.accent_hover, "Tasks", None, |ui| {
-            if ui
-                .link(RichText::new("All").small())
-                .on_hover_text("The Tasks page")
-                .clicked()
-            {
-                out.push(HomeEvent::Tasks(source.page_index()));
-            }
-            ui.add_space(6.0);
-            for (s, n) in Source::ALL.iter().zip(counts).rev() {
-                let label = match n {
-                    Some(n) => format!("{} {n}", s.name()),
-                    None => s.name().to_string(),
-                };
-                let on = *s == source;
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new(label).small().color(if on {
-                            p.text_strong
-                        } else {
-                            p.subtext
-                        }))
-                        .fill(if on { p.surface1 } else { Color32::TRANSPARENT })
-                        .stroke(Stroke::NONE)
-                        .corner_radius(7.0)
-                        .min_size(vec2(0.0, 22.0)),
-                    )
+        let labels: Vec<String> = Source::ALL
+            .iter()
+            .zip(counts)
+            .map(|(s, n)| match n {
+                Some(n) => format!("{} {n}", s.name()),
+                None => s.name().to_string(),
+            })
+            .collect();
+        let mut idx = Source::ALL.iter().position(|s| *s == source).unwrap_or(0);
+        look::card_header_with(
+            ui,
+            "Tasks",
+            |ui| {
+                let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                look::seg(ui, Id::unique("home_tasks_source"), &refs, &mut idx);
+            },
+            |ui| {
+                if look::link(ui, "All")
+                    .on_hover_text("The Tasks page")
                     .clicked()
                 {
-                    picked = *s;
+                    out.push(HomeEvent::Tasks(source.page_index()));
                 }
-            }
-        });
+            },
+        );
+        let picked = Source::ALL[idx];
         if picked != source {
             st.source = Some(picked);
             st.ticked.clear();
         }
-        match picked {
-            Source::ClickUp => match d.tasks.clickup.as_mut() {
-                Some(f) => {
-                    if f(ui) {
-                        out.push(HomeEvent::Tasks(Source::ClickUp.page_index()));
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(20, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 4.0;
+                match picked {
+                    Source::ClickUp => match d.tasks.clickup.as_mut() {
+                        Some(f) => {
+                            if f(ui) {
+                                out.push(HomeEvent::Tasks(Source::ClickUp.page_index()));
+                            }
+                        }
+                        None => {
+                            ui.label(
+                                RichText::new("ClickUp isn't available.")
+                                    .size(12.5)
+                                    .color(p.faint),
+                            );
+                        }
+                    },
+                    Source::GitHub | Source::Linear => {
+                        let rows = if picked == Source::GitHub {
+                            &d.tasks.github
+                        } else {
+                            &d.tasks.linear
+                        };
+                        rows_ui(ui, st, picked, rows, &d.repos, out, MAX_ROWS);
                     }
                 }
-                None => {
-                    ui.label(
-                        RichText::new("ClickUp isn't available.")
-                            .small()
-                            .color(p.faint),
-                    );
-                }
-            },
-            Source::GitHub | Source::Linear => {
-                let rows = if picked == Source::GitHub {
-                    &d.tasks.github
-                } else {
-                    &d.tasks.linear
-                };
-                rows_ui(ui, st, picked, rows, &d.repos, out, MAX_ROWS);
-            }
-        }
+            });
     });
 }
 
@@ -242,12 +241,13 @@ fn rows_ui(
     let p = pal(ui);
     let rows = match rows {
         Rows::NotConnected(why) => {
-            ui.label(RichText::new(*why).small().color(p.faint));
+            ui.label(RichText::new(*why).size(12.5).color(p.faint));
+            ui.add_space(4.0);
             let label = match source {
-                Source::GitHub => "Sign in to GitHub…",
-                _ => "Connect Linear…",
+                Source::GitHub => "Sign in to GitHub",
+                _ => "Connect Linear",
             };
-            if ui.link(RichText::new(label).small()).clicked() {
+            if super::text_link(ui, label).clicked() {
                 out.push(match source {
                     Source::GitHub => HomeEvent::SignIn,
                     s => HomeEvent::Tasks(s.page_index()),
@@ -258,12 +258,12 @@ fn rows_ui(
         Rows::Loading => {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(12.0));
-                ui.label(RichText::new("Loading…").small().color(p.faint));
+                ui.label(RichText::new("Loading…").size(12.5).color(p.faint));
             });
             return;
         }
         Rows::Failed(e) => {
-            ui.label(RichText::new(e).small().color(p.red));
+            ui.label(RichText::new(e).size(12.5).color(p.red));
             return;
         }
         Rows::Ready(v) => v,
@@ -275,7 +275,7 @@ fn rows_ui(
                 Source::GitHub => "Nothing assigned to you on GitHub.",
                 _ => "No open issues assigned to you.",
             })
-            .small()
+            .size(12.5)
             .color(p.faint),
         );
         return;
@@ -318,31 +318,23 @@ fn rows_ui(
         st.repo = repos.first().map(|(p, _)| p.clone());
     }
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.set_min_height(32.0);
         if ticked.is_empty() {
             ui.label(
                 RichText::new("Tick tasks to hand them to an agent")
-                    .small()
+                    .size(12.5)
                     .color(p.faint),
             );
             return;
         }
         ui.label(
-            RichText::new(format!("{} ticked →", ticked.len()))
-                .small()
+            RichText::new(format!("{} ticked", ticked.len()))
+                .size(12.5)
                 .color(p.subtext),
         );
         let ok = !needs_repo || st.repo.is_some();
-        let go = egui::Button::new(
-            RichText::new("▶ One by one")
-                .small()
-                .strong()
-                .color(p.on_accent),
-        )
-        .fill(p.accent)
-        .stroke(Stroke::NONE);
-        if ui
-            .add_enabled(ok, go)
+        if look::button(ui, "play", "One by one", Kind::Primary, true, ok)
             .on_hover_text("One chat works through them in order (the rest wait as Steps)")
             .clicked()
         {
@@ -352,11 +344,7 @@ fn rows_ui(
             });
             st.ticked.clear();
         }
-        if ui
-            .add_enabled(
-                ok,
-                egui::Button::new(RichText::new("⚡ Side by side").small()),
-            )
+        if look::button(ui, "layers", "Side by side", Kind::Secondary, true, ok)
             .on_hover_text("A chat for each task, all at once")
             .clicked()
         {
@@ -426,13 +414,7 @@ fn row(ui: &mut egui::Ui, r: &Row, on: bool) -> (egui::Response, Option<Pick>) {
             )
             .on_hover_text("✨ Ask an agent — the New chat dialog with this task");
         painter.rect_filled(b, 5.0, if br.hovered() { p.surface2 } else { p.surface1 });
-        painter.text(
-            b.center(),
-            egui::Align2::CENTER_CENTER,
-            "✨",
-            egui::FontId::proportional(11.0),
-            p.accent_hover,
-        );
+        crate::icons::paint(&painter, "spark", b.center(), 13.0, p.accent);
         if br.clicked() {
             ask = Some(Pick {
                 repo: r.repo.clone(),

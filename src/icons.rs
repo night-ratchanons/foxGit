@@ -151,6 +151,14 @@ const ICONS: &[(&str, &str)] = &[
         "users",
         r#"<circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6 6 0 0 1 3 5.5"/>"#,
     ),
+    (
+        "camera",
+        r#"<path d="M3.5 8.5a2 2 0 0 1 2-2h2l1.5-2h6l1.5 2h2a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/>"#,
+    ),
+    (
+        "star",
+        r#"<path d="m12 3.5 2.6 5.3 5.9.9-4.25 4.1 1 5.85L12 16.9l-5.25 2.75 1-5.85L3.5 9.7l5.9-.9z"/>"#,
+    ),
 ];
 
 /// One stroke of an icon in the 24 × 24 box, and whether it closes.
@@ -191,14 +199,6 @@ pub fn paint(painter: &egui::Painter, name: &str, c: Pos2, size: f32, color: Col
             painter.add(Shape::line(pts, stroke));
         }
     }
-}
-
-/// An icon as a widget: allocate `size` × `size` and paint it.
-#[allow(dead_code)] // for the page headers (next step of the new look)
-pub fn show(ui: &mut egui::Ui, name: &str, size: f32, color: Color32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    paint(ui.painter(), name, rect.center(), size, color);
-    resp
 }
 
 // ---------------------------------------------------------------------------

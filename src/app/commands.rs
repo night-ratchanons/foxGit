@@ -457,7 +457,7 @@ impl FoxGitApp {
                     self.apply_theme(ctx);
                 }
                 // light is the default now: `dark` shows the dark theme
-                "dark" => {
+                "dark" if arg.is_empty() => {
                     self.dark = true;
                     self.apply_theme(ctx);
                 }

@@ -160,7 +160,6 @@ pub fn alpha(c: Color32, a: f32) -> Color32 {
 // weight (`RichText::variation("wght", …)` / `TextFormat::coords`) instead of faux bold.
 // ---------------------------------------------------------------------------
 
-#[allow(dead_code)] // for the page headers (next step of the new look)
 pub const MEDIUM: f32 = 500.0;
 pub const SEMIBOLD: f32 = 600.0;
 pub const BOLD: f32 = 700.0;
@@ -278,14 +277,6 @@ pub fn without_chars(font: &[u8], chars: &[char]) -> Vec<u8> {
         }
     }
     d
-}
-
-/// Text at a weight (400 regular … 700 bold).
-#[allow(dead_code)] // for the page headers (next step of the new look)
-pub fn weight(text: impl Into<String>, size: f32, weight: f32) -> egui::RichText {
-    egui::RichText::new(text)
-        .size(size)
-        .variation("wght", weight)
 }
 
 /// One run of proportional text at a weight, for painters.
