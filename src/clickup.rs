@@ -14,8 +14,10 @@
 //!
 //! Children: `work.rs` (prompts, ```` ```clickup-done ```` parsing, checklist matching, branch
 //! names, status choice, write-back plans — pure), `page.rs` (the Inbox page: list, detail,
-//! start bar, repository mapping), `settings.rs` (Settings → Integrations → ClickUp).
+//! start bar, repository mapping), `listview.rs` (the List view: grouping, columns, the row /
+//! header / avatar / flag / tag painters), `settings.rs` (Settings → Integrations → ClickUp).
 
+mod listview;
 mod page;
 mod settings;
 pub mod work;
@@ -74,6 +76,68 @@ impl Status {
     }
 }
 
+/// A person a task is assigned to (`assignees[]`; pictures aren't downloaded — initials).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Assignee {
+    pub id: u64,
+    pub name: String,
+    /// ClickUp's own initials ("MS"); empty = from the name (`initials()`).
+    pub initials: String,
+    /// "#7b68ee" (may be empty: then a colour from the name).
+    pub color: String,
+}
+
+impl Assignee {
+    pub fn initials(&self) -> String {
+        match self.initials.trim() {
+            "" => initials_of(&self.name),
+            i => i.chars().take(2).collect::<String>().to_uppercase(),
+        }
+    }
+
+    /// Stable within a workspace: the user id, else the name.
+    pub fn key(&self) -> String {
+        if self.id > 0 {
+            self.id.to_string()
+        } else {
+            self.name.to_lowercase()
+        }
+    }
+}
+
+/// "Mali Srisuk" → "MS", "mali" → "M", "" → "?" (Thai leading vowels are skipped: "เอก" → "อ").
+pub fn initials_of(name: &str) -> String {
+    let first = |w: &str| {
+        w.chars()
+            .find(|c| c.is_alphanumeric() && !('\u{0E40}'..='\u{0E44}').contains(c))
+            .map(|c| c.to_uppercase().collect::<String>())
+            .unwrap_or_default()
+    };
+    let words: Vec<&str> = name
+        .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '-'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let out = match words.as_slice() {
+        [] => String::new(),
+        [one] => first(one),
+        [a, .., b] => format!("{}{}", first(a), first(b)),
+    };
+    if out.is_empty() {
+        "?".into()
+    } else {
+        out
+    }
+}
+
+/// A task tag (`tags[] { name, tag_fg, tag_bg }`).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Tag {
+    pub name: String,
+    /// Text / background colours ("#800000"; ClickUp often sends the same one twice).
+    pub fg: String,
+    pub bg: String,
+}
+
 /// A space, folder or list: id + name.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Place {
@@ -90,7 +154,8 @@ pub struct Task {
     /// 1 urgent, 2 high, 3 normal, 4 low, 0 none.
     pub priority: u8,
     pub priority_label: String,
-    pub assignees: Vec<String>,
+    pub assignees: Vec<Assignee>,
+    pub tags: Vec<Tag>,
     /// Unix milliseconds.
     pub due: Option<i64>,
     pub updated: Option<i64>,
@@ -146,6 +211,9 @@ pub struct Checklist {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Comment {
     pub author: String,
+    /// The author's initials / colour (for the avatar).
+    pub initials: String,
+    pub color: String,
     pub text: String,
     pub date: Option<i64>,
 }
@@ -226,6 +294,8 @@ pub struct Config {
     pub move_status: bool,
     pub tick: bool,
     pub comment: bool,
+    /// The task list's grouping (`listview::GroupBy::key`; "" = by status).
+    pub group_by: String,
 }
 
 impl Default for Config {
@@ -239,6 +309,7 @@ impl Default for Config {
             move_status: true,
             tick: true,
             comment: true,
+            group_by: String::new(),
         }
     }
 }
@@ -387,6 +458,47 @@ fn place(v: &Value, key: &str) -> Place {
     }
 }
 
+/// `assignees[] { id, username, initials, color, profilePicture }` (or plain names).
+pub fn parse_assignees(v: Option<&Value>) -> Vec<Assignee> {
+    v.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|u| match u {
+            Value::String(name) => Assignee {
+                name: name.clone(),
+                ..Default::default()
+            },
+            _ => Assignee {
+                id: num(u.get("id")).unwrap_or(0).max(0) as u64,
+                name: s(u, "/username"),
+                initials: s(u, "/initials"),
+                color: s(u, "/color"),
+            },
+        })
+        .filter(|a| !a.name.trim().is_empty())
+        .collect()
+}
+
+/// `tags[] { name, tag_fg, tag_bg, creator }` (or plain names).
+pub fn parse_tags(v: Option<&Value>) -> Vec<Tag> {
+    v.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|t| match t {
+            Value::String(name) => Tag {
+                name: name.clone(),
+                ..Default::default()
+            },
+            _ => Tag {
+                name: s(t, "/name"),
+                fg: s(t, "/tag_fg"),
+                bg: s(t, "/tag_bg"),
+            },
+        })
+        .filter(|t| !t.name.trim().is_empty())
+        .collect()
+}
+
 pub fn parse_task(v: &Value) -> Task {
     let (priority, priority_label) = match v.get("priority") {
         Some(p @ Value::Object(_)) => {
@@ -427,16 +539,8 @@ pub fn parse_task(v: &Value) -> Task {
         status: v.get("status").map(parse_status).unwrap_or_default(),
         priority,
         priority_label,
-        assignees: v
-            .get("assignees")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .map(|u| s(u, "/username"))
-                    .filter(|n| !n.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default(),
+        assignees: parse_assignees(v.get("assignees")),
+        tags: parse_tags(v.get("tags")),
         due: num(v.get("due_date")),
         updated: num(v.get("date_updated")),
         url: s(v, "/url"),
@@ -587,6 +691,8 @@ pub fn parse_comments(v: &Value) -> Vec<Comment> {
             a.iter()
                 .map(|c| Comment {
                     author: s(c, "/user/username"),
+                    initials: s(c, "/user/initials"),
+                    color: s(c, "/user/color"),
                     text: s(c, "/comment_text"),
                     date: num(c.get("date")),
                 })
@@ -1171,6 +1277,9 @@ pub struct ClickUp {
     /// Ticked task ids, in the order they were ticked (= the order "one by one" runs them).
     ticked: Vec<String>,
     selected: Option<String>,
+    /// Group headers folded / unfolded by hand this session (`page::fold_key` → folded); the
+    /// rest follow `Group::finished` (done / closed groups start folded).
+    folds: HashMap<String, bool>,
     bar: Bar,
     preparing: Option<Preparing>,
     /// Repository for ✨ Ask an agent in the detail, and the task it was picked for.
@@ -1211,6 +1320,7 @@ impl Default for ClickUp {
             project: None,
             ticked: Vec::new(),
             selected: None,
+            folds: HashMap::new(),
             bar: Bar::default(),
             preparing: None,
             repo: None,

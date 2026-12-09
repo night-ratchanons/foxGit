@@ -6,6 +6,19 @@ into the GitHub Release notes.
 ## [Unreleased]
 
 ### New
+- **ClickUp tasks as a ClickUp-style List view.** Tasks are grouped by status in the List's own
+  order (open → in progress → done → closed) under a **coloured status pill** with its count, a
+  tick-all box and ▾ / ▸ to fold (done / closed groups start folded); **Group by** Status ·
+  Priority · List · Assignee · None (remembered). Aligned columns **Name · Assignee · Due date ·
+  Priority · List** (List only when the tasks are in several Lists; on a narrow window List goes
+  first, then priority labels, then names next to the avatars). Each row has a status ring, the
+  task key, the name with its **tags** as coloured chips and **↳ n** subtasks (subtasks sit
+  indented under their parent when both are in the group), **overlapping avatars** with
+  ClickUp's initials and colours, a relative **due date** (red when overdue, amber today) and a
+  **painted priority flag**. A "[Prefix]" every task of a group shares is shown once, in the
+  group header. The task page matches: Space › Folder › List, status pill, assignees, due,
+  priority, tags, checklists with progress (2/5), subtasks with their status pills (click one to
+  open it), comments with avatars. Home's ClickUp panel uses the same compact rows.
 - **Project rail**: hovering a project shows its full name, branch and shortcut right away; **»**
   (or right-click → Show project names) widens the rail to show every project's name and branch
   (« hides them, remembered). Projects whose initials would be the same get different ones

@@ -174,7 +174,8 @@ fn parses_the_task_list() {
         (s.priority, s.due, s.parent.as_deref()),
         (0, None, Some("9hx"))
     );
-    assert_eq!(s.assignees, vec!["Mali"]);
+    let names: Vec<&str> = s.assignees.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, vec!["Mali"]);
     assert_eq!(s.status.order, 0, "orderindex as a string");
     // no last_page: a short page is the last one
     let (_, last) = parse_tasks(&json!({"tasks": []}));
@@ -776,4 +777,411 @@ fn a_projects_page_shows_its_lists_and_unlinked_ones() {
         Scope::Unlinked,
         "never linked: shown, can be linked"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The List view (listview.rs)
+// ---------------------------------------------------------------------------
+
+use super::listview::{self, Due, GroupBy, Row, Tone};
+
+#[test]
+fn parses_tags_assignees_and_comment_authors() {
+    // `GET /task/{id}` as documented: tags and assignees are objects
+    let t = parse_task(&json!({
+        "id": "a1", "name": "x",
+        "tags": [
+            {"name": "bug", "tag_fg": "#800000", "tag_bg": "#800000", "creator": 107},
+            {"name": "", "tag_fg": "#000", "tag_bg": "#000"}
+        ],
+        "assignees": [
+            {"id": 183, "username": "John Doe", "color": "#827718", "initials": "JD",
+             "email": "johndoe@gmail.com", "profilePicture": "https://attachments-public.clickup.com/x.jpg"},
+            {"id": "184", "username": "Ann", "color": null, "initials": null, "email": "a@x", "profilePicture": null},
+            {"id": 185, "username": ""}
+        ]
+    }));
+    assert_eq!(
+        t.tags,
+        vec![Tag {
+            name: "bug".into(),
+            fg: "#800000".into(),
+            bg: "#800000".into()
+        }]
+    );
+    assert_eq!(t.assignees.len(), 2, "nameless people are left out");
+    let jd = &t.assignees[0];
+    assert_eq!(
+        (jd.id, jd.name.as_str(), jd.color.as_str(), jd.initials()),
+        (183, "John Doe", "#827718", "JD".to_string())
+    );
+    let ann = &t.assignees[1];
+    assert_eq!(
+        (ann.id, ann.initials(), ann.color.as_str()),
+        (184, "A".into(), "")
+    );
+    assert_eq!(
+        (ann.key(), jd.key()),
+        ("184".to_string(), "183".to_string())
+    );
+    // the list endpoint's schema says strings: names only
+    let t = parse_task(&json!({"id": "a2", "tags": ["infra"], "assignees": ["Mali Srisuk"]}));
+    assert_eq!(t.tags[0].name, "infra");
+    assert_eq!(t.assignees[0].initials(), "MS");
+    assert_eq!(t.assignees[0].key(), "mali srisuk");
+    // comment authors keep their initials / colour (avatars)
+    let c = parse_comments(&comments_json());
+    assert_eq!((c[1].initials.as_str(), c[1].color.as_str()), ("A", "#000"));
+    assert_eq!(c[0].initials, "", "not sent: the avatar uses the name");
+}
+
+#[test]
+fn initials_from_names() {
+    assert_eq!(initials_of("Mali Srisuk"), "MS");
+    assert_eq!(initials_of("mali"), "M");
+    assert_eq!(initials_of("john.doe"), "JD");
+    assert_eq!(initials_of("Ann van der Berg"), "AB");
+    assert_eq!(initials_of("  "), "?");
+    assert_eq!(initials_of("เอก ใจดี"), "อจ", "Thai leading vowels skipped");
+    assert_eq!(initials_of("สมชาย"), "ส");
+    let a = Assignee {
+        name: "x".into(),
+        initials: "abc".into(),
+        ..Default::default()
+    };
+    assert_eq!(a.initials(), "AB", "ClickUp's own, two letters at most");
+}
+
+fn st(name: &str, kind: &str, order: i64) -> Status {
+    Status {
+        name: name.into(),
+        color: "#4194f6".into(),
+        kind: kind.into(),
+        order,
+    }
+}
+
+fn person(id: u64, name: &str) -> Assignee {
+    Assignee {
+        id,
+        name: name.into(),
+        ..Default::default()
+    }
+}
+
+fn lt(id: &str, name: &str, status: Status) -> Task {
+    Task {
+        id: id.into(),
+        name: name.into(),
+        status,
+        list: Place {
+            id: "l1".into(),
+            name: "Sprint".into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn labels(gs: &[listview::Group]) -> Vec<&str> {
+    gs.iter().map(|g| g.label.as_str()).collect()
+}
+
+#[test]
+fn groups_by_status_in_clickups_order() {
+    let tasks = vec![
+        lt("1", "a", st("complete", "closed", 4)),
+        lt("2", "b", st("review", "custom", 2)),
+        lt("3", "c", st("to do", "open", 0)),
+        lt("4", "d", st("in progress", "custom", 1)),
+        lt("5", "e", st("To Do", "open", 0)),
+        lt("6", "f", st("shipped", "done", 3)),
+        // another List: same name, a different order → still one group
+        lt("7", "g", st("review", "custom", 7)),
+    ];
+    let gs = listview::group_tasks(&tasks, GroupBy::Status, None);
+    assert_eq!(
+        labels(&gs),
+        vec!["to do", "in progress", "review", "shipped", "complete"]
+    );
+    let todo: Vec<usize> = gs[0].rows.iter().map(|r| r.0).collect();
+    assert_eq!(
+        todo,
+        vec![2, 4],
+        "names match case-insensitively, load order kept"
+    );
+    assert_eq!(gs[2].count(), 2);
+    assert!(!gs[0].finished && !gs[2].finished);
+    assert!(
+        gs[3].finished && gs[4].finished,
+        "done / closed start folded"
+    );
+    assert_eq!(gs[0].tone, Tone::Status("#4194f6".into()));
+    // kind beats a stray order index: open first, closed last
+    let odd = vec![
+        lt("1", "a", st("closed", "closed", 0)),
+        lt("2", "b", st("open", "open", 9)),
+    ];
+    let gs = listview::group_tasks(&odd, GroupBy::Status, None);
+    assert_eq!(labels(&gs), vec!["open", "closed"]);
+    assert!(listview::group_tasks(&[], GroupBy::Status, None).is_empty());
+}
+
+#[test]
+fn groups_by_priority_list_assignee_and_none() {
+    let mut tasks = vec![
+        lt("1", "a", st("to do", "open", 0)),
+        lt("2", "b", st("to do", "open", 0)),
+        lt("3", "c", st("to do", "open", 0)),
+        lt("4", "d", st("to do", "open", 0)),
+    ];
+    tasks[0].priority = 3;
+    tasks[1].priority = 0;
+    tasks[2].priority = 1;
+    tasks[3].priority = 3;
+    let gs = listview::group_tasks(&tasks, GroupBy::Priority, None);
+    assert_eq!(labels(&gs), vec!["Urgent", "Normal", "No priority"]);
+    assert_eq!(gs[1].count(), 2);
+    // lists by name
+    tasks[1].list = Place {
+        id: "l0".into(),
+        name: "Bugs".into(),
+    };
+    let gs = listview::group_tasks(&tasks, GroupBy::List, None);
+    assert_eq!(labels(&gs), vec!["Bugs", "Sprint"]);
+    // people: me first, the rest by name, "Unassigned" last; a shared task is in both
+    tasks[0].assignees = vec![person(2, "Zed"), person(1, "Mali")];
+    tasks[1].assignees = vec![person(3, "Ann")];
+    tasks[2].assignees = vec![person(1, "Mali")];
+    let gs = listview::group_tasks(&tasks, GroupBy::Assignee, Some("mali"));
+    assert_eq!(labels(&gs), vec!["Mali", "Ann", "Zed", "Unassigned"]);
+    let mine: Vec<usize> = gs[0].rows.iter().map(|r| r.0).collect();
+    assert_eq!(mine, vec![0, 2]);
+    assert!(matches!(&gs[0].tone, Tone::Person(a) if a.id == 1));
+    // none: one group, no prefix taken out
+    let gs = listview::group_tasks(&tasks, GroupBy::None, None);
+    assert_eq!(gs.len(), 1);
+    assert_eq!(gs[0].count(), 4);
+    for g in GroupBy::ALL {
+        assert_eq!(GroupBy::from_key(g.key()), g);
+    }
+    assert_eq!(GroupBy::from_key(""), GroupBy::Status);
+    assert_eq!(GroupBy::from_key("later-version"), GroupBy::Status);
+}
+
+#[test]
+fn subtasks_sit_under_their_parent_in_the_same_group() {
+    let todo = st("to do", "open", 0);
+    let doing = st("in progress", "custom", 1);
+    let mut tasks = vec![
+        lt("p", "parent", todo.clone()),
+        lt("x", "other", todo.clone()),
+        lt("c1", "child one", todo.clone()),
+        lt("c2", "child two", doing.clone()),
+        lt("g", "grandchild", todo.clone()),
+        lt("o", "orphan", todo.clone()),
+    ];
+    tasks[2].parent = Some("p".into());
+    tasks[3].parent = Some("p".into());
+    tasks[4].parent = Some("c1".into());
+    tasks[5].parent = Some("not-loaded".into());
+    let gs = listview::group_tasks(&tasks, GroupBy::Status, None);
+    assert_eq!(
+        gs[0].rows,
+        vec![(0, 0), (2, 1), (4, 2), (1, 0), (5, 0)],
+        "child + grandchild under the parent; an orphan stays at the top"
+    );
+    assert_eq!(
+        gs[1].rows,
+        vec![(3, 0)],
+        "parent in another group: top level"
+    );
+    let counts = listview::subtask_counts(&tasks);
+    assert_eq!(counts.get("p"), Some(&2));
+    assert_eq!(counts.get("c1"), Some(&1));
+    assert_eq!(counts.get("x"), None);
+    // a parent loop doesn't lose anyone
+    let mut loopy = vec![lt("a", "a", todo.clone()), lt("b", "b", todo)];
+    loopy[0].parent = Some("b".into());
+    loopy[1].parent = Some("a".into());
+    let rows = listview::nest(&loopy, &[0, 1]);
+    assert_eq!(rows.len(), 2);
+    // deep chains stop indenting at MAX_DEPTH
+    let mut chain: Vec<Task> = (0..6)
+        .map(|i| lt(&format!("t{i}"), "t", st("to do", "open", 0)))
+        .collect();
+    for (i, t) in chain.iter_mut().enumerate().skip(1) {
+        t.parent = Some(format!("t{}", i - 1));
+    }
+    let rows = listview::nest(&chain, &[0, 1, 2, 3, 4, 5]);
+    let depths: Vec<u8> = rows.iter().map(|r| r.1).collect();
+    assert_eq!(depths, vec![0, 1, 2, 3, 3, 3]);
+}
+
+#[test]
+fn a_prefix_every_task_of_a_group_shares_is_shown_once() {
+    use listview::{bracket_prefix, shared_prefix, strip_prefix};
+    assert_eq!(
+        bracket_prefix("  [Askmepages Lite] Fix login"),
+        Some("[Askmepages Lite]")
+    );
+    assert_eq!(bracket_prefix("Fix [this]"), None);
+    assert_eq!(bracket_prefix("[] empty"), None);
+    assert_eq!(bracket_prefix("[no end"), None);
+    let names = [
+        "[Askmepages Lite] Fix login",
+        "[Askmepages Lite] - หน้าตั้งค่า",
+        "[Askmepages Lite]: Export",
+    ];
+    assert_eq!(
+        shared_prefix(names.iter().copied()).as_deref(),
+        Some("[Askmepages Lite]")
+    );
+    assert_eq!(strip_prefix(names[0], "[Askmepages Lite]"), "Fix login");
+    assert_eq!(strip_prefix(names[1], "[Askmepages Lite]"), "หน้าตั้งค่า");
+    assert_eq!(strip_prefix(names[2], "[Askmepages Lite]"), "Export");
+    assert_eq!(strip_prefix("Other", "[Askmepages Lite]"), "Other");
+    assert_eq!(
+        strip_prefix("[Askmepages Lite]", "[Askmepages Lite]"),
+        "[Askmepages Lite]",
+        "nothing would be left: kept whole"
+    );
+    // not every task / a single task / a bare prefix: nothing shared
+    assert_eq!(shared_prefix(["[A] one", "two"]), None);
+    assert_eq!(shared_prefix(["[A] one", "[B] two"]), None);
+    assert_eq!(shared_prefix(["[A] one"]), None);
+    assert_eq!(shared_prefix(["[A] one", "[A]"]), None);
+    assert_eq!(shared_prefix(Vec::<&str>::new()), None);
+    // in groups
+    let todo = st("to do", "open", 0);
+    let tasks = vec![
+        lt("1", "[Lite] a", todo.clone()),
+        lt("2", "[Lite] b", todo.clone()),
+        lt("3", "[Lite] c", st("review", "custom", 2)),
+        lt("4", "plain", st("review", "custom", 2)),
+    ];
+    let gs = listview::group_tasks(&tasks, GroupBy::Status, None);
+    assert_eq!(gs[0].prefix.as_deref(), Some("[Lite]"));
+    assert_eq!(gs[1].prefix, None);
+    assert_eq!(
+        listview::group_tasks(&tasks[..2], GroupBy::None, None)[0].prefix,
+        None,
+        "no header to show it in"
+    );
+}
+
+#[test]
+fn rows_flatten_with_folded_groups() {
+    let tasks = vec![
+        lt("1", "a", st("to do", "open", 0)),
+        lt("2", "b", st("to do", "open", 0)),
+        lt("3", "c", st("complete", "closed", 5)),
+    ];
+    let gs = listview::group_tasks(&tasks, GroupBy::Status, None);
+    let rows = listview::flatten(&gs, true, |g| g.finished);
+    assert_eq!(
+        rows,
+        vec![
+            Row::Header(0),
+            Row::Task {
+                group: 0,
+                task: 0,
+                depth: 0
+            },
+            Row::Task {
+                group: 0,
+                task: 1,
+                depth: 0
+            },
+            Row::Header(1),
+        ]
+    );
+    let rows = listview::flatten(&gs, true, |_| false);
+    assert_eq!(rows.len(), 5);
+    let rows = listview::flatten(&gs, false, |_| true);
+    assert_eq!(rows.len(), 3, "no headers: nothing folds");
+    assert!(rows.iter().all(|r| matches!(r, Row::Task { .. })));
+}
+
+#[test]
+fn due_dates_read_relative() {
+    let d = |y, m, day| chrono::NaiveDate::from_ymd_opt(y, m, day).unwrap();
+    let today = d(2026, 12, 9);
+    assert_eq!(
+        listview::due_label(today, today),
+        ("today".into(), Due::Today)
+    );
+    assert_eq!(
+        listview::due_label(d(2026, 12, 10), today),
+        ("tomorrow".into(), Due::Later)
+    );
+    assert_eq!(
+        listview::due_label(d(2026, 12, 8), today),
+        ("yesterday".into(), Due::Overdue)
+    );
+    assert_eq!(
+        listview::due_label(d(2026, 12, 11), today),
+        ("Dec 11".into(), Due::Later)
+    );
+    assert_eq!(
+        listview::due_label(d(2026, 11, 30), today),
+        ("Nov 30".into(), Due::Overdue)
+    );
+    assert_eq!(
+        listview::due_label(d(2027, 1, 4), today),
+        ("Jan 4, 2027".into(), Due::Later)
+    );
+    assert_eq!(
+        listview::due_label(d(2025, 12, 31), today),
+        ("Dec 31, 2025".into(), Due::Overdue)
+    );
+    assert!(listview::due_of(1508369194377).is_some());
+}
+
+#[test]
+fn columns_give_way_on_narrow_widths() {
+    let lead = listview::lead(60.0);
+    let wide = listview::columns(1600.0, lead, true);
+    assert!(wide.list > 0.0 && wide.prio_label && wide.names);
+    let no_list = listview::columns(1600.0, lead, false);
+    assert_eq!(no_list.list, 0.0, "one List shown: no List column");
+    assert!(no_list.prio_label && no_list.names);
+    // narrower and narrower: List, then priority labels, then names go
+    let mut w = 1600.0;
+    let mut seen = Vec::new();
+    while w > 300.0 {
+        let c = listview::columns(w, lead, true);
+        let step = (c.list > 0.0, c.prio_label, c.names);
+        if seen.last() != Some(&step) {
+            seen.push(step);
+        }
+        w -= 10.0;
+    }
+    assert_eq!(
+        seen,
+        vec![
+            (true, true, true),
+            (false, true, true),
+            (false, false, true),
+            (false, false, false),
+        ]
+    );
+    // the columns end at the row's right edge and leave the name its room
+    let c = listview::columns(1000.0, lead, true);
+    let xs = c.xs(1000.0);
+    assert!(xs.name_right < xs.assignee);
+    assert!(xs.assignee < xs.due && xs.due < xs.priority && xs.priority <= xs.list);
+    assert!(xs.name_right - lead >= listview::NAME_MIN - 10.0);
+    assert!((xs.assignee + c.width() - 1000.0).abs() < 0.01);
+}
+
+#[test]
+fn saved_config_without_the_list_view_fields_still_loads() {
+    let old = r#"{"account": "Mali", "team": "9001", "lists": [], "spaces": [],
+        "statuses": [["l1", "in progress"]], "move_status": false, "tick": true, "comment": true}"#;
+    let c: Config = serde_json::from_str(old).unwrap();
+    assert_eq!(c.group_by, "");
+    assert_eq!(GroupBy::from_key(&c.group_by), GroupBy::Status);
+    assert!(!c.move_status);
+    let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(back, c);
 }

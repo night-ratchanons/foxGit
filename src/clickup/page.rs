@@ -1,13 +1,12 @@
-//! Projects → Inbox → ClickUp: the task list (filters, a checkbox per row), a task's detail
-//! (✨ Ask an agent), and the start bar for ticked tasks (agent, model, project — asking which
-//! project a List belongs to the first time —, write-back choices, "Do them one by one" /
-//! "Start them side by side").
+//! Projects → Inbox → ClickUp: the task list (filters, ClickUp-style List view grouped by
+//! status — `listview.rs` —, a checkbox per row), a task's detail (✨ Ask an agent), and the
+//! start bar for ticked tasks (agent, model, project — asking which project a List belongs to
+//! the first time —, write-back choices, "Do them one by one" / "Start them side by side").
 
+use super::listview::{self, paint_check, GroupBy, Row};
 use super::*;
 use crate::theme;
-use egui::{pos2, vec2, Color32, Rect};
-
-const ROW_H: f32 = 34.0;
+use egui::vec2;
 
 impl ClickUp {
     /// Projects → Inbox → ClickUp. `repos` = known projects (path, name), the open ones first.
@@ -192,25 +191,21 @@ impl ClickUp {
             }
             let numbered = self.ticked.len() > 1;
             let mut toggle: Option<String> = None;
-            let h =
-                (HOME_ROW_H + ui.spacing().item_spacing.y) * shown.len().min(rows.max(1)) as f32;
+            let row_h = listview::COMPACT_H;
+            let h = (row_h + ui.spacing().item_spacing.y) * shown.len().min(rows.max(1)) as f32;
             egui::ScrollArea::vertical()
                 .id_salt("clickup_home_list")
                 .auto_shrink([false, true])
                 .max_height(h)
                 .min_scrolled_height(h)
-                .show_rows(ui, HOME_ROW_H, shown.len(), |ui, range| {
+                .show_rows(ui, row_h, shown.len(), |ui, range| {
                     for t in &shown[range] {
                         let order = self.ticked.iter().position(|x| x == &t.id).map(|i| i + 1);
-                        let (row, check) = home_row(ui, t, order, numbered);
+                        let id = ui.scope_id().with(("cu_home_row", t.id.as_str()));
+                        let (row, check) = listview::compact_row(ui, t, order, numbered, id);
                         if check.clicked() {
                             toggle = Some(t.id.clone());
-                        } else if row
-                            .on_hover_text(
-                                "Click for the task · tick the box to hand it to an agent",
-                            )
-                            .clicked()
-                        {
+                        } else if row.clicked() {
                             if !self.details.contains_key(&t.id) && !self.demo {
                                 self.load_detail(&t.id);
                             }
@@ -591,13 +586,45 @@ impl ClickUp {
             };
             ui.label(RichText::new(format!("{shown}{ticked}")).color(p.subtext));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let narrow = ui.available_width() < 420.0;
                 ui.add(
                     egui::TextEdit::singleline(&mut self.filter.search)
                         .hint_text("🔍  Filter tasks")
-                        .desired_width(240.0),
+                        .desired_width(if narrow { 150.0 } else { 220.0 }),
                 );
+                let by = self.group_by();
+                egui::ComboBox::from_id_salt("cu_group_by")
+                    .selected_text(by.label())
+                    .width(96.0)
+                    .show_ui(ui, |ui| {
+                        for g in GroupBy::ALL {
+                            if ui.selectable_label(g == by, g.label()).clicked() {
+                                self.cfg.group_by = g.key().to_string();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Group the tasks like ClickUp's List view");
+                ui.label(RichText::new("Group by").color(p.subtext));
             });
         });
+    }
+
+    pub(super) fn group_by(&self) -> GroupBy {
+        GroupBy::from_key(&self.cfg.group_by)
+    }
+
+    /// Folding is remembered per List shown (all Lists = "*"), grouping and group.
+    fn fold_key(&self, by: GroupBy, g: &listview::Group) -> String {
+        let scope = self.filter.list.as_deref().unwrap_or("*");
+        format!("{scope}|{}|{}", by.key(), g.key)
+    }
+
+    fn folded(&self, by: GroupBy, g: &listview::Group) -> bool {
+        self.folds
+            .get(&self.fold_key(by, g))
+            .copied()
+            .unwrap_or(g.finished)
     }
 
     fn list_ui(&mut self, ui: &mut egui::Ui, shown: &[Task], bar_h: f32) {
@@ -637,25 +664,114 @@ impl ClickUp {
             }
             return;
         }
+        let by = self.group_by();
+        let me = self.me.done().map(|u| u.name.clone());
+        let groups = listview::group_tasks(shown, by, me.as_deref());
+        let rows = listview::flatten(&groups, by != GroupBy::None, |g| self.folded(by, g));
+        let subtasks = listview::subtask_counts(shown);
+        // the List column only says something when the tasks are in several Lists
+        let one_list = self.filter.list.is_some()
+            || by == GroupBy::List
+            || shown.iter().all(|t| t.list.id == shown[0].list.id);
+        let char_w = ui
+            .painter()
+            .layout_no_wrap("0".into(), egui::FontId::monospace(11.0), p.faint)
+            .size()
+            .x;
+        let key_chars = shown
+            .iter()
+            .map(|t| t.key().chars().count())
+            .max()
+            .unwrap_or(0);
+        let key_w = (key_chars as f32 * char_w).clamp(char_w * 4.0, 96.0);
+        let cols = listview::columns(ui.available_width(), listview::lead(key_w), !one_list);
+        listview::column_header(ui, &cols);
         let numbered = self.ticked.len() > 1;
         let mut toggle: Option<String> = None;
         let mut open: Option<String> = None;
-        let max_h = (ui.available_height() - bar_h).max(ROW_H * 3.0);
-        egui::ScrollArea::vertical()
-            .id_salt("clickup_list")
-            .auto_shrink([false, true])
-            .max_height(max_h)
-            .show_rows(ui, ROW_H, shown.len(), |ui, range| {
-                for t in &shown[range] {
-                    let order = self.ticked.iter().position(|x| x == &t.id).map(|i| i + 1);
-                    let (row, check) = task_row(ui, t, order, numbered);
-                    if check.clicked() {
-                        toggle = Some(t.id.clone());
-                    } else if row.clicked() {
-                        open = Some(t.id.clone());
+        let mut fold: Option<usize> = None;
+        let mut tick_group: Option<usize> = None;
+        let row_h = listview::ROW_H;
+        let max_h = (ui.available_height() - bar_h).max(row_h * 3.0);
+        ui.scope(|ui| {
+            // rows touch: ClickUp's thin lines between them, no gaps
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical()
+                .id_salt("clickup_list")
+                .auto_shrink([false, true])
+                .max_height(max_h)
+                .show_rows(ui, row_h, rows.len(), |ui, range| {
+                    for row in &rows[range] {
+                        match *row {
+                            Row::Header(gi) => {
+                                let g = &groups[gi];
+                                let on = g
+                                    .rows
+                                    .iter()
+                                    .filter(|(i, _)| self.ticked.contains(&shown[*i].id))
+                                    .count();
+                                let id = ui.scope_id().with(("cu_group", by.key(), &g.key));
+                                let (head, check) = listview::header_row(
+                                    ui,
+                                    g,
+                                    self.folded(by, g),
+                                    on > 0 && on == g.count(),
+                                    on > 0,
+                                    id,
+                                );
+                                if check.clicked() {
+                                    tick_group = Some(gi);
+                                } else if head.clicked() {
+                                    fold = Some(gi);
+                                }
+                            }
+                            Row::Task { group, task, depth } => {
+                                let (g, t) = (&groups[group], &shown[task]);
+                                let order =
+                                    self.ticked.iter().position(|x| x == &t.id).map(|i| i + 1);
+                                let look = listview::RowLook {
+                                    cols,
+                                    key_w,
+                                    prefix: g.prefix.as_deref(),
+                                    subtasks: subtasks.get(&t.id).copied().unwrap_or(0),
+                                    order,
+                                    numbered,
+                                    depth,
+                                };
+                                let id = ui.scope_id().with(("cu_task", &g.key, t.id.as_str()));
+                                let (row, check) = listview::task_row(ui, t, &look, id);
+                                if check.clicked() {
+                                    toggle = Some(t.id.clone());
+                                } else if row.clicked() {
+                                    open = Some(t.id.clone());
+                                }
+                            }
+                        }
+                    }
+                });
+        });
+        if let Some(gi) = fold {
+            let g = &groups[gi];
+            let now = self.folded(by, g);
+            let key = self.fold_key(by, g);
+            self.folds.insert(key, !now);
+        }
+        if let Some(gi) = tick_group {
+            let ids: Vec<String> = groups[gi]
+                .rows
+                .iter()
+                .map(|(i, _)| shown[*i].id.clone())
+                .collect();
+            if ids.iter().all(|id| self.ticked.contains(id)) {
+                self.ticked.retain(|id| !ids.contains(id));
+            } else {
+                for id in ids {
+                    if !self.ticked.contains(&id) {
+                        self.ticked.push(id);
                     }
                 }
-            });
+            }
+        }
         if let Some(id) = toggle {
             self.toggle(&id);
         }
@@ -1092,12 +1208,54 @@ impl ClickUp {
 
     fn detail_ui(&mut self, ui: &mut egui::Ui, id: &str, repos: &[(PathBuf, String)]) {
         let p = pal(ui);
+        // ← Tasks · Space › Folder › List · Open in ClickUp ↗
+        let loaded = self
+            .details
+            .get(id)
+            .and_then(Load::done)
+            .map(|d| d.task.clone());
+        let mut back = false;
         ui.horizontal(|ui| {
             if ui.button("← Tasks").clicked() {
-                self.selected = None;
+                back = true;
             }
+            let Some(t) = &loaded else {
+                return;
+            };
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("Open in ClickUp ↗")
+                    .on_hover_text("The task in ClickUp, in your browser")
+                    .clicked()
+                {
+                    let url = if t.url.is_empty() {
+                        task_url(&t.id)
+                    } else {
+                        t.url.clone()
+                    };
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let mut crumbs: Vec<String> = Vec::new();
+                    if let Some(s) = self.space_name(&t.space) {
+                        crumbs.push(s);
+                    }
+                    if !t.folder.name.is_empty() && !t.folder.name.eq_ignore_ascii_case("hidden") {
+                        crumbs.push(t.folder.name.clone());
+                    }
+                    if !t.list.name.is_empty() {
+                        crumbs.push(t.list.name.clone());
+                    }
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(RichText::new(crumbs.join("  ›  ")).color(p.subtext))
+                            .truncate(),
+                    );
+                });
+            });
         });
-        if self.selected.is_none() {
+        if back {
+            self.selected = None;
             return;
         }
         ui.add_space(6.0);
@@ -1120,43 +1278,82 @@ impl ClickUp {
         };
         let t = &d.task;
         self.want_statuses(&t.list.id);
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
+            listview::ui_status_icon(ui, &t.status);
             ui.label(RichText::new(t.key()).monospace().color(p.faint));
-            status_pill(ui, &t.status);
-            if t.priority > 0 {
+            if let Some(parent) = &t.parent {
                 ui.label(
-                    RichText::new(format!("● {}", t.priority_label))
+                    RichText::new(format!("· subtask of #{parent}"))
                         .small()
-                        .color(priority_color(t.priority, p)),
+                        .color(p.faint),
                 );
             }
-            if let Some((due, late)) = t.due.map(due_text) {
-                ui.label(RichText::new(format!("due {due}")).small().color(if late {
-                    p.red
-                } else {
-                    p.subtext
-                }));
-            }
-            if !t.assignees.is_empty() {
-                ui.label(
-                    RichText::new(format!("· {}", t.assignees.join(", ")))
-                        .small()
-                        .color(p.subtext),
-                );
-            }
-            let mut place = t.list.name.clone();
-            if !t.folder.name.is_empty() && !t.folder.name.eq_ignore_ascii_case("hidden") {
-                place = format!("{} / {place}", t.folder.name);
-            }
-            ui.label(RichText::new(format!("· {place}")).small().color(p.faint));
         });
-        ui.label(
-            RichText::new(&t.name)
-                .size(18.0)
-                .strong()
-                .color(p.text_strong),
+        ui.add(
+            egui::Label::new(
+                RichText::new(&t.name)
+                    .size(20.0)
+                    .strong()
+                    .color(p.text_strong),
+            )
+            .wrap(),
         );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
+        // the task's fields, like ClickUp's task page
+        let wide = ui.available_width() > 720.0;
+        egui::Grid::new(("cu_detail_fields", id))
+            .num_columns(if wide { 4 } else { 2 })
+            .spacing([16.0, 8.0])
+            .min_col_width(70.0)
+            .show(ui, |ui| {
+                let label = |ui: &mut egui::Ui, s: &str| {
+                    ui.label(RichText::new(s).color(p.faint));
+                };
+                label(ui, "Status");
+                ui.horizontal(|ui| listview::ui_status(ui, &t.status));
+                if !wide {
+                    ui.end_row();
+                }
+                label(ui, "Assignees");
+                ui.horizontal(|ui| listview::ui_people(ui, &t.assignees));
+                ui.end_row();
+                label(ui, "Due date");
+                ui.horizontal(|ui| match t.due.and_then(listview::due_of) {
+                    Some((text, due)) => {
+                        let open = !t.status.finished();
+                        let c = match due {
+                            listview::Due::Overdue if open => p.red,
+                            listview::Due::Today if open => p.orange,
+                            _ => p.text,
+                        };
+                        let full = t
+                            .due
+                            .and_then(chrono::DateTime::from_timestamp_millis)
+                            .map(|d| {
+                                d.with_timezone(&chrono::Local)
+                                    .format("%a %-d %b %Y")
+                                    .to_string()
+                            })
+                            .unwrap_or_default();
+                        ui.label(RichText::new(text).color(c)).on_hover_text(full);
+                    }
+                    None => {
+                        ui.label(RichText::new("No date").color(p.faint));
+                    }
+                });
+                if !wide {
+                    ui.end_row();
+                }
+                label(ui, "Priority");
+                ui.horizontal(|ui| listview::ui_priority(ui, t.priority));
+                ui.end_row();
+                if !t.tags.is_empty() {
+                    label(ui, "Tags");
+                    ui.horizontal_wrapped(|ui| listview::ui_tags(ui, &t.tags));
+                    ui.end_row();
+                }
+            });
+        ui.add_space(10.0);
         // ✨ Ask an agent, in the list's project (or one picked here)
         let mapped = self.cfg.repo_for(&t.list.id, &t.space).cloned();
         let open = |r: &PathBuf| repos.iter().any(|(p, _)| p == r);
@@ -1244,14 +1441,6 @@ impl ClickUp {
                 ui.ctx().copy_text(branch.clone());
                 self.copied = Some(Instant::now());
             }
-            if ui.button("Open in ClickUp ↗").clicked() {
-                let url = if t.url.is_empty() {
-                    task_url(&t.id)
-                } else {
-                    t.url.clone()
-                };
-                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-            }
             if let Some(at) = self.copied.filter(|c| c.elapsed() < Duration::from_secs(3)) {
                 ui.label(
                     RichText::new(format!("✔ copied {branch}"))
@@ -1263,6 +1452,7 @@ impl ClickUp {
             }
         });
         ui.add_space(8.0);
+        let mut open_sub: Option<Task> = None;
         egui::ScrollArea::vertical()
             .id_salt(("clickup_detail", id))
             .auto_shrink([false, true])
@@ -1280,390 +1470,148 @@ impl ClickUp {
                         }
                     });
                 for c in &d.checklists {
-                    ui.add_space(10.0);
+                    ui.add_space(14.0);
                     let done = c.items.iter().filter(|i| i.resolved).count();
-                    ui.label(
-                        RichText::new(format!(
-                            "{} ({done}/{})",
-                            c.name.to_uppercase(),
-                            c.items.len()
-                        ))
-                        .small()
-                        .strong()
-                        .color(p.faint),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&c.name).strong().color(p.text_strong));
+                        ui.label(
+                            RichText::new(format!("{done}/{}", c.items.len())).color(p.subtext),
+                        );
+                        listview::ui_progress(ui, done, c.items.len(), 120.0);
+                    });
+                    ui.add_space(2.0);
                     for it in &c.items {
                         ui.horizontal(|ui| {
-                            ui.add_space(it.depth as f32 * 18.0);
+                            ui.set_min_height(24.0);
+                            ui.add_space(4.0 + it.depth as f32 * 20.0);
                             let (rect, _) =
                                 ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
                             paint_check(ui.painter(), rect.center(), it.resolved, false, None, p);
-                            ui.label(RichText::new(&it.name).color(if it.resolved {
-                                p.faint
+                            let text = RichText::new(&it.name);
+                            ui.label(if it.resolved {
+                                text.color(p.faint).strikethrough()
                             } else {
-                                p.text
-                            }));
+                                text.color(p.text)
+                            });
                         });
                     }
                 }
                 if !d.subtasks.is_empty() {
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(format!("SUBTASKS ({})", d.subtasks.len()))
-                            .small()
-                            .strong()
-                            .color(p.faint),
-                    );
+                    ui.add_space(14.0);
+                    let closed = d.subtasks.iter().filter(|s| s.status.finished()).count();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Subtasks").strong().color(p.text_strong));
+                        ui.label(
+                            RichText::new(format!("{closed}/{}", d.subtasks.len()))
+                                .color(p.subtext),
+                        );
+                        listview::ui_progress(ui, closed, d.subtasks.len(), 120.0);
+                    });
+                    ui.add_space(2.0);
                     for s in &d.subtasks {
-                        ui.horizontal(|ui| {
-                            status_pill(ui, &s.status);
-                            ui.label(RichText::new(&s.name).color(p.text));
+                        let bg = ui.painter().add(egui::Shape::Noop);
+                        let inner = ui.horizontal(|ui| {
+                            ui.set_min_height(30.0);
+                            ui.add_space(4.0);
+                            listview::ui_status_icon(ui, &s.status);
+                            ui.label(RichText::new(s.key()).monospace().size(11.0).color(p.faint));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.add_space(6.0);
+                                    if let Some((text, due)) = s.due.and_then(listview::due_of) {
+                                        let c = match due {
+                                            listview::Due::Overdue if !s.status.finished() => p.red,
+                                            _ => p.subtext,
+                                        };
+                                        ui.label(RichText::new(text).small().color(c));
+                                    }
+                                    listview::ui_status(ui, &s.status);
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&s.name).color(p.text),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
+                                    );
+                                },
+                            );
                         });
+                        let rect = inner.response.rect;
+                        let r = ui.interact(
+                            rect,
+                            ui.scope_id().with(("cu_subtask", s.id.as_str())),
+                            egui::Sense::click(),
+                        );
+                        if r.hovered() {
+                            ui.painter()
+                                .set(bg, egui::epaint::RectShape::filled(rect, 6.0, p.hover));
+                        }
+                        if r.on_hover_text("Open the subtask").clicked() {
+                            open_sub = Some(s.clone());
+                        }
                     }
                 }
-                ui.add_space(10.0);
+                ui.add_space(14.0);
                 ui.label(
-                    RichText::new(format!("LATEST COMMENTS ({})", d.comments.len()))
-                        .small()
+                    RichText::new(format!("Comments ({})", d.comments.len()))
                         .strong()
-                        .color(p.faint),
+                        .color(p.text_strong),
                 );
+                if d.comments.is_empty() {
+                    ui.label(RichText::new("No comments yet.").color(p.faint));
+                }
                 for c in d.comments.iter().take(10) {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&c.author).strong().color(p.text_strong));
-                        if let Some(ms) = c.date {
-                            ui.label(RichText::new(ago_ms(ms)).small().color(p.faint));
-                        }
+                    ui.add_space(8.0);
+                    ui.horizontal_top(|ui| {
+                        listview::ui_avatar(ui, &c.author, &c.initials, &c.color, 13.0);
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&c.author).strong().color(p.text_strong));
+                                if let Some(ms) = c.date {
+                                    ui.label(RichText::new(ago_ms(ms)).small().color(p.faint));
+                                }
+                            });
+                            egui::Frame::new()
+                                .fill(p.surface0)
+                                .corner_radius(8.0)
+                                .inner_margin(egui::Margin::symmetric(10, 7))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(&c.text).color(p.text))
+                                            .wrap(),
+                                    );
+                                });
+                        });
                     });
-                    ui.add(egui::Label::new(RichText::new(&c.text).color(p.text)).wrap());
                 }
             });
-    }
-}
-
-fn priority_color(n: u8, p: &theme::Palette) -> Color32 {
-    match n {
-        1 => p.red,
-        2 => p.yellow,
-        3 => p.blue,
-        _ => p.faint,
-    }
-}
-
-pub(super) fn hex(c: &str) -> Option<Color32> {
-    let c = c.strip_prefix('#')?;
-    let c = if c.len() == 3 {
-        c.chars().flat_map(|x| [x, x]).collect::<String>()
-    } else {
-        c.to_string()
-    };
-    if c.len() != 6 {
-        return None;
-    }
-    let v = u32::from_str_radix(&c, 16).ok()?;
-    Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
-}
-
-/// A status colour that reads on this theme (ClickUp's greys are too light on white).
-fn readable(c: Color32, p: &theme::Palette) -> Color32 {
-    let l = (0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32) / 255.0;
-    if !p.dark && l > 0.62 {
-        Color32::from_rgb(
-            (c.r() as f32 * 0.55) as u8,
-            (c.g() as f32 * 0.55) as u8,
-            (c.b() as f32 * 0.55) as u8,
-        )
-    } else if p.dark && l < 0.3 {
-        p.subtext
-    } else {
-        c
-    }
-}
-
-fn status_color(s: &Status, p: &theme::Palette) -> Color32 {
-    readable(hex(&s.color).unwrap_or(p.subtext), p)
-}
-
-fn status_pill(ui: &mut egui::Ui, s: &Status) {
-    if s.name.is_empty() {
-        return;
-    }
-    let p = pal(ui);
-    let c = status_color(s, p);
-    egui::Frame::new()
-        .fill(theme::alpha(c, 0.18))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(6, 1))
-        .show(ui, |ui| {
-            ui.label(RichText::new(s.name.to_uppercase()).small().color(c));
-        });
-}
-
-/// A painted checkbox; `order` = its number in tick order (shown instead of the check mark).
-fn paint_check(
-    painter: &egui::Painter,
-    c: egui::Pos2,
-    on: bool,
-    partly: bool,
-    order: Option<usize>,
-    p: &theme::Palette,
-) {
-    let r = Rect::from_center_size(c, vec2(15.0, 15.0));
-    if on {
-        painter.rect_filled(r, 3.5, p.accent);
-        match order {
-            Some(n) => {
-                painter.text(
-                    c,
-                    egui::Align2::CENTER_CENTER,
-                    n.to_string(),
-                    egui::FontId::proportional(10.0),
-                    p.on_accent,
-                );
+        if let Some(s) = open_sub {
+            if !self.details.contains_key(&s.id) {
+                if self.demo {
+                    // demos read nothing: the subtask as the list knows it
+                    let d = Detail {
+                        task: s.clone(),
+                        ..Default::default()
+                    };
+                    self.details.insert(s.id.clone(), Load::Done(d));
+                } else {
+                    self.load_detail(&s.id);
+                }
             }
-            None => {
-                let s = egui::Stroke::new(1.8, p.on_accent);
-                painter.line_segment([pos2(c.x - 4.0, c.y + 0.2), pos2(c.x - 1.2, c.y + 3.0)], s);
-                painter.line_segment([pos2(c.x - 1.2, c.y + 3.0), pos2(c.x + 4.2, c.y - 3.2)], s);
-            }
-        }
-    } else {
-        painter.rect_stroke(
-            r,
-            3.5,
-            egui::Stroke::new(1.3, p.border_strong),
-            egui::StrokeKind::Inside,
-        );
-        if partly {
-            painter.line_segment(
-                [pos2(c.x - 3.5, c.y), pos2(c.x + 3.5, c.y)],
-                egui::Stroke::new(1.8, p.accent),
-            );
+            self.selected = Some(s.id);
         }
     }
-}
-
-/// "Dec 12" / "today" / "tomorrow", and whether it's overdue.
-fn due_text(ms: i64) -> (String, bool) {
-    use chrono::TimeZone;
-    let Some(due) = chrono::Local.timestamp_millis_opt(ms).single() else {
-        return (String::new(), false);
-    };
-    let today = chrono::Local::now().date_naive();
-    let d = due.date_naive();
-    let days = (d - today).num_days();
-    let text = match days {
-        0 => "today".to_string(),
-        1 => "tomorrow".to_string(),
-        -1 => "yesterday".to_string(),
-        _ => d.format("%b %-d").to_string(),
-    };
-    (text, days < 0)
 }
 
 fn ago_ms(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
         .map(|t| crate::hub::ago(&t.to_rfc3339()))
         .unwrap_or_default()
-}
-
-/// One row of the list (uniform height): the row's response and its checkbox's.
-fn task_row(
-    ui: &mut egui::Ui,
-    t: &Task,
-    order: Option<usize>,
-    numbered: bool,
-) -> (egui::Response, egui::Response) {
-    let p = pal(ui);
-    let (rect, resp) =
-        ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), egui::Sense::click());
-    let check_rect = Rect::from_min_size(rect.min, vec2(34.0, ROW_H));
-    let check = ui.interact(
-        check_rect,
-        ui.scope_id().with(("cu_check", t.id.as_str())),
-        egui::Sense::click(),
-    );
-    if !ui.is_rect_visible(rect) {
-        return (resp, check);
-    }
-    if order.is_some() {
-        ui.painter()
-            .rect_filled(rect, 6.0, theme::alpha(p.accent, 0.10));
-    }
-    if resp.hovered() || check.hovered() {
-        ui.painter().rect_filled(rect, 6.0, p.hover);
-    }
-    let painter = ui.painter_at(rect);
-    let cy = rect.center().y;
-    paint_check(
-        &painter,
-        pos2(rect.left() + 17.0, cy),
-        order.is_some(),
-        false,
-        order.filter(|_| numbered),
-        p,
-    );
-    if t.priority > 0 {
-        painter.circle_filled(
-            pos2(rect.left() + 40.0, cy),
-            3.5,
-            priority_color(t.priority, p),
-        );
-    }
-    painter.text(
-        pos2(rect.left() + 50.0, cy),
-        egui::Align2::LEFT_CENTER,
-        t.key(),
-        egui::FontId::monospace(11.0),
-        p.faint,
-    );
-    // right side, from the edge inwards: due · status · list
-    let small = egui::FontId::proportional(11.5);
-    let mut x = rect.right() - 10.0;
-    if let Some((due, late)) = t.due.map(due_text) {
-        let r = painter.text(
-            pos2(x, cy),
-            egui::Align2::RIGHT_CENTER,
-            &due,
-            small.clone(),
-            if late { p.red } else { p.subtext },
-        );
-        x = r.left() - 10.0;
-    }
-    if !t.status.name.is_empty() {
-        let c = status_color(&t.status, p);
-        let g = painter.layout_no_wrap(
-            t.status.name.to_uppercase(),
-            egui::FontId::proportional(10.0),
-            c,
-        );
-        let w = g.size().x + 12.0;
-        let pill = Rect::from_min_size(pos2(x - w, cy - 8.0), vec2(w, 16.0));
-        painter.rect_filled(pill, 8.0, theme::alpha(c, 0.18));
-        painter.galley(pos2(pill.left() + 6.0, cy - g.size().y / 2.0), g, c);
-        x = pill.left() - 10.0;
-    }
-    if !t.list.name.is_empty() {
-        let name: String = if t.list.name.chars().count() > 22 {
-            format!("{}…", t.list.name.chars().take(21).collect::<String>())
-        } else {
-            t.list.name.clone()
-        };
-        let r = painter.text(
-            pos2(x, cy),
-            egui::Align2::RIGHT_CENTER,
-            name,
-            small,
-            p.faint,
-        );
-        x = r.left() - 12.0;
-    }
-    let left = rect.left() + 138.0;
-    let g = painter.layout(
-        t.name.clone(),
-        egui::FontId::proportional(13.5),
-        p.text_strong,
-        f32::INFINITY,
-    );
-    painter
-        .with_clip_rect(Rect::from_min_max(
-            pos2(left, rect.top()),
-            pos2((x - 4.0).max(left), rect.bottom()),
-        ))
-        .galley(pos2(left, cy - g.size().y / 2.0), g, p.text_strong);
-    let resp = resp.on_hover_text(format!("{} — {}", t.key(), t.name));
-    let check = check.on_hover_text(if order.is_some() {
-        "Untick"
-    } else {
-        "Tick it for the agent"
-    });
-    (resp, check)
-}
-
-const HOME_ROW_H: f32 = 28.0;
-
-/// A compact row for Home's Tasks panel: checkbox · key · name · priority · status.
-fn home_row(
-    ui: &mut egui::Ui,
-    t: &Task,
-    order: Option<usize>,
-    numbered: bool,
-) -> (egui::Response, egui::Response) {
-    let p = pal(ui);
-    let (rect, resp) =
-        ui.allocate_exact_size(vec2(ui.available_width(), HOME_ROW_H), egui::Sense::click());
-    let check_rect = Rect::from_min_size(rect.min, vec2(26.0, HOME_ROW_H));
-    let check = ui.interact(
-        check_rect,
-        ui.scope_id().with(("cu_home_check", t.id.as_str())),
-        egui::Sense::click(),
-    );
-    if !ui.is_rect_visible(rect) {
-        return (resp, check);
-    }
-    if resp.hovered() || check.hovered() {
-        ui.painter().rect_filled(rect, 6.0, p.hover);
-    }
-    let painter = ui.painter_at(rect);
-    let cy = rect.center().y;
-    paint_check(
-        &painter,
-        pos2(rect.left() + 12.0, cy),
-        order.is_some(),
-        false,
-        order.filter(|_| numbered),
-        p,
-    );
-    let mut x = rect.right() - 6.0;
-    if !t.status.name.is_empty() {
-        let r = painter.text(
-            pos2(x, cy),
-            egui::Align2::RIGHT_CENTER,
-            &t.status.name,
-            egui::FontId::proportional(11.0),
-            status_color(&t.status, p),
-        );
-        x = r.left() - 8.0;
-    }
-    if t.priority > 0 && !t.priority_label.is_empty() {
-        let c = priority_color(t.priority, p);
-        let g = painter.layout_no_wrap(
-            t.priority_label.clone(),
-            egui::FontId::proportional(10.5),
-            c,
-        );
-        let w = g.size().x + 10.0;
-        let pill = Rect::from_min_size(pos2(x - w, cy - 8.0), vec2(w, 16.0));
-        painter.rect_filled(pill, 5.0, theme::alpha(c, 0.16));
-        painter.galley(pos2(pill.left() + 5.0, cy - g.size().y / 2.0), g, c);
-        x = pill.left() - 8.0;
-    }
-    let left = rect.left() + 28.0;
-    let mut job = egui::text::LayoutJob::default();
-    job.append(
-        &format!("{}  ", t.key()),
-        0.0,
-        egui::TextFormat::simple(egui::FontId::monospace(10.5), p.faint),
-    );
-    job.append(
-        &t.name,
-        0.0,
-        egui::TextFormat::simple(egui::FontId::proportional(13.0), p.text),
-    );
-    let g = painter.layout_job(job);
-    painter
-        .with_clip_rect(Rect::from_min_max(
-            pos2(left, rect.top()),
-            pos2((x - 4.0).max(left), rect.bottom()),
-        ))
-        .galley(pos2(left, cy - g.size().y / 2.0), g, p.text);
-    let resp = resp.on_hover_text(format!(
-        "{} — {}\nClick to tick · double-click for the details",
-        t.key(),
-        t.name
-    ));
-    (resp, check)
 }
 
 /// Dev only (`FOXGIT_DEMO=clickup[:detail|start|settings]`): made-up tasks, no network.
@@ -1700,30 +1648,62 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
         order,
     };
     let statuses = vec![
-        st("to do", "#d3d3d3", "open", 0),
+        st("to do", "#87909e", "open", 0),
         st("in progress", "#4194f6", "custom", 1),
         st("review", "#a875ff", "custom", 2),
-        st("complete", "#6bc950", "closed", 3),
+        st("ready to test", "#f8ae00", "custom", 3),
+        st("complete", "#6bc950", "closed", 4),
     ];
     for l in ["l1", "l2"] {
         c.statuses.insert(l.into(), Load::Done(statuses.clone()));
     }
+    let person = |id: u64, name: &str, initials: &str, color: &str| Assignee {
+        id,
+        name: name.into(),
+        initials: initials.into(),
+        color: color.into(),
+    };
+    let mali = person(7, "Mali", "M", "#7b68ee");
+    let ann = person(8, "Ann Lee", "AL", "#e8384f");
+    // no initials / colour from ClickUp: both come from the name
+    let krit = person(9, "Krit", "", "");
+    let nok = person(10, "Nok Chai", "NC", "#0f9d9f");
+    let tag = |name: &str, color: &str| Tag {
+        name: name.into(),
+        fg: color.into(),
+        bg: color.into(),
+    };
+    let (bug, backend, frontend) = (
+        tag("bug", "#e8384f"),
+        tag("backend", "#4466ff"),
+        tag("frontend", "#9b59b6"),
+    );
+    let (ui_tag, perf, ux) = (
+        tag("ui", "#f9d900"),
+        tag("performance", "#2ecd6f"),
+        tag("ux", "#ff7fab"),
+    );
     let now = chrono::Utc::now().timestamp_millis();
     let day = 86_400_000;
+    let sprint = ("l1", "Sprint 12");
+    let bugs = ("l2", "Bugs");
     let mk = |id: &str,
               custom: Option<&str>,
               name: &str,
               status: usize,
               prio: u8,
               due: Option<i64>,
-              list: (&str, &str)| Task {
+              list: (&str, &str),
+              people: &[&Assignee],
+              tags: &[&Tag]| Task {
         id: id.into(),
         custom_id: custom.map(String::from),
         name: name.into(),
         status: statuses[status].clone(),
         priority: prio,
         priority_label: ["", "urgent", "high", "normal", "low"][prio as usize].into(),
-        assignees: vec!["Mali".into()],
+        assignees: people.iter().map(|a| (*a).clone()).collect(),
+        tags: tags.iter().map(|t| (*t).clone()).collect(),
         due,
         updated: Some(now),
         url: task_url(id),
@@ -1739,9 +1719,11 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
         team: "9001".into(),
         parent: None,
     };
-    let sprint = ("l1", "Sprint 12");
-    let bugs = ("l2", "Bugs");
-    let tasks = vec![
+    let sub = |mut t: Task, parent: &str| {
+        t.parent = Some(parent.into());
+        t
+    };
+    let mut tasks = vec![
         mk(
             "86c1a2b3d",
             Some("SHOP-142"),
@@ -1750,6 +1732,8 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
             1,
             Some(now - day),
             bugs,
+            &[&mali],
+            &[&bug],
         ),
         mk(
             "86c1a2b3e",
@@ -1757,17 +1741,24 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
             "Rate limit the public API",
             0,
             2,
-            Some(now + 2 * day),
+            Some(now),
             sprint,
+            &[&mali, &krit],
+            &[&backend],
         ),
-        mk(
-            "86c1a2b3f",
-            Some("SHOP-137"),
-            "Show order totals in the user's currency",
-            1,
-            3,
-            Some(now + 5 * day),
-            sprint,
+        sub(
+            mk(
+                "86c1a2b3m",
+                Some("SHOP-140"),
+                "Add a Redis-backed limiter",
+                0,
+                3,
+                Some(now + 2 * day),
+                sprint,
+                &[&krit],
+                &[&backend],
+            ),
+            "86c1a2b3e",
         ),
         mk(
             "86c1a2b3g",
@@ -1777,6 +1768,52 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
             4,
             None,
             sprint,
+            &[&mali],
+            &[&ui_tag],
+        ),
+        mk(
+            "86c1a2b3n",
+            Some("SHOP-145"),
+            "แก้ข้อความแจ้งเตือนเมื่อชำระเงินไม่สำเร็จ",
+            0,
+            3,
+            Some(now + 3 * day),
+            bugs,
+            &[&mali, &nok],
+            &[&ux],
+        ),
+        mk(
+            "86c1a2b3f",
+            Some("SHOP-137"),
+            "[Checkout v2] Show order totals in the user's currency",
+            1,
+            3,
+            Some(now + 5 * day),
+            sprint,
+            &[&mali, &ann, &krit, &nok],
+            &[&frontend],
+        ),
+        mk(
+            "86c1a2b3p",
+            Some("SHOP-148"),
+            "[Checkout v2] Save the cart between devices",
+            1,
+            2,
+            Some(now + day),
+            sprint,
+            &[&mali],
+            &[&frontend, &backend],
+        ),
+        mk(
+            "86c1a2b3q",
+            Some("SHOP-149"),
+            "[Checkout v2] หน้าสรุปคำสั่งซื้อแบบใหม่",
+            1,
+            3,
+            None,
+            sprint,
+            &[&mali, &ann],
+            &[],
         ),
         mk(
             "86c1a2b3h",
@@ -1784,27 +1821,120 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
             "Orders export times out for big shops",
             2,
             2,
-            Some(now + day),
+            Some(now - 3 * day),
             bugs,
+            &[&ann, &mali],
+            &[&bug, &perf, &backend, &ux],
+        ),
+        sub(
+            mk(
+                "86c1a2b3r",
+                Some("SHOP-141"),
+                "Return 429 with Retry-After",
+                2,
+                3,
+                Some(now + day),
+                sprint,
+                &[&mali],
+                &[&backend],
+            ),
+            "86c1a2b3e",
+        ),
+        mk(
+            "86c1a2b3s",
+            Some("SHOP-120"),
+            "Coupon codes are case-sensitive",
+            3,
+            4,
+            Some(now + 10 * day),
+            bugs,
+            &[&nok, &mali],
+            &[&bug],
         ),
         mk(
             "86c1a2b3j",
             None,
             "Flaky test: payments webhook retries",
-            0,
+            3,
             0,
             None,
             bugs,
+            &[&mali],
+            &[],
         ),
     ];
+    if arg == "all" {
+        tasks.push(mk(
+            "86c1a2b3t",
+            Some("SHOP-118"),
+            "Remove the old checkout page",
+            4,
+            3,
+            Some(now - 5 * day),
+            sprint,
+            &[&mali],
+            &[&frontend],
+        ));
+        tasks.push(mk(
+            "86c1a2b3u",
+            Some("SHOP-112"),
+            "แปลหน้าตะกร้าสินค้าเป็นภาษาไทย",
+            4,
+            4,
+            None,
+            sprint,
+            &[&nok, &mali],
+            &[&ux],
+        ));
+        c.filter.status = StatusFilter::All;
+    }
     let q = Query {
         team: "9001".into(),
         assignee: Some(7),
         space: None,
         list: None,
-        include_closed: false,
+        include_closed: arg == "all",
     };
-    let first = tasks[0].clone();
+    let mut first = tasks[0].clone();
+    first.assignees = vec![mali.clone(), ann.clone()];
+    first.tags = vec![bug.clone(), ux.clone()];
+    let subtasks = vec![
+        sub(
+            mk(
+                "86c1a2b3k",
+                Some("SHOP-143"),
+                "Add an empty-cart illustration",
+                0,
+                4,
+                Some(now + 4 * day),
+                bugs,
+                &[&nok],
+                &[&ux],
+            ),
+            &first.id,
+        ),
+        sub(
+            mk(
+                "86c1a2b3v",
+                Some("SHOP-144"),
+                "Write the regression test",
+                4,
+                3,
+                None,
+                bugs,
+                &[&mali],
+                &[],
+            ),
+            &first.id,
+        ),
+    ];
+    let comment = |who: &Assignee, text: &str, hours: i64| Comment {
+        author: who.name.clone(),
+        initials: who.initials.clone(),
+        color: who.color.clone(),
+        text: text.into(),
+        date: Some(now - hours * 3_600_000),
+    };
     c.details.insert(
         first.id.clone(),
         Load::Done(Detail {
@@ -1815,20 +1945,25 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
                 name: "Done when".into(),
                 items: vec![
                     CheckItem { checklist: "cl1".into(), id: "i1".into(), name: "Reproduce it in a test".into(), resolved: true, depth: 0 },
-                    CheckItem { checklist: "cl1".into(), id: "i2".into(), name: "Show the empty-cart message".into(), resolved: false, depth: 0 },
+                    CheckItem { checklist: "cl1".into(), id: "i2".into(), name: "Show the empty-cart message".into(), resolved: true, depth: 0 },
                     CheckItem { checklist: "cl1".into(), id: "i3".into(), name: "Disable the Checkout button".into(), resolved: false, depth: 1 },
-                    CheckItem { checklist: "cl1".into(), id: "i4".into(), name: "Update the changelog".into(), resolved: false, depth: 0 },
+                    CheckItem { checklist: "cl1".into(), id: "i4".into(), name: "อัปเดต changelog".into(), resolved: false, depth: 0 },
+                    CheckItem { checklist: "cl1".into(), id: "i5".into(), name: "Ask Ann to try it on staging".into(), resolved: false, depth: 0 },
                 ],
             }],
-            subtasks: vec![mk("86c1a2b3k", None, "Add an empty-cart illustration", 0, 0, None, bugs)],
+            subtasks,
             comments: vec![
-                Comment { author: "Mali".into(), text: "Taking this one.".into(), date: Some(now - 2 * 3_600_000) },
-                Comment { author: "Ann".into(), text: "Seen in production since Friday's release.".into(), date: Some(now - 20 * 3_600_000) },
+                comment(&mali, "Taking this one.", 2),
+                comment(&ann, "Seen in production since Friday's release — about 40 failed checkouts a day.", 20),
+                comment(&krit, "Probably the totals helper: it divides by the item count.", 26),
             ],
         }),
     );
     c.tasks = Some((q, Instant::now(), Load::Done(tasks)));
     c.refresh_known();
+    if let Some(by) = arg.strip_prefix("by") {
+        c.cfg.group_by = by.to_string();
+    }
     match arg {
         "detail" => c.selected = Some(first.id),
         "start" => {
