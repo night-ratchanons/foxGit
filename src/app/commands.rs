@@ -235,7 +235,7 @@ impl FoxGitApp {
                     self.tabs[i].find.focus();
                 }
             }
-            Cmd::NewWorkspace => self.new_workspace(None, ctx),
+            Cmd::NewWorkspace => self.new_workspace(None),
             Cmd::Actions => {
                 self.tabs[i].view = View::GitHub;
                 let path = self.tabs[i].path.clone();
@@ -427,6 +427,12 @@ impl FoxGitApp {
                     }
                 }
                 "tabs" => self.show_tabs = true,
+                // bell = the notification popup open (with two made-up lines)
+                "bell" => {
+                    self.notify("Pushed main to origin".into(), true);
+                    self.notify("CI failed on main: tests".into(), false);
+                    egui::Popup::open_id(ctx, egui::Id::unique("bell_popup"));
+                }
                 // projects[:remote] = the Projects page (Local / Remote)
                 "projects" => {
                     self.open_launcher();

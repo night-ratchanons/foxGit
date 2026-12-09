@@ -4010,7 +4010,7 @@ impl FoxGitApp {
         }
         // ⌘N (Ctrl+Shift+N): New workspace in the current project
         if crate::shell::new_workspace_key(ctx) && self.dialog.is_none() {
-            self.new_workspace(None, ctx);
+            self.new_workspace(None);
         }
         if palette {
             self.open_palette(ctx);

@@ -176,7 +176,7 @@ pub struct HomeData<'a> {
 
 /// Branches of a project that isn't open, read on a thread.
 type BranchLoad = (
-    Instant,
+    Option<Instant>,
     Option<Receiver<(Vec<String>, String)>>,
     Vec<String>,
     String,
@@ -196,14 +196,10 @@ impl HomeState {
         repo: &std::path::Path,
         ctx: &egui::Context,
     ) -> Option<(Vec<String>, String)> {
-        let e = self.branches.entry(repo.to_path_buf()).or_insert_with(|| {
-            (
-                Instant::now() - Duration::from_secs(3600),
-                None,
-                Vec::new(),
-                String::new(),
-            )
-        });
+        let e = self
+            .branches
+            .entry(repo.to_path_buf())
+            .or_insert_with(|| (None, None, Vec::new(), String::new()));
         if let Some(rx) = &e.1 {
             if let Ok((list, head)) = rx.try_recv() {
                 e.1 = None;
@@ -211,8 +207,8 @@ impl HomeState {
                 e.3 = head;
             }
         }
-        if e.1.is_none() && e.0.elapsed() > Duration::from_secs(30) {
-            e.0 = Instant::now();
+        if e.1.is_none() && e.0.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+            e.0 = Some(Instant::now());
             let (tx, rx) = channel();
             let (dir, ctx) = (repo.to_path_buf(), ctx.clone());
             std::thread::spawn(move || {

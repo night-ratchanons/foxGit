@@ -145,20 +145,38 @@ impl FoxGitApp {
     }
 
     /// New workspace: the New chat dialog for a project (the current one by default).
-    pub(super) fn new_workspace(&mut self, repo: Option<PathBuf>, ctx: &egui::Context) {
-        if let Some(r) = repo {
-            if self.tab_of(&r).is_none() {
-                return;
+    /// The page stays as it is under the dialog; the chat opens when it starts.
+    pub(super) fn new_workspace(&mut self, repo: Option<PathBuf>) {
+        let i = match repo {
+            Some(r) => match self.tabs.iter().position(|t| model::same(&t.path, &r)) {
+                Some(i) => Some(i),
+                None => {
+                    // not open yet: open it (Home stays on screen)
+                    let home = self.show_home;
+                    self.open_repo(&r);
+                    self.show_home = home;
+                    self.tabs.iter().position(|t| model::same(&t.path, &r))
+                }
+            },
+            None => (!self.tabs.is_empty()).then_some(self.active),
+        };
+        let Some(i) = i else {
+            if self.tabs.is_empty() {
+                self.notify("Open a project first".into(), false);
             }
-        }
-        if self.tabs.is_empty() {
-            self.notify("Open a project first".into(), false);
+            return;
+        };
+        if self.tabs[i].repo.is_head_unborn() {
+            self.notify(
+                "Make a first commit before starting an agent — it works on a copy of your branch"
+                    .into(),
+                false,
+            );
             return;
         }
-        let i = self.active;
-        self.select_tab(i);
-        self.tabs[i].view = View::Agents;
-        self.apply_actions(vec![Action::NewAgentTask(String::new())], ctx);
+        let base = self.base_of(i);
+        let (path, name) = (self.tabs[i].path.clone(), self.tabs[i].name.clone());
+        self.agents.open_new(&path, &name, &base, "");
     }
 
     /// Branch the chat starts from: the current branch (or commit when detached).
@@ -276,7 +294,7 @@ impl FoxGitApp {
                 SideEvent::BoardOf(p) => self.go_board(false, Some(&p), &ctx),
                 SideEvent::Main(p) => self.go_main(&p, &ctx),
                 SideEvent::Chat(p, id) => self.go_chat(&p, id, &ctx),
-                SideEvent::New(p) => self.new_workspace(p, &ctx),
+                SideEvent::New(p) => self.new_workspace(p),
                 SideEvent::Close(p) => {
                     if let Some(i) = self.tabs.iter().position(|t| model::same(&t.path, &p)) {
                         self.close_tab(i);
