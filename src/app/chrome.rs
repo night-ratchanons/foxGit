@@ -776,7 +776,14 @@ impl FoxGitApp {
                 ui.add_space(8.0);
                 // account
                 let login = self.github.login().map(String::from);
-                let r = nav::rail_avatar(ui, login.as_deref(), self.github.has_problem());
+                let wide = self.nav.rail_wide;
+                let account = login.clone().unwrap_or_else(|| "Connect GitHub".into());
+                let r = nav::rail_avatar(
+                    ui,
+                    login.as_deref(),
+                    self.github.has_problem(),
+                    wide.then_some(account.as_str()),
+                );
                 let r = r.on_hover_text(match &login {
                     Some(l) => format!("GitHub: {l}"),
                     None => "Connect a GitHub account".into(),
@@ -798,9 +805,17 @@ impl FoxGitApp {
                         });
                 }
                 // settings
-                if nav::rail_icon(ui, "⚙", 0, self.settings.open)
-                    .on_hover_text(format!("Settings   {}", theme::shortcut(",")))
-                    .clicked()
+                let settings_label = format!("Settings   {}", theme::shortcut(","));
+                if nav::rail_icon(
+                    ui,
+                    "settings",
+                    "⚙",
+                    wide.then_some(settings_label.as_str()),
+                    0,
+                    self.settings.open,
+                )
+                .on_hover_text(format!("Settings   {}", theme::shortcut(",")))
+                .clicked()
                 {
                     self.settings.open = !self.settings.open;
                 }
@@ -808,12 +823,19 @@ impl FoxGitApp {
                 let reviews = self.inbox.review_count();
                 let popup_id = egui::Id::unique("bell_popup");
                 let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-                let bell = nav::rail_icon(ui, "🔔", reviews + self.shell.unread, open)
-                    .on_hover_text(if reviews > 0 {
-                        format!("{reviews} pull request(s) wait for your review · notifications")
-                    } else {
-                        "Notifications".to_string()
-                    });
+                let bell = nav::rail_icon(
+                    ui,
+                    "bell",
+                    "🔔",
+                    wide.then_some("Notifications"),
+                    reviews + self.shell.unread,
+                    open,
+                )
+                .on_hover_text(if reviews > 0 {
+                    format!("{reviews} pull request(s) wait for your review · notifications")
+                } else {
+                    "Notifications".to_string()
+                });
                 let mut inbox = false;
                 egui::Popup::menu(&bell)
                     .id(popup_id)

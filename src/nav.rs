@@ -681,16 +681,88 @@ fn paint_project_with(
     }
 }
 
-/// An icon at the rail's bottom (🔔, ⚙): 16 pt, a count pill when `badge` > 0.
-pub fn rail_icon(ui: &mut egui::Ui, icon: &str, badge: usize, active: bool) -> Response {
+/// A row at the rail's bottom: centred in the icons-only rail, or at the squares' column with
+/// `label` to its right when names show (the hover area is then the whole row). Its id comes
+/// from `key` (auto ids collided with the next row's and made clicks miss).
+fn bottom_slot(
+    ui: &mut egui::Ui,
+    key: &str,
+    h: f32,
+    icon_w: f32,
+    label: Option<&str>,
+) -> (Response, Rect, Rect) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    let (icon, hit) = match label {
+        Some(_) => {
+            let icon = Rect::from_center_size(
+                pos2(row.left() + RAIL_W / 2.0, row.center().y),
+                vec2(icon_w, h),
+            );
+            let hit = Rect::from_min_max(
+                pos2(row.left() + 6.0, row.top()),
+                pos2(row.right() - 8.0, row.bottom()),
+            );
+            (icon, hit)
+        }
+        None => {
+            let icon = Rect::from_center_size(row.center(), vec2(icon_w, h));
+            (icon, icon)
+        }
+    };
+    let r = ui
+        .interact(
+            hit,
+            egui::Id::unique(("nav_rail_bottom", key)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    (r, icon, hit)
+}
+
+/// The label of a wide bottom row.
+fn bottom_label(ui: &egui::Ui, icon: Rect, hit: Rect, label: &str, color: Color32) {
+    let painter = ui.painter();
+    let x = icon.center().x + RAIL_W / 2.0 - 6.0;
+    let g = ellipsized(
+        painter,
+        label,
+        FontId::proportional(13.0),
+        color,
+        hit.right() - x - 6.0,
+    );
+    painter.galley(pos2(x, icon.center().y - g.size().y / 2.0), g, color);
+}
+
+/// An icon at the rail's bottom (🔔, ⚙): 16 pt, a count pill when `badge` > 0; `label` when the
+/// rail shows names.
+pub fn rail_icon(
+    ui: &mut egui::Ui,
+    key: &str,
+    icon: &str,
+    label: Option<&str>,
+    badge: usize,
+    active: bool,
+) -> Response {
     let p = pal(ui);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
-    let rect = Rect::from_center_size(row.center(), vec2(36.0, 32.0));
-    let r = ui.interact(rect, ui.next_auto_id(), Sense::click());
+    let (r, rect, hit) = bottom_slot(ui, key, 32.0, 36.0, label);
     let painter = ui.painter();
     if r.hovered() || active {
-        painter.rect_filled(rect, 8.0, p.hover);
+        painter.rect_filled(hit, 8.0, p.hover);
     }
+    if let Some(l) = label {
+        bottom_label(
+            ui,
+            rect,
+            hit,
+            l,
+            if r.hovered() || active {
+                p.text
+            } else {
+                p.subtext
+            },
+        );
+    }
+    let painter = ui.painter();
     painter.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -722,15 +794,31 @@ pub fn rail_icon(ui: &mut egui::Ui, icon: &str, badge: usize, active: bool) -> R
     r
 }
 
-/// The avatar at the rail's bottom (30 pt circle); `login` None = signed out.
-pub fn rail_avatar(ui: &mut egui::Ui, login: Option<&str>, problem: bool) -> Response {
+/// The avatar at the rail's bottom (30 pt circle); `login` None = signed out; `label` (the
+/// account) next to it when the rail shows names.
+pub fn rail_avatar(
+    ui: &mut egui::Ui,
+    login: Option<&str>,
+    problem: bool,
+    label: Option<&str>,
+) -> Response {
     let p = pal(ui);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-    let c = row.center();
-    let rect = Rect::from_center_size(c, vec2(34.0, 34.0));
-    let r = ui.interact(rect, ui.next_auto_id(), Sense::click());
+    let (r, rect, hit) = bottom_slot(ui, "avatar", 36.0, 34.0, label);
+    let c = rect.center();
+    if let Some(l) = label {
+        if r.hovered() {
+            ui.painter().rect_filled(hit, 8.0, p.hover);
+        }
+        bottom_label(
+            ui,
+            rect,
+            hit,
+            l,
+            if r.hovered() { p.text } else { p.subtext },
+        );
+    }
     let painter = ui.painter();
-    if r.hovered() {
+    if r.hovered() && label.is_none() {
         painter.circle_filled(c, 17.5, p.hover);
     }
     match login {
