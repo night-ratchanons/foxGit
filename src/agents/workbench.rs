@@ -1077,3 +1077,177 @@ pub(super) fn button_width(ui: &egui::Ui, text: &str, kind: Btn) -> f32 {
 /// Dev only: the workbench demos (`FOXGIT_DEMO=agentsfake:workbench|review` …).
 #[cfg(debug_assertions)]
 pub(super) mod demo;
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Extra, Msg, Runner};
+    use super::*;
+    use std::collections::VecDeque;
+
+    /// A chat whose turn "runs" (a runner nobody feeds: no agent process, messages queue).
+    fn running_chat(ctx: &egui::Context) -> (Agents, u64) {
+        let mut a = Agents::new(
+            ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            Vec::new(),
+        );
+        let (tx, rx) = std::sync::mpsc::channel::<Msg>();
+        std::mem::forget(tx);
+        let t = Task {
+            id: 1,
+            kind: AgentKind::Claude,
+            title: "Add pagination".into(),
+            repo: PathBuf::new(),
+            worktree: PathBuf::from("/nonexistent/foxgit-wb-test"),
+            branch: "agent/x".into(),
+            base: "main".into(),
+            run_commands: true,
+            status: Status::Running,
+            session: None,
+            log: vec![
+                Line::new(Role::You, "Add pagination".into()),
+                Line::new(Role::Tool, "Read src/orders.rs".into()),
+                Line::new(Role::Tool, "Edit src/orders.rs".into()),
+            ],
+            cost: 0.0,
+            changes: (0, 0),
+            worktree_ready: false,
+            queue: VecDeque::new(),
+            input: String::new(),
+            started: Some(Instant::now()),
+            runner: Some(Runner {
+                rx,
+                child: std::sync::Arc::new(std::sync::Mutex::new(None)),
+                got_result: false,
+            }),
+            pane: Pane::Chat,
+            run: crate::runner::RunPanel::embedded(Vec::new()),
+            model: String::new(),
+            plan: false,
+            profile: None,
+            envs: Vec::new(),
+            group: None,
+            review: Default::default(),
+            renaming: None,
+            mode: StartMode::Chat,
+            launch: None,
+            creating: None,
+            x: Extra::default(),
+        };
+        a.tasks.push(t);
+        (a, 1)
+    }
+
+    fn frame(ctx: &egui::Context, a: &mut Agents, id: u64, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            events,
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 760.0))),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| {
+            let _ = a.task_view(ui, id);
+        });
+        out.drop_without_applying_deltas();
+    }
+
+    fn key(k: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// Real frames with real key events: ⌘L, the `/` and `@` menus, Enter queues while the
+    /// agent works, Esc closes a menu before it stops anything, ⌘B / ⌘⌥3, Esc stops.
+    #[test]
+    fn composer_menus_queue_and_shortcuts_drive_a_real_frame() {
+        let ctx = egui::Context::default();
+        let (mut a, id) = running_chat(&ctx);
+        let input = |a: &Agents| a.tasks[0].input.clone();
+        frame(
+            &ctx,
+            &mut a,
+            id,
+            vec![key(egui::Key::L, egui::Modifiers::COMMAND)],
+        );
+        frame(&ctx, &mut a, id, vec![]);
+        assert!(
+            ctx.memory(|m| m.has_focus(input_id(id))),
+            "⌘L focuses the composer"
+        );
+        // "/" opens the snippets; Enter puts the highlighted one in
+        frame(&ctx, &mut a, id, vec![egui::Event::Text("/runfix".into())]);
+        assert_eq!(input(&a), "/runfix");
+        assert!(composer::menu_open(&ctx, &a.tasks[0]), "the snippet menu");
+        frame(
+            &ctx,
+            &mut a,
+            id,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        frame(&ctx, &mut a, id, vec![]);
+        assert!(
+            input(&a).starts_with("Run the project's test suite"),
+            "{}",
+            input(&a)
+        );
+        // Esc with a menu open closes it and doesn't stop the agent
+        frame(&ctx, &mut a, id, vec![egui::Event::Text(" @".into())]);
+        assert!(composer::menu_open(&ctx, &a.tasks[0]), "the file menu");
+        frame(
+            &ctx,
+            &mut a,
+            id,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(a.tasks[0].runner.is_some() && a.tasks[0].status == Status::Running);
+        assert!(!composer::menu_open(&ctx, &a.tasks[0]));
+        // Enter sends — while the agent works the message is queued
+        frame(
+            &ctx,
+            &mut a,
+            id,
+            vec![key(egui::Key::L, egui::Modifiers::COMMAND)],
+        );
+        frame(
+            &ctx,
+            &mut a,
+            id,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        let t = &a.tasks[0];
+        assert_eq!(t.queue.len(), 1, "queued behind the running turn");
+        assert!(t.input.is_empty());
+        assert!(t.log.last().unwrap().text.contains("(queued"));
+        // ⌘B hides the inspector, ⌘⌥3 shows it on Steps
+        assert!(prefs(&ctx).open);
+        frame(
+            &ctx,
+            &mut a,
+            id,
+            vec![key(egui::Key::B, egui::Modifiers::COMMAND)],
+        );
+        assert!(!prefs(&ctx).open, "⌘B hides it");
+        let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+        frame(&ctx, &mut a, id, vec![key(egui::Key::Num3, cmd_alt)]);
+        assert!(prefs(&ctx).open && prefs(&ctx).tab == Tab::Steps);
+        // Esc with nothing focused stops the turn and drops the queue
+        ctx.memory_mut(|m| m.surrender_focus(input_id(id)));
+        frame(
+            &ctx,
+            &mut a,
+            id,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        let t = &a.tasks[0];
+        assert_eq!(t.status, Status::Stopped);
+        assert!(t.queue.is_empty());
+    }
+}

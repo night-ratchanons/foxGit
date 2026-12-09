@@ -216,6 +216,17 @@ fn card_body(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
             t.x.wb.menu_closed = None;
         }
     }
+    // with a menu open, Esc closes it: keep the keyboard here (egui would drop the focus on Esc
+    // before anyone sees the key, and the chat's Esc would stop the agent)
+    if r.has_focus() {
+        let filter = egui::EventFilter {
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            tab: false,
+            escape: menu(t).is_some(),
+        };
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+    }
     if std::mem::take(&mut t.x.wb.focus_input) {
         r.request_focus();
         cursor_to_end(&ctx, id, &t.input);
