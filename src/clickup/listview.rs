@@ -11,6 +11,7 @@
 //! The painters take their colours from `theme::pal`; ClickUp's own colours (statuses, tags,
 //! people) fill pills with a text colour that reads on them (`on_fill`).
 
+use super::watch::AlertKind;
 use super::{Assignee, ChatState, InChat, Status, Tag, Task};
 use crate::theme::{self, Palette};
 use eframe::egui;
@@ -1020,6 +1021,8 @@ pub struct RowLook<'a> {
     pub depth: u8,
     /// The agent chat working on it (a chip after the name, no checkbox).
     pub busy: Option<&'a InChat>,
+    /// New / reopened / assigned to you in a watched List, not seen yet (an orange chip).
+    pub alert: Option<AlertKind>,
 }
 
 /// One task of the list: the row's response (click = open) and its checkbox's (tick).
@@ -1104,6 +1107,35 @@ fn paint_chat_chip(
     painter.rect_filled(r, 10.0, theme::alpha(color, 0.14));
     paint_chat_mark(ui, painter, pos2(r.left() + 10.0, cy), c.state, 3.5, p);
     painter.galley(pos2(r.left() + 18.0, cy - g.size().y / 2.0), g, color);
+    r
+}
+
+/// Width of [`paint_alert_chip`].
+fn alert_chip_width(painter: &egui::Painter, k: AlertKind) -> f32 {
+    painter
+        .layout_job(theme::weighted_job(
+            k.label(),
+            11.0,
+            theme::SEMIBOLD,
+            Color32::WHITE,
+        ))
+        .size()
+        .x
+        + 26.0
+}
+
+/// "● New" in orange, from `x` (left), centred on `cy`.
+fn paint_alert_chip(painter: &egui::Painter, x: f32, cy: f32, k: AlertKind, p: &Palette) -> Rect {
+    let g = painter.layout_job(theme::weighted_job(
+        k.label(),
+        11.0,
+        theme::SEMIBOLD,
+        p.orange,
+    ));
+    let r = Rect::from_min_size(pos2(x, cy - 10.0), vec2(g.size().x + 26.0, 20.0));
+    painter.rect_filled(r, 10.0, theme::alpha(p.orange, 0.14));
+    painter.circle_filled(pos2(r.left() + 10.0, cy), 3.5, p.orange);
+    painter.galley(pos2(r.left() + 18.0, cy - g.size().y / 2.0), g, p.orange);
     r
 }
 
@@ -1242,6 +1274,12 @@ fn paint_task(
     if chip_w > 0.0 {
         extras += chip_w + gap;
     }
+    // a task in a chat shows the chat; otherwise what happened to it
+    let alert = look.alert.filter(|_| look.busy.is_none());
+    let alert_w = alert.map_or(0.0, |k| alert_chip_width(&painter, k));
+    if alert_w > 0.0 {
+        extras += alert_w + gap;
+    }
     let avail = name_right - name_left;
     let name_max = if extras > 0.0 {
         (avail - extras - 4.0).max(avail * 0.55)
@@ -1263,6 +1301,12 @@ fn paint_task(
         if ex + chip_w <= name_right + 4.0 {
             chip = Some(paint_chat_chip(ui, &painter, ex, cy, c, p));
             ex += chip_w + gap;
+        }
+    }
+    if let Some(k) = alert {
+        if ex + alert_w <= name_right + 4.0 {
+            paint_alert_chip(&painter, ex, cy, k, p);
+            ex += alert_w + gap;
         }
     }
     for tg in &shown_tags {
@@ -1361,6 +1405,7 @@ pub fn compact_row(
     order: Option<usize>,
     numbered: bool,
     busy: Option<&InChat>,
+    alert: Option<AlertKind>,
     id: egui::Id,
 ) -> (egui::Response, egui::Response, Option<egui::Response>) {
     let p = theme::pal(ui);
@@ -1398,6 +1443,10 @@ pub fn compact_row(
         if let Some(c) = busy {
             let w = chat_chip_width(&painter, c, p);
             chip_rect = Some(paint_chat_chip(ui, &painter, x - w, cy, c, p));
+            x -= w + 8.0;
+        } else if let Some(k) = alert {
+            let w = alert_chip_width(&painter, k);
+            paint_alert_chip(&painter, x - w, cy, k, p);
             x -= w + 8.0;
         }
         if let Some((text, due)) = t.due.and_then(due_of) {

@@ -84,6 +84,7 @@ pub fn tone(p: &theme::Palette, t: Tone) -> Color32 {
         Tone::Yellow => p.yellow,
         Tone::Green => p.green,
         Tone::Red => p.red,
+        Tone::Orange => p.orange,
     }
 }
 
@@ -104,11 +105,15 @@ pub struct RailProject {
     pub needs: usize,
     /// Its run panel has a live process (green dot).
     pub running: bool,
+    /// New / reopened tasks in the ClickUp Lists it watches (orange dot).
+    pub fresh: bool,
     pub active: bool,
 }
 
 pub struct RailData<'a> {
     pub home_on: bool,
+    /// Unseen ClickUp alerts anywhere (an orange dot on ⌂ while Home isn't shown).
+    pub home_fresh: bool,
     /// The Projects pages (open / clone) are showing.
     pub add_on: bool,
     pub projects: &'a [RailProject],
@@ -168,6 +173,9 @@ pub fn rail_projects(ui: &mut egui::Ui, d: &RailData<'_>) -> Vec<RailEvent> {
             hover,
         },
     );
+    if d.home_fresh && !d.home_on {
+        paint_fresh_dot(ui.painter(), sq, p);
+    }
     let home_sub = format!("every project · {}", theme::shortcut("Shift+H"));
     if wide {
         paint_row_label(ui, sq, r.rect, "Home", &home_sub, d.home_on);
@@ -610,6 +618,13 @@ fn paint_square_with(painter: &egui::Painter, ui: &egui::Ui, rect: Rect, l: Squa
     }
 }
 
+/// The orange dot at a square's top-left: something new in watched ClickUp Lists.
+fn paint_fresh_dot(painter: &egui::Painter, sq: Rect, p: &theme::Palette) {
+    let c = pos2(sq.left() + 3.0, sq.top() + 3.0);
+    painter.circle_filled(c, 7.0, p.rail);
+    painter.circle_filled(c, 5.0, p.orange);
+}
+
 /// The white bar at the rail's left edge next to the selected square.
 fn paint_active_bar(ui: &egui::Ui, sq: Rect) {
     let p = pal(ui);
@@ -665,6 +680,9 @@ fn paint_project_with(
         let c = pos2(rect.right() - 3.0, rect.top() + 3.0);
         painter.circle_filled(c, 7.0, p.rail);
         painter.circle_filled(c, 5.0, p.green);
+    }
+    if pr.fresh {
+        paint_fresh_dot(painter, rect, p);
     }
     if pr.needs > 0 {
         let t = if pr.needs > 9 {

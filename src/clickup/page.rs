@@ -203,8 +203,9 @@ impl ClickUp {
                         let order = self.ticked.iter().position(|x| x == &t.id).map(|i| i + 1);
                         let id = ui.scope_id().with(("cu_home_row", t.id.as_str()));
                         let busy = self.in_chat.get(&t.id).cloned();
+                        let alert = self.alert_of(&t.id).map(|a| a.kind);
                         let (row, check, chip) =
-                            listview::compact_row(ui, t, order, numbered, busy.as_ref(), id);
+                            listview::compact_row(ui, t, order, numbered, busy.as_ref(), alert, id);
                         if let (Some(c), Some(b)) = (chip.filter(|r| r.clicked()), &busy) {
                             let _ = c;
                             self.events.push(Event::OpenChat {
@@ -219,6 +220,7 @@ impl ClickUp {
                             if !self.details.contains_key(&t.id) && !self.demo {
                                 self.load_detail(&t.id);
                             }
+                            self.seen(&t.id);
                             self.selected = Some(t.id.clone());
                             open_page = true;
                         }
@@ -391,6 +393,92 @@ impl ClickUp {
         out
     }
 
+    /// 🔔 Watch: the Lists FoxLayers keeps an eye on (new / reopened / assigned tasks).
+    fn watch_button(&mut self, ui: &mut egui::Ui) {
+        let n = self.cfg.watch.lists.len();
+        let label = match n {
+            0 => "Watch".to_string(),
+            n => format!("Watching {n}"),
+        };
+        let kind = if n > 0 {
+            crate::look::Kind::Link
+        } else {
+            crate::look::Kind::Secondary
+        };
+        let r = crate::look::button(ui, "bell", &label, kind, true, true).on_hover_text(
+            "Watch Lists: a notification and an orange dot for new tasks, reopened ones and tasks assigned to you",
+        );
+        egui::Popup::menu(&r)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.watch_menu(ui));
+    }
+
+    /// The watched Lists as checkboxes (every List read so far, by space) and the options —
+    /// the 🔔 menu and Settings.
+    pub(super) fn watch_menu(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        ui.set_min_width(300.0);
+        ui.label(RichText::new("Watch Lists").strong().color(p.text_strong));
+        ui.label(
+            RichText::new(format!(
+                "Checked every {} minutes while FoxLayers is open: new tasks, reopened ones and tasks assigned to you get a notification and an orange dot.",
+                super::watch::EVERY_SECS / 60
+            ))
+            .small()
+            .color(p.subtext),
+        );
+        ui.add_space(4.0);
+        // every List read so far, by space; watched ones first even when their space isn't read
+        let mut rows: Vec<(String, String, String)> = Vec::new();
+        for l in &self.cfg.watch.lists {
+            rows.push((String::new(), l.id.clone(), l.name.clone()));
+        }
+        let spaces: Vec<(String, String)> = match self.team().and_then(|t| self.spaces.get(&t.id)) {
+            Some(Load::Done(v)) => v.iter().map(|s| (s.id.clone(), s.name.clone())).collect(),
+            _ => Vec::new(),
+        };
+        for (sid, sname) in &spaces {
+            if let Some(Load::Done(ls)) = self.lists.get(sid) {
+                for l in ls {
+                    if !rows.iter().any(|r| r.1 == l.id) {
+                        rows.push((sname.clone(), l.id.clone(), l.name.clone()));
+                    }
+                }
+            }
+        }
+        if rows.is_empty() {
+            ui.label(
+                RichText::new("Pick a space in the filters first — its Lists show up here.")
+                    .small()
+                    .color(p.faint),
+            );
+        }
+        let mut change: Option<(String, String, bool)> = None;
+        egui::ScrollArea::vertical()
+            .max_height(260.0)
+            .show(ui, |ui| {
+                let mut last_space = None;
+                for (space, id, name) in &rows {
+                    if !space.is_empty() && last_space != Some(space) {
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(space).small().color(p.faint));
+                        last_space = Some(space);
+                    }
+                    let mut on = self.cfg.watch.watches(id);
+                    if ui.checkbox(&mut on, name).changed() {
+                        change = Some((id.clone(), name.clone(), on));
+                    }
+                }
+            });
+        if let Some((id, name, on)) = change {
+            self.set_watch(&id, &name, on);
+        }
+        ui.separator();
+        ui.checkbox(&mut self.cfg.watch.mine_only, "Only tasks assigned to me");
+        ui.checkbox(&mut self.cfg.watch.system, "System notifications too")
+            .on_hover_text("Off: only the bell and the orange dots");
+    }
+
     fn toggle(&mut self, id: &str) {
         match self.ticked.iter().position(|x| x == id) {
             Some(i) => {
@@ -398,7 +486,10 @@ impl ClickUp {
             }
             // a task an agent already works on can't be handed out twice
             None if self.in_chat.contains_key(id) => {}
-            None => self.ticked.push(id.to_string()),
+            None => {
+                self.ticked.push(id.to_string());
+                self.seen(id);
+            }
         }
     }
 
@@ -549,6 +640,7 @@ impl ClickUp {
                         self.load_list(q);
                     }
                 }
+                self.watch_button(ui);
                 if let Some(u) = self.me.done() {
                     ui.label(RichText::new(&u.name).small().color(p.faint));
                 }
@@ -601,6 +693,41 @@ impl ClickUp {
                 format!(" · {} ticked", self.ticked.len())
             };
             ui.label(RichText::new(format!("{shown}{ticked}")).color(p.subtext));
+            // what happened in the watched Lists since you last looked
+            let project = self.project.clone();
+            let n_alerts = self.alert_count(project.as_deref());
+            if n_alerts > 0 {
+                ui.add_space(6.0);
+                let text = if n_alerts == 1 {
+                    "1 to look at".to_string()
+                } else {
+                    format!("{n_alerts} to look at")
+                };
+                if theme::status_chip(ui, &text, p.orange)
+                    .on_hover_text(
+                        "New, reopened or newly assigned to you in the Lists you watch — open a task (or click here) to mark it seen",
+                    )
+                    .clicked()
+                {
+                    let ids: Vec<String> = self
+                        .cfg
+                        .watch
+                        .alerts
+                        .iter()
+                        .filter(|a| {
+                            project.as_deref().is_none_or(|r| {
+                                self.cfg
+                                    .repo_for(&a.list_id, &a.space)
+                                    .is_some_and(|x| crate::shell::model::same(x, r))
+                            })
+                        })
+                        .map(|a| a.task.clone())
+                        .collect();
+                    for id in ids {
+                        self.seen(&id);
+                    }
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let narrow = ui.available_width() < 420.0;
                 ui.add(
@@ -755,6 +882,7 @@ impl ClickUp {
                                     numbered,
                                     depth,
                                     busy: busy.as_ref(),
+                                    alert: self.alert_of(&t.id).map(|a| a.kind),
                                 };
                                 let id = ui.scope_id().with(("cu_task", &g.key, t.id.as_str()));
                                 let (row, check, chip) = listview::task_row(ui, t, &look, id);
@@ -807,6 +935,7 @@ impl ClickUp {
             if !self.details.contains_key(&id) && !self.demo {
                 self.load_detail(&id);
             }
+            self.seen(&id);
             self.selected = Some(id);
         }
     }
@@ -2026,6 +2155,7 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
         tags: tags.iter().map(|t| (*t).clone()).collect(),
         due,
         updated: Some(now),
+        created: Some(now),
         url: task_url(id),
         list: Place {
             id: list.0.into(),

@@ -6,6 +6,15 @@ into the GitHub Release notes.
 ## [Unreleased]
 
 ### New
+- **ClickUp: watch Lists and hear about new work right away.** 🔔 **Watch** on the ClickUp page
+  (or Settings → ClickUp) picks the Lists to keep an eye on — optionally only tasks assigned to
+  you. Every two minutes while FoxLayers is open it asks ClickUp what changed and tells you
+  about **new tasks**, **reopened** ones (back from done / closed, or into a "Re-open" status)
+  and tasks **newly assigned to you**: a system notification, a line under the 🔔, an **orange
+  dot** on the project's square in the rail (and on ⌂ Home), an orange count on Home → ClickUp
+  and on the project's Tasks, and an orange **New / Reopened / Assigned to you** chip on the
+  task's row until you open or tick it ("n to look at" marks them all seen). The first look at a
+  List only learns its tasks, so watching one doesn't flood you.
 - **ClickUp: tasks an agent already has say so.** A task in an agent chat shows where it is on
   its row — **● Agent working** (turning), **Queued · 2 of 3** (one by one), **Needs you**,
   **Ready for review** — instead of its checkbox, so it can't be ticked and started twice; click

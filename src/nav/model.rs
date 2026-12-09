@@ -337,6 +337,8 @@ pub enum Tone {
     Yellow,
     Green,
     Red,
+    /// New things in watched ClickUp Lists.
+    Orange,
 }
 
 pub type Summary = Vec<(String, Tone)>;
@@ -403,13 +405,19 @@ pub fn tasks_summary(
     clickup: Option<usize>,
     github: Option<usize>,
     linear: Option<usize>,
+    alerts: usize,
 ) -> Summary {
-    [("CU", clickup), ("GH", github), ("LIN", linear)]
-        .into_iter()
-        .filter_map(|(k, n)| {
-            n.filter(|n| *n > 0)
-                .map(|n| (format!("{k} {n}"), Tone::Faint))
-        })
+    // new / reopened tasks in watched Lists come first, in orange
+    let new = (alerts > 0).then(|| (format!("● {alerts} new"), Tone::Orange));
+    new.into_iter()
+        .chain(
+            [("CU", clickup), ("GH", github), ("LIN", linear)]
+                .into_iter()
+                .filter_map(|(k, n)| {
+                    n.filter(|n| *n > 0)
+                        .map(|n| (format!("{k} {n}"), Tone::Faint))
+                }),
+        )
         .collect()
 }
 
@@ -727,9 +735,10 @@ mod tests {
         assert_eq!(github_summary(None, Some(CiState::Failing))[0].1, Tone::Red);
         assert_eq!(t(github_summary(Some(0), None)), "");
         assert_eq!(t(code_summary(Some("dev"))), "● dev");
-        assert_eq!(t(tasks_summary(Some(6), None, Some(0))), "CU 6");
+        assert_eq!(t(tasks_summary(Some(6), None, Some(0), 0)), "CU 6");
+        assert_eq!(t(tasks_summary(Some(6), None, None, 2)), "● 2 new · CU 6");
         assert_eq!(
-            t(tasks_summary(Some(6), Some(2), Some(1))),
+            t(tasks_summary(Some(6), Some(2), Some(1), 0)),
             "CU 6 · GH 2 · LIN 1"
         );
     }

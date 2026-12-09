@@ -712,12 +712,14 @@ impl FoxGitApp {
                     color,
                     needs,
                     running: t.run.sessions().iter().any(|s| s.alive),
+                    fresh: self.clickup.alert_count(Some(&t.path)) > 0,
                     active,
                 }
             })
             .collect();
         let d = nav::RailData {
             home_on: matches!(place, Place::Home(_)),
+            home_fresh: self.clickup.alert_count(None) > 0,
             add_on: place == Place::Projects,
             projects: &projects,
             wide: self.nav.rail_wide,
@@ -1142,7 +1144,7 @@ impl FoxGitApp {
             }
             Group::Tasks => {
                 let (cu, gh) = self.task_counts(&path);
-                nm::tasks_summary(cu, gh, None)
+                nm::tasks_summary(cu, gh, None, self.clickup.alert_count(Some(&path)))
             }
         };
         if g != Group::ALL[0] {
@@ -1500,10 +1502,18 @@ impl FoxGitApp {
                         continue;
                     }
                     let t = n.map(|n| n.to_string()).unwrap_or_default();
+                    let new = if s == Source::ClickUp {
+                        self.clickup.alert_count(Some(&path))
+                    } else {
+                        0
+                    };
+                    let fresh = format!("{new} new");
                     let r = nav::sub_item(
                         ui,
                         label,
-                        if t.is_empty() || t == "0" {
+                        if new > 0 {
+                            Right::Pill(&fresh, p.orange)
+                        } else if t.is_empty() || t == "0" {
                             Right::None
                         } else {
                             Right::Faint(&t)
@@ -1742,6 +1752,7 @@ impl FoxGitApp {
                 let gh = self.inbox.loaded().then(|| self.inbox.items().len());
                 let cu = self.clickup.count_all();
                 let lin = self.linear.home_count();
+                let new = self.clickup.alert_count(None);
                 for (h, n) in [
                     (HomeItem::ClickUp, cu),
                     (HomeItem::Linear, lin),
@@ -1751,10 +1762,13 @@ impl FoxGitApp {
                         .filter(|n| *n > 0)
                         .map(|n| n.to_string())
                         .unwrap_or_default();
+                    let fresh = format!("{new} new");
                     row(
                         ui,
                         h,
-                        if t.is_empty() {
+                        if h == HomeItem::ClickUp && new > 0 {
+                            Right::Pill(&fresh, p.orange)
+                        } else if t.is_empty() {
                             Right::None
                         } else {
                             Right::Faint(&t)

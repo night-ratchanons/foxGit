@@ -81,6 +81,18 @@ impl ClickUp {
             .color(p.faint),
         );
         ui.add_space(6.0);
+        // watched Lists: notifications for new / reopened / assigned tasks
+        ui.push_id("cu_watch_settings", |ui| {
+            egui::Frame::new()
+                .stroke(egui::Stroke::new(1.0, p.border))
+                .corner_radius(8.0)
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    self.watch_menu(ui);
+                });
+        });
+        ui.add_space(6.0);
         ui.label(RichText::new("Projects for ClickUp lists").color(p.subtext));
         let repo_label = |path: &PathBuf| {
             repos

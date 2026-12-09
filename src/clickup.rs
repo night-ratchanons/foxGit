@@ -20,6 +20,7 @@
 mod listview;
 mod page;
 mod settings;
+pub mod watch;
 pub mod work;
 
 use crate::agents::AgentKind;
@@ -160,6 +161,8 @@ pub struct Task {
     /// Unix milliseconds.
     pub due: Option<i64>,
     pub updated: Option<i64>,
+    /// Unix milliseconds.
+    pub created: Option<i64>,
     pub url: String,
     pub list: Place,
     pub folder: Place,
@@ -305,6 +308,8 @@ pub struct Config {
     pub done_statuses: Vec<(String, String)>,
     /// Start-from branch and pull-request choices per project.
     pub projects: Vec<ProjectPrefs>,
+    /// Watched Lists: new / reopened / assigned tasks raise alerts (`watch.rs`).
+    pub watch: watch::Watch,
 }
 
 /// What the start bar remembers for a project.
@@ -344,6 +349,7 @@ impl Default for Config {
             group_by: String::new(),
             done_statuses: Vec::new(),
             projects: Vec::new(),
+            watch: watch::Watch::default(),
         }
     }
 }
@@ -650,6 +656,7 @@ pub fn parse_task(v: &Value) -> Task {
         tags: parse_tags(v.get("tags")),
         due: num(v.get("due_date")),
         updated: num(v.get("date_updated")),
+        created: num(v.get("date_created")),
         url: s(v, "/url"),
         list: place(v, "list"),
         folder: place(v, "folder"),
@@ -1333,6 +1340,8 @@ enum Msg {
     /// Write-back results: the chat, and its lines (text, ok).
     Wrote(u64, Vec<(String, bool)>),
     Branches(PathBuf, Result<work::Branches, String>),
+    /// A read of the watched Lists, started at (Unix ms).
+    Watched(Result<Vec<Task>, String>, i64),
 }
 
 /// What the ClickUp page asks the app to do.
@@ -1529,6 +1538,9 @@ pub struct ClickUp {
     /// Tasks agent chats are working on (`Agents::clickup_activity`, set every frame through
     /// `set_in_chat`): their rows say so and they can't be ticked again.
     in_chat: HashMap<String, InChat>,
+    /// The watched Lists' last read (started), and whether one is under way.
+    watch_at: Option<Instant>,
+    watch_busy: bool,
     /// Dev only: made-up data, no network.
     demo: bool,
     /// Dev only: Settings scrolls to the ClickUp section once.
@@ -1557,6 +1569,8 @@ impl Default for ClickUp {
             selected: None,
             parked: HashMap::new(),
             in_chat: HashMap::new(),
+            watch_at: None,
+            watch_busy: false,
             folds: HashMap::new(),
             bar: Bar::default(),
             preparing: None,
@@ -1926,9 +1940,112 @@ impl ClickUp {
                         }
                     }
                 }
+                Msg::Watched(r, started) => {
+                    self.watch_busy = false;
+                    // a failed read is tried again at the next round (offline, rate limit …)
+                    if let Ok(tasks) = r {
+                        let me = self.me.done().map(|u| u.id);
+                        let raised = self.cfg.watch.take(&tasks, me, started);
+                        if !raised.is_empty() {
+                            let line = watch::summary(&raised);
+                            if self.cfg.watch.system {
+                                crate::desktop::notify("ClickUp", &line);
+                            }
+                            notes.push((line, true));
+                        }
+                    }
+                }
             }
         }
+        self.watch_tick();
         notes
+    }
+
+    // ------------------------------------------------------------------ watched Lists
+
+    /// Read the watched Lists when it's time (every `watch::EVERY_SECS`, only what changed since
+    /// the last read; everything when a List was just added), and wake up for the next round.
+    fn watch_tick(&mut self) {
+        if self.demo || self.cfg.watch.lists.is_empty() || self.watch_busy {
+            return;
+        }
+        let (Some(token), Some(team)) = (self.token.clone(), self.team()) else {
+            return;
+        };
+        let every = Duration::from_secs(watch::EVERY_SECS);
+        if let Some(at) = self.watch_at {
+            let left = every.saturating_sub(at.elapsed());
+            if !left.is_zero() {
+                if let Some(c) = &self.ctx {
+                    c.request_repaint_after(left);
+                }
+                return;
+            }
+        }
+        self.watch_at = Some(Instant::now());
+        self.watch_busy = true;
+        let w = &self.cfg.watch;
+        let lists: Vec<String> = w.lists.iter().map(|l| l.id.clone()).collect();
+        let mine = if w.mine_only {
+            self.me.done().map(|u| u.id)
+        } else {
+            None
+        };
+        // a minute of overlap: nothing slips between two reads
+        let since = (!w.needs_baseline() && w.since > 0).then(|| w.since - 60_000);
+        let started = now_ms();
+        self.spawn(move || {
+            let mut all = Vec::new();
+            for page in 0..MAX_PAGES {
+                match get(
+                    &token,
+                    &watch::query_path(&team.id, &lists, mine, since, page),
+                ) {
+                    Ok(v) => {
+                        let (tasks, last) = parse_tasks(&v);
+                        all.extend(tasks);
+                        if last {
+                            break;
+                        }
+                    }
+                    Err(e) => return Msg::Watched(Err(e), started),
+                }
+            }
+            Msg::Watched(Ok(all), started)
+        });
+    }
+
+    /// Watch / stop watching a List (its tasks are learnt at the next read — no alerts for them).
+    pub fn set_watch(&mut self, list: &str, name: &str, on: bool) {
+        self.cfg.watch.set(list, name, on, now_ms());
+        // read soon: the new List's tasks are learnt right away
+        self.watch_at = None;
+    }
+
+    /// The unseen alert of a task.
+    pub fn alert_of(&self, task: &str) -> Option<&watch::Alert> {
+        self.cfg.watch.alert_of(task)
+    }
+
+    /// The task was opened / ticked: its alert is seen.
+    pub fn seen(&mut self, task: &str) {
+        self.cfg.watch.seen(task);
+    }
+
+    /// Unseen alerts — of every List (`repo` None), or of the Lists linked to a project.
+    pub fn alert_count(&self, repo: Option<&std::path::Path>) -> usize {
+        self.cfg
+            .watch
+            .alerts
+            .iter()
+            .filter(|a| match repo {
+                None => true,
+                Some(r) => self
+                    .cfg
+                    .repo_for(&a.list_id, &a.space)
+                    .is_some_and(|x| crate::shell::model::same(x, r)),
+            })
+            .count()
     }
 
     /// What the page asked for since the last call (✨ Ask an agent, Start).
@@ -2230,6 +2347,40 @@ impl ClickUp {
     pub fn demo(&mut self, arg: &str, repos: &[(PathBuf, String)]) {
         page::demo(self, arg, repos);
     }
+
+    /// Dev only (`FOXGIT_DEMO=…,cuwatch`): the made-up tasks' Lists are watched and three of
+    /// them are new / reopened / assigned to you — the orange dots and chips, no network.
+    pub fn demo_watch(&mut self) {
+        let Some((_, _, Load::Done(tasks))) = &self.tasks else {
+            return;
+        };
+        let mut w = watch::Watch::default();
+        for t in tasks {
+            if !w.watches(&t.list.id) {
+                w.set(&t.list.id, &t.list.name, true, 0);
+            }
+        }
+        let kinds = [
+            watch::AlertKind::New,
+            watch::AlertKind::Reopened,
+            watch::AlertKind::Assigned,
+        ];
+        for (t, kind) in tasks.iter().skip(1).step_by(3).zip(kinds) {
+            w.alerts.push(watch::Alert {
+                task: t.id.clone(),
+                key: t.key(),
+                name: t.name.clone(),
+                url: t.url.clone(),
+                list_id: t.list.id.clone(),
+                list: t.list.name.clone(),
+                space: t.space.clone(),
+                status: t.status.name.clone(),
+                kind,
+                at: 0,
+            });
+        }
+        self.cfg.watch = w;
+    }
 }
 
 /// Dev only: the Inbox page shows ClickUp.
@@ -2240,3 +2391,8 @@ pub fn show_in_inbox(ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests;
+
+/// Now, in Unix milliseconds.
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}

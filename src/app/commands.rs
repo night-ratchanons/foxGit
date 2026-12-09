@@ -557,6 +557,8 @@ impl FoxGitApp {
                     }
                     self.tabs[i].agent_chat = id;
                 }
+                // ClickUp alerts (watched Lists) on top of a ClickUp / nav demo before it
+                "cuwatch" => self.clickup.demo_watch(),
                 "clickup" => {
                     let repos = self.clickup_repos();
                     self.clickup.demo(arg, &repos);
