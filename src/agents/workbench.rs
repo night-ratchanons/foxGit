@@ -1164,6 +1164,67 @@ mod tests {
         }
     }
 
+    /// Every state and tab draws, wide and narrow, without a repository behind it.
+    #[test]
+    fn every_state_and_tab_draws() {
+        let ctx = egui::Context::default();
+        let (mut a, id) = running_chat(&ctx);
+        let card = TurnStats {
+            files: 1,
+            secs: 64,
+            cost: 0.16,
+            tests: Some(model::Tests {
+                ok: true,
+                passed: Some(10),
+            }),
+            ..Default::default()
+        };
+        {
+            let t = &mut a.tasks[0];
+            let mut l = Line::new(Role::Info, card.text());
+            l.meta = Some(Meta::Turn(card));
+            t.log.push(Line::new(
+                Role::Agent,
+                "Done:\n\n```rust\nfn a() {}\n```".into(),
+            ));
+            t.log.push(l);
+            t.log.push(Line::new(Role::Error, "boom".into()));
+            t.x.steps.todo = vec!["next".into()];
+        }
+        for w in [1300.0, 700.0] {
+            for tab in [Tab::Changes, Tab::Files, Tab::Steps, Tab::Info] {
+                set_prefs(
+                    &ctx,
+                    Prefs {
+                        tab,
+                        ..Prefs::default()
+                    },
+                );
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(w, 760.0))),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(input, |ui| {
+                    let _ = a.task_view(ui, id);
+                });
+                out.drop_without_applying_deltas();
+            }
+        }
+        // finished with changes → Review & merge; a terminal chat → its terminal (no copy yet)
+        let t = &mut a.tasks[0];
+        t.runner = None;
+        t.status = Status::Idle;
+        t.changes = (2, 1);
+        frame(&ctx, &mut a, id, vec![]);
+        let t = &mut a.tasks[0];
+        t.mode = StartMode::Terminal;
+        t.pane = Pane::Terminal;
+        frame(&ctx, &mut a, id, vec![]);
+        assert!(a.tasks[0].run.is_empty(), "no shell before its copy exists");
+        // a removed chat
+        frame(&ctx, &mut a, 99, vec![]);
+    }
+
     /// Real frames with real key events: ⌘L, the `/` and `@` menus, Enter queues while the
     /// agent works, Esc closes a menu before it stops anything, ⌘B / ⌘⌥3, Esc stops.
     #[test]
