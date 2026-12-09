@@ -21,32 +21,6 @@ pub enum FilesAction {
     Notify(String),
 }
 
-/// The Files tab of chat `t` (its central panel).
-pub(super) fn pane(
-    ui: &mut egui::Ui,
-    t: &mut super::Task,
-    running: bool,
-    out: &mut Vec<super::TaskAction>,
-) {
-    let p = pal(ui);
-    egui::CentralPanel::default()
-        .frame(theme::panel(p.base, 14, 8))
-        .show(ui, |ui| {
-            match t.x.files.ui(ui, &t.worktree, t.worktree_ready, running) {
-                Some(FilesAction::Mention(path)) => {
-                    if !t.input.is_empty() && !t.input.ends_with([' ', '\n']) {
-                        t.input.push(' ');
-                    }
-                    t.input.push_str(&crate::prompts::mention(&path));
-                    t.input.push(' ');
-                    t.pane = super::Pane::Chat;
-                }
-                Some(FilesAction::Notify(e)) => out.push(super::TaskAction::Notify(e, false)),
-                None => {}
-            }
-        });
-}
-
 #[derive(Default)]
 pub struct Files {
     list: Option<Arc<Vec<String>>>,
@@ -137,6 +111,26 @@ impl Files {
         self.load_preview(dir, path, ctx);
     }
 
+    /// Pick `path` and show its preview (a file chip clicked in the chat), opening its folders.
+    pub fn show_file(&mut self, dir: &Path, path: &str, ctx: &egui::Context) {
+        let mut acc = String::new();
+        for part in path
+            .split('/')
+            .collect::<Vec<_>>()
+            .iter()
+            .rev()
+            .skip(1)
+            .rev()
+        {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(part);
+            self.collapsed.remove(&acc);
+        }
+        self.select(dir, path, ctx);
+    }
+
     fn load_preview(&mut self, dir: &Path, path: &str, ctx: &egui::Context) {
         let (tx, rx) = channel();
         let (abs, rel, ctx) = (dir.join(path), path.to_string(), ctx.clone());
@@ -202,26 +196,44 @@ impl Files {
         self.demo(dir, &ctx);
 
         let mut out = None;
-        egui::Panel::left(egui::Id::unique(("agent_files_tree", dir)))
-            .resizable(true)
-            .default_size(300.0)
-            .size_range(200.0..=600.0)
-            .frame(egui::Frame::new().inner_margin(egui::Margin {
-                left: 0,
-                right: 8,
-                top: 0,
-                bottom: 0,
-            }))
-            .show(ui, |ui| {
-                if let Some(a) = self.tree(ui, dir, &ctx) {
-                    out = Some(a);
-                }
-            });
+        // narrow (the chat's inspector): the tree above the preview
+        let stacked = ui.available_width() < 640.0;
+        let tree = if stacked {
+            let h = ui.available_height();
+            egui::Panel::top(egui::Id::unique(("agent_files_tree_top", dir)))
+                .resizable(true)
+                .default_size((h * 0.45).max(120.0))
+                .size_range(100.0..=(h - 80.0).max(120.0))
+                .frame(egui::Frame::new().inner_margin(egui::Margin {
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    bottom: 6,
+                }))
+        } else {
+            egui::Panel::left(egui::Id::unique(("agent_files_tree", dir)))
+                .resizable(true)
+                .default_size(300.0)
+                .size_range(200.0..=600.0)
+                .frame(egui::Frame::new().inner_margin(egui::Margin {
+                    left: 0,
+                    right: 8,
+                    top: 0,
+                    bottom: 0,
+                }))
+        };
+        tree.show(ui, |ui| {
+            // fill the panel (else it shrinks to a spinner while the list loads, and stays so)
+            ui.set_min_height(ui.available_height());
+            if let Some(a) = self.tree(ui, dir, &ctx) {
+                out = Some(a);
+            }
+        });
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(egui::Margin {
-                left: 10,
+                left: if stacked { 0 } else { 10 },
                 right: 0,
-                top: 0,
+                top: if stacked { 6 } else { 0 },
                 bottom: 0,
             }))
             .show(ui, |ui| {

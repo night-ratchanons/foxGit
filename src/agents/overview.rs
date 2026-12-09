@@ -131,7 +131,7 @@ pub enum WsAct {
 }
 
 impl Task {
-    fn signals(&self) -> Signals {
+    pub(super) fn signals(&self) -> Signals {
         let working = self.runner.is_some()
             || self.creating.is_some()
             || self.x.testing.is_some()
@@ -221,7 +221,6 @@ impl Agents {
     pub fn show_pane(&mut self, id: u64, pane: Pane) {
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
             t.pane = pane;
-            t.x.panes.focus(pane);
         }
     }
 
@@ -301,7 +300,6 @@ impl Agents {
                     let st = &mut t.x.steps;
                     st.todo = s.tasks[1..].iter().map(|b| b.prompt.clone()).collect();
                     st.running = true;
-                    st.open = true;
                 } else {
                     t.title = first_line(&first.title, 60);
                 }

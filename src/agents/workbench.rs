@@ -1,0 +1,1013 @@
+//! The agent chat page as an IDE-like workbench: a header (title, pills — branch, base,
+//! status + time, model, ClickUp tasks, cost — and one main button that follows the state:
+//! ■ Stop / Review & merge ▾ / Answer), the conversation (your messages as bubbles, each turn's
+//! tool calls folded into one activity row, a summary card after every turn, a live status line
+//! while it works), the composer (Steps tray, attachments, `@` files, `/` snippets, model,
+//! Chat | Plan, ⚙ options, Send ⌘↩) and an inspector on the right (Changes / Files / Steps /
+//! Info, the chat's terminals under them, Push & PR / Merge in its footer). ⌘B hides it.
+//!
+//! `Agents::task_view` hands the drawing to [`task_view`]; everything the page needs from
+//! `Agents` is read first, then the chat is drawn with the task borrowed, and what needs
+//! `Agents` again (fork, retry, restore …) is done at the end. The pure parts (grouping tool
+//! lines, turn summaries, the main button, the live line) are in [`model`], unit-tested.
+//!
+//! Terminal-mode chats (the agent's own interface in the terminal) show the terminal as their
+//! main area; the inspector still has Changes / Files / Steps / Info.
+
+mod composer;
+mod convo;
+mod header;
+mod inspector;
+pub mod model;
+
+use super::{AgentKind, Agents, Line, Pane, Role, StartMode, Status, Task, TaskAction};
+use crate::theme::{self, pal, Palette};
+use eframe::egui;
+use egui::{pos2, vec2, Color32, FontId, Rect, Response, Sense, Stroke};
+use model::{Meta, Outcome, TurnStats};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::Instant;
+
+/// Below this width the inspector hides by itself (a button in the header brings it back).
+const NARROW: f32 = 760.0;
+
+/// Workbench state of one chat (not saved).
+#[derive(Default)]
+pub struct ChatState {
+    /// Activity rows shown expanded (by their first log line).
+    pub expanded: HashSet<usize>,
+    /// When the latest tool call came in (the live line's clock).
+    pub last_act: Option<Instant>,
+    /// The chat's cost when the running turn started (the turn card shows the difference).
+    pub turn_cost0: f64,
+    /// Put the keyboard into the composer next frame (⌘L, Answer, 📎).
+    pub focus_input: bool,
+    /// Open the inspector's terminal next frame (Run tests …).
+    pub reveal_term: bool,
+    /// The `@` / `/` menu: highlighted entry, and the text it was closed for (Esc).
+    menu_sel: usize,
+    menu_closed: Option<String>,
+    /// Measured heights of conversation rows (first line → height) at `heights_w`.
+    heights: HashMap<usize, f32>,
+    heights_w: f32,
+    /// Files and images for the next message (the chips over the composer's text).
+    pub attached: Vec<String>,
+    /// Whether the repository has a remote (Push & PR), checked now and then.
+    remote: Option<(Instant, bool)>,
+    /// Whether the chat's agent program is there (its terminal interface), checked now and then.
+    exe_ok: Option<(Instant, bool)>,
+}
+
+/// The inspector's tabs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Tab {
+    #[default]
+    Changes,
+    Files,
+    Steps,
+    Info,
+}
+
+/// The layout, the same for every chat — kept in egui's memory, which FoxGit saves.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Prefs {
+    /// The inspector is shown (⌘B).
+    open: bool,
+    tab: Tab,
+    /// The terminal under the inspector's tabs is expanded.
+    term_open: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            open: true,
+            tab: Tab::Changes,
+            term_open: true,
+        }
+    }
+}
+
+fn prefs_id() -> egui::Id {
+    egui::Id::unique("agent_workbench_prefs")
+}
+
+fn prefs(ctx: &egui::Context) -> Prefs {
+    ctx.data_mut(|d| d.get_persisted(prefs_id()))
+        .unwrap_or_default()
+}
+
+fn set_prefs(ctx: &egui::Context, p: Prefs) {
+    ctx.data_mut(|d| d.insert_persisted(prefs_id(), p));
+}
+
+/// Shown on a narrow window although it would hide itself (session only).
+fn forced_id() -> egui::Id {
+    egui::Id::unique("agent_workbench_forced")
+}
+
+/// Colours of the workbench (the approved mock-up's, from the theme's palette).
+#[derive(Clone, Copy)]
+pub(super) struct Look {
+    pub p: &'static Palette,
+    /// Conversation and inspector content.
+    pub bg: Color32,
+    /// Inspector strip / footer, composer card, activity rows, pills.
+    pub panel: Color32,
+    /// Chips, small selects.
+    pub raised: Color32,
+    pub raised2: Color32,
+    pub line: Color32,
+    pub card_line: Color32,
+    pub tray: Color32,
+    pub you_fill: Color32,
+    pub you_line: Color32,
+    /// Border of accent pills.
+    pub acc_line: Color32,
+    pub run_fill: Color32,
+    pub cu_line: Color32,
+    pub stop_fill: Color32,
+    pub stop_text: Color32,
+    pub stop_line: Color32,
+    pub term_bg: Color32,
+}
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+pub(super) fn look(p: &'static Palette) -> Look {
+    if p.dark {
+        Look {
+            p,
+            bg: rgb(13, 16, 22),
+            panel: rgb(18, 22, 31),
+            raised: rgb(27, 33, 48),
+            raised2: rgb(35, 42, 59),
+            line: rgb(37, 44, 58),
+            card_line: rgb(52, 64, 90),
+            tray: rgb(24, 29, 41),
+            you_fill: rgb(23, 40, 74),
+            you_line: rgb(35, 62, 108),
+            acc_line: rgb(42, 74, 133),
+            run_fill: rgb(20, 33, 58),
+            cu_line: rgb(75, 58, 120),
+            stop_fill: rgb(58, 27, 29),
+            stop_text: rgb(255, 179, 173),
+            stop_line: rgb(107, 43, 43),
+            term_bg: rgb(10, 12, 17),
+        }
+    } else {
+        Look {
+            p,
+            bg: rgb(252, 252, 254),
+            panel: rgb(244, 246, 250),
+            raised: rgb(234, 237, 243),
+            raised2: rgb(222, 227, 236),
+            line: rgb(220, 224, 232),
+            card_line: rgb(190, 199, 214),
+            tray: rgb(238, 241, 247),
+            you_fill: rgb(229, 238, 255),
+            you_line: rgb(186, 207, 250),
+            acc_line: rgb(160, 188, 245),
+            run_fill: rgb(232, 240, 255),
+            cu_line: rgb(204, 190, 242),
+            stop_fill: rgb(253, 236, 236),
+            stop_text: rgb(190, 40, 52),
+            stop_line: rgb(240, 186, 190),
+            term_bg: rgb(250, 250, 252),
+        }
+    }
+}
+
+/// What the drawing collected for after the frame (things that need `Agents`, or the app).
+#[derive(Default)]
+pub(super) struct Cx {
+    pub out: Vec<TaskAction>,
+    /// Restore the chat's copy to checkpoint n (asks first).
+    pub restore: Option<usize>,
+    pub workspace_for: Option<PathBuf>,
+    pub fork: bool,
+    pub fan: Option<Vec<String>>,
+    pub retry: Option<(PathBuf, String, String, AgentKind)>,
+    /// Inspector requests: show it, on this tab, with this file picked.
+    pub show_tab: Option<Tab>,
+    pub show_file: Option<String>,
+    pub toggle_inspector: bool,
+    /// Group runs of this chat (1 of n · compare).
+    pub group_size: usize,
+    pub snippets: Vec<crate::prompts::Snippet>,
+    /// Files of the chat's copy (the `@` menu), read only while it's open.
+    pub files: Vec<String>,
+    /// A dialog is on top (it takes pasted images, Esc …).
+    pub modal: bool,
+    /// The inspector is on screen.
+    pub inspector: bool,
+}
+
+impl Cx {
+    pub fn notify(&mut self, e: String) {
+        self.out.push(TaskAction::Notify(e, false));
+    }
+
+    /// Show `tab` (opening the inspector).
+    pub fn show(&mut self, tab: Tab) {
+        self.show_tab = Some(tab);
+    }
+}
+
+/// The composer's text field (focus, Esc).
+pub(super) fn input_id(task: u64) -> egui::Id {
+    egui::Id::unique(("agent_wb_input", task))
+}
+
+/// `Agents::task_view`.
+pub(super) fn task_view(a: &mut Agents, ui: &mut egui::Ui, id: u64) -> Vec<TaskAction> {
+    let mut cx = Cx {
+        modal: a.new_task.is_some() || a.restore_ask.is_some(),
+        ..Default::default()
+    };
+    cx.snippets = crate::prompts::builtin();
+    cx.snippets.extend(a.snippets.iter().cloned());
+    // the `@` menu needs the copy's files (cached a few seconds)
+    let wants_files = a.tasks.iter().find(|t| t.id == id).and_then(|t| {
+        (t.worktree_ready && model::trailing(&t.input, '@').is_some()).then(|| t.worktree.clone())
+    });
+    if let Some(wt) = wants_files {
+        cx.files = a.files_of(&wt);
+    }
+    cx.group_size = a
+        .tasks
+        .iter()
+        .find(|t| t.id == id)
+        .and_then(|t| t.group)
+        .map(|g| a.tasks.iter().filter(|x| x.group == Some(g)).count())
+        .unwrap_or(0);
+    let Some(t) = a.tasks.iter_mut().find(|t| t.id == id) else {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.centered_and_justified(|ui| {
+                ui.label(egui::RichText::new("This agent chat was removed.").weak())
+            });
+        });
+        return Vec::new();
+    };
+    draw(ui, t, &mut cx);
+    after(a, id, cx)
+}
+
+fn draw(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx) {
+    let ctx = ui.ctx().clone();
+    let p = pal(ui);
+    let lk = look(p);
+    let running = t.runner.is_some();
+    if running || t.creating.is_some() || t.x.testing.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+    let mut pr = prefs(&ctx);
+
+    // something asked for a tab (Home → View diff, Run tests, a demo): the inspector shows it
+    let main_terminal_default = if t.mode == StartMode::Terminal {
+        Pane::Terminal
+    } else {
+        Pane::Chat
+    };
+    match t.pane {
+        Pane::Changes => cx.show(Tab::Changes),
+        Pane::Files => cx.show(Tab::Files),
+        _ => {}
+    }
+    if matches!(t.pane, Pane::Changes | Pane::Files) {
+        t.pane = main_terminal_default;
+    }
+    if std::mem::take(&mut t.x.wb.reveal_term) {
+        pr.term_open = true;
+        if !t.run.is_empty() || t.mode == StartMode::Chat {
+            pr.open = true;
+        }
+    }
+
+    shortcuts(&ctx, t, cx, running);
+
+    let full = ui.available_rect_before_wrap();
+    let wide = full.width() >= NARROW;
+    let mut forced = ctx.data(|d| d.get_temp::<bool>(forced_id()).unwrap_or(false));
+    if wide {
+        forced = false;
+    }
+    let shown = if wide { pr.open } else { forced };
+    cx.inspector = shown;
+    let terminal_main = t.pane == Pane::Terminal;
+
+    // ---- inspector (full height, right)
+    if shown {
+        let max = (full.width() - 360.0).max(300.0);
+        egui::Panel::right("agent_wb_inspector")
+            .resizable(true)
+            .default_size(380.0)
+            .size_range(300.0..=max)
+            .frame(egui::Frame::new().fill(lk.panel))
+            .show(ui, |ui| {
+                inspector::show(ui, t, cx, &lk, &mut pr, !terminal_main, running);
+            });
+    }
+
+    // ---- header, then the conversation + composer (or the terminal)
+    header::show(ui, t, cx, &lk, shown);
+    if terminal_main {
+        egui::CentralPanel::default()
+            .frame(theme::panel(lk.term_bg, 10, 6))
+            .show(ui, |ui| main_terminal(ui, t, cx, &lk, running));
+    } else {
+        composer::show(ui, t, cx, &lk);
+        convo::show(ui, t, cx, &lk);
+    }
+
+    // ---- requests made while drawing
+    if let Some(tab) = cx.show_tab.take() {
+        pr.tab = tab;
+        if wide {
+            pr.open = true;
+        } else {
+            forced = true;
+        }
+        match tab {
+            Tab::Changes => t.review.invalidate(),
+            Tab::Files => t.x.files.invalidate(),
+            _ => {}
+        }
+        ctx.request_repaint();
+    }
+    if let Some(f) = cx.show_file.take() {
+        let known = t.review.has_file(&f);
+        if known {
+            pr.tab = Tab::Changes;
+            t.review.select(&f);
+        } else {
+            pr.tab = Tab::Files;
+            let wt = t.worktree.clone();
+            t.x.files.show_file(&wt, &f, &ctx);
+        }
+        if wide {
+            pr.open = true;
+        } else {
+            forced = true;
+        }
+        ctx.request_repaint();
+    }
+    if std::mem::take(&mut cx.toggle_inspector) {
+        if wide {
+            pr.open = !pr.open;
+        } else {
+            forced = !forced;
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(forced_id(), forced));
+    set_prefs(&ctx, pr);
+}
+
+/// The terminal as the main area (Terminal-mode chats, ⤢, Continue in …): the agent's own
+/// interface, shells and the project's scripts, all in the agent's copy of the repository.
+fn main_terminal(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, running: bool) {
+    let ctx = ui.ctx().clone();
+    let p = lk.p;
+    if !t.worktree_ready {
+        ui.centered_and_justified(|ui| {
+            if t.creating.is_some() {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new());
+                    ui.label(
+                        egui::RichText::new("Making the agent's copy of the repository…").weak(),
+                    );
+                });
+            } else {
+                ui.label(
+                    egui::RichText::new(
+                        "The agent's copy of the repository is created with the first message.",
+                    )
+                    .weak(),
+                );
+            }
+        });
+        return;
+    }
+    // a Terminal-mode chat starts its agent as soon as the copy exists
+    if let Some(first) = t.launch.take() {
+        if let Err(e) = t.open_agent_terminal(&ctx, Some(&first)) {
+            cx.notify(e);
+        }
+    }
+    if t.run.is_empty() {
+        t.run.envs = t.envs.clone();
+        if let Err(e) = t.run.start(&t.worktree, &ctx, "Shell", None) {
+            ui.label(egui::RichText::new(format!("Could not open a terminal: {e}")).color(p.red));
+            return;
+        }
+    }
+    let resume = t.kind.can_resume() && t.session.is_some();
+    let label = if resume {
+        format!("▶ Continue in {}", t.kind.name())
+    } else {
+        format!("▶ Start {}", t.kind.name())
+    };
+    let can = t.exe_ok() && !running;
+    let run = t.x.run_cmd.clone();
+    let port = super::workspace::port_for(t.id);
+    let chat_mode = t.mode == StartMode::Chat;
+    use std::cell::Cell;
+    let (agent, app, copy, back) = (
+        Cell::new(false),
+        Cell::new(false),
+        Cell::new(false),
+        Cell::new(false),
+    );
+    let dir = t.worktree.clone();
+    t.run.ui_with(ui, &dir, true, &mut |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if chat_mode
+            && button(ui, "⤡ Chat", Btn::Icon, true)
+                .on_hover_text("Back to the chat (the terminal stays under the inspector)")
+                .clicked()
+        {
+            back.set(true);
+        }
+        if button(ui, "Copy screen", Btn::Icon, true).clicked() {
+            copy.set(true);
+        }
+        if button(ui, "▶ Run app", Btn::Icon, !run.trim().is_empty())
+            .on_hover_text(format!("{run}\n(port for this chat: $FOXGIT_PORT = {port})"))
+            .on_disabled_hover_text("Set the run command in ⋯ → Workspace setup")
+            .clicked()
+        {
+            app.set(true);
+        }
+        if button(ui, &label, Btn::Icon, can)
+            .on_hover_text(if running {
+                "Wait until the chat run finishes (or stop it) — both would work on the same session"
+            } else {
+                "The agent's own full-screen interface, in its copy of the repository"
+            })
+            .clicked()
+        {
+            agent.set(true);
+        }
+    });
+    if agent.get() {
+        if let Err(e) = t.open_agent_terminal(&ctx, None) {
+            cx.notify(e);
+        }
+    }
+    if app.get() {
+        t.run.envs = t.envs.clone();
+        if let Err(e) = t.run.focus_or_start(&dir, &ctx, "App", &run) {
+            cx.notify(e);
+        }
+    }
+    if copy.get() {
+        if let Some(text) = t.run.active_contents() {
+            ctx.copy_text(text);
+        }
+    }
+    if back.get() {
+        t.pane = Pane::Chat;
+    }
+}
+
+/// ⌘B inspector · ⌘L composer · ⌘⌥1–4 tabs · Esc stops a running turn.
+fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
+    use egui::{Key, Modifiers as M};
+    if cx.modal {
+        return;
+    }
+    let (toggle, focus, tab) = ctx.input_mut(|i| {
+        let tab = [Key::Num1, Key::Num2, Key::Num3, Key::Num4]
+            .iter()
+            .position(|k| i.consume_key(M::COMMAND | M::ALT, *k));
+        (
+            i.consume_key(M::COMMAND, Key::B),
+            i.consume_key(M::COMMAND, Key::L),
+            tab,
+        )
+    });
+    if toggle {
+        cx.toggle_inspector = true;
+    }
+    if focus {
+        t.x.wb.focus_input = true;
+        if t.pane == Pane::Terminal {
+            t.pane = Pane::Chat;
+        }
+    }
+    if let Some(k) = tab {
+        cx.show([Tab::Changes, Tab::Files, Tab::Steps, Tab::Info][k]);
+    }
+    // Esc: stop — unless a menu / popup / rename / another text field wants it
+    if running && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        let focused = ctx.memory(|m| m.focused());
+        let free = focused.is_none() || focused == Some(input_id(t.id));
+        let menu = composer::menu_open(ctx, t);
+        if free && !menu && t.renaming.is_none() && !egui::Popup::is_any_open(ctx) {
+            t.stop();
+            t.queue.clear();
+        }
+    }
+}
+
+/// What needs `Agents` again, after the task was drawn.
+fn after(a: &mut Agents, id: u64, mut cx: Cx) -> Vec<TaskAction> {
+    if let Some(k) = cx.restore {
+        a.restore_ask = Some((id, k));
+    }
+    if let Some(repo) = cx.workspace_for.take() {
+        a.open_workspace_dialog(&repo);
+    }
+    if cx.fork {
+        match a.fork(id) {
+            Ok(new) => {
+                a.opened = a
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == new)
+                    .map(|t| (t.repo.clone(), new));
+            }
+            Err(e) => cx.notify(e),
+        }
+    }
+    if let Some(steps) = cx.fan.take() {
+        let n = a.fan_out(id, steps);
+        cx.out.push(TaskAction::Notify(
+            format!("Started {n} agents, one per step — they're side by side on the board"),
+            true,
+        ));
+    }
+    if let Some((repo, base, prompt, kind)) = cx.retry.take() {
+        let name = repo
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        a.last_kind = kind;
+        a.last_mode = StartMode::Chat;
+        a.open_new(&repo, &name, &base, &prompt);
+    }
+    cx.out
+}
+
+// ---------------------------------------------------------------------------
+// Turn bookkeeping (called from `Agents::poll` / `steps.rs`)
+// ---------------------------------------------------------------------------
+
+impl Task {
+    /// A turn begins: remember what the card at its end compares with.
+    pub(in crate::agents) fn turn_begins(&mut self) {
+        self.x.wb.turn_cost0 = self.cost;
+        self.x.wb.last_act = None;
+    }
+
+    /// The summary card after a headless turn.
+    pub(in crate::agents) fn turn_ends(&mut self, ok: bool) {
+        let from = model::turn_start(&self.log).unwrap_or(0);
+        let outcome = if self.status == Status::Stopped {
+            Outcome::Stopped
+        } else if ok {
+            Outcome::Done
+        } else {
+            Outcome::Failed
+        };
+        // Stop already said "Stopped." — the card says it with the details
+        if outcome == Outcome::Stopped
+            && self
+                .log
+                .last()
+                .is_some_and(|l| l.role == Role::Info && l.text == "Stopped.")
+        {
+            self.log.pop();
+        }
+        let stats = TurnStats {
+            outcome,
+            files: model::turn_files(&self.log, from).len(),
+            secs: self.started.map(|s| s.elapsed().as_secs()).unwrap_or(0),
+            cost: (self.cost - self.x.wb.turn_cost0).max(0.0),
+            tests: None,
+        };
+        let text = stats.text();
+        self.push_meta(Role::Info, text, Meta::Turn(stats));
+    }
+
+    /// Auto-test's result goes onto the last turn card.
+    pub(in crate::agents) fn turn_tested(&mut self, ok: bool, output: &str) {
+        let Some(l) = self
+            .log
+            .iter_mut()
+            .rev()
+            .find(|l| matches!(l.meta, Some(Meta::Turn(_))))
+        else {
+            return;
+        };
+        if let Some(Meta::Turn(s)) = &mut l.meta {
+            s.tests = Some(model::Tests {
+                ok,
+                passed: if ok {
+                    model::tests_passed(output)
+                } else {
+                    None
+                },
+            });
+            l.text = s.text();
+        }
+    }
+
+    /// Send (or queue) a message and note how it was sent over it ("step 2 of 4 · …").
+    pub(in crate::agents) fn say_via(&mut self, msg: String, via: String, ctx: &egui::Context) {
+        let before = self.log.len();
+        self.say(msg, ctx);
+        if self.log.len() > before {
+            if let Some(l) = self.log.last_mut().filter(|l| l.role == Role::You) {
+                l.meta = Some(Meta::Via(via));
+            }
+        }
+    }
+
+    fn push_meta(&mut self, role: Role, text: String, meta: Meta) {
+        self.push(role, text);
+        if let Some(l) = self.log.last_mut() {
+            l.meta = Some(meta);
+        }
+    }
+
+    /// Push & PR is possible (the repository has a remote) — looked up every few seconds.
+    pub(super) fn has_remote(&mut self) -> bool {
+        let fresh = self
+            .x
+            .wb
+            .remote
+            .is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_secs(10));
+        if !fresh {
+            let yes = git2::Repository::open(&self.repo)
+                .ok()
+                .and_then(|r| r.remotes().ok().map(|n| !n.is_empty()))
+                .unwrap_or(false);
+            self.x.wb.remote = Some((Instant::now(), yes));
+        }
+        self.x.wb.remote.is_some_and(|(_, y)| y)
+    }
+
+    /// The agent program can be started (`Task::exe`, which may search the PATH) — looked up
+    /// every few seconds, not every frame.
+    pub(super) fn exe_ok(&mut self) -> bool {
+        let fresh = self
+            .x
+            .wb
+            .exe_ok
+            .is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_secs(5));
+        if !fresh {
+            self.x.wb.exe_ok = Some((Instant::now(), self.exe().is_some()));
+        }
+        self.x.wb.exe_ok.is_some_and(|(_, y)| y)
+    }
+
+    /// Commit the agent's work and push it onto the chat's target branch (a pull request's).
+    pub(super) fn push_to_action(&self, target: super::PushTarget) -> TaskAction {
+        TaskAction::PushTo {
+            repo: self.repo.clone(),
+            worktree: self.worktree.clone(),
+            branch: self.branch.clone(),
+            message: format!(
+                "{}\n\nDone with {} in FoxGit.\n",
+                self.title,
+                self.kind.name()
+            ),
+            commit_first: self.uncommitted() > 0,
+            target,
+        }
+    }
+
+    /// The file the agent is editing right now (its Changes row says "● editing").
+    pub(super) fn editing_now(&self) -> Option<String> {
+        self.runner.as_ref()?;
+        model::live(&self.log).editing
+    }
+}
+
+impl Line {
+    pub fn new(role: Role, text: String) -> Self {
+        Line {
+            role,
+            text,
+            meta: None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Small painted widgets (the mock-up's pills, chips and buttons)
+// ---------------------------------------------------------------------------
+
+/// Kinds of [`button`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Btn {
+    /// Filled accent (Send, Merge, Review & merge).
+    Primary,
+    /// Raised with a border (Push & PR).
+    Plain,
+    /// ■ Stop.
+    Stop,
+    /// The composer's small selects (model, ⚙).
+    Sel,
+    /// Icon only, background on hover.
+    Icon,
+}
+
+/// A text run with its colour, for buttons and chips made of several pieces.
+pub(super) type Parts<'a> = &'a [(&'a str, Color32)];
+
+fn job(parts: Parts, font: &FontId) -> egui::text::LayoutJob {
+    let mut j = egui::text::LayoutJob::default();
+    for (s, c) in parts {
+        j.append(s, 0.0, egui::TextFormat::simple(font.clone(), *c));
+    }
+    j
+}
+
+/// A painted button of `parts` (each with its colour).
+pub(super) fn button_parts(ui: &mut egui::Ui, parts: Parts, kind: Btn, enabled: bool) -> Response {
+    let lk = look(pal(ui));
+    let p = lk.p;
+    let (font, pad, radius) = match kind {
+        Btn::Sel => (FontId::proportional(11.5), vec2(8.0, 3.0), 7.0),
+        Btn::Icon => (FontId::proportional(13.0), vec2(6.0, 3.0), 6.0),
+        _ => (FontId::proportional(12.5), vec2(12.0, 6.0), 8.0),
+    };
+    let g = ui.painter().layout_job(job(parts, &font));
+    let size = vec2(
+        g.size().x + pad.x * 2.0,
+        (g.size().y + pad.y * 2.0).max(20.0),
+    );
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    if ui.is_rect_visible(rect) {
+        let hot = enabled && resp.hovered();
+        let (fill, stroke) = match kind {
+            Btn::Primary => (if hot { p.accent_hover } else { p.accent }, Stroke::NONE),
+            Btn::Plain => (
+                if hot { lk.raised2 } else { lk.raised },
+                Stroke::new(1.0, lk.line),
+            ),
+            Btn::Stop => (
+                if hot {
+                    lk.stop_fill.gamma_multiply(1.3)
+                } else {
+                    lk.stop_fill
+                },
+                Stroke::new(1.0, lk.stop_line),
+            ),
+            Btn::Sel => (
+                if hot { lk.raised2 } else { lk.raised },
+                Stroke::new(1.0, lk.line),
+            ),
+            Btn::Icon => (
+                if hot { lk.raised } else { Color32::TRANSPARENT },
+                Stroke::NONE,
+            ),
+        };
+        let painter = ui.painter();
+        painter.rect(rect, radius, fill, stroke, egui::StrokeKind::Inside);
+        painter.galley(
+            pos2(rect.left() + pad.x, rect.center().y - g.size().y / 2.0),
+            g,
+            p.text,
+        );
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// A painted button with one text.
+pub(super) fn button(ui: &mut egui::Ui, text: &str, kind: Btn, enabled: bool) -> Response {
+    let lk = look(pal(ui));
+    let c = match kind {
+        Btn::Primary => lk.p.on_accent,
+        Btn::Stop => lk.stop_text,
+        Btn::Icon => lk.p.subtext,
+        _ => lk.p.text,
+    };
+    let c = if enabled { c } else { c.gamma_multiply(0.45) };
+    button_parts(ui, &[(text, c)], kind, enabled)
+}
+
+/// A filled accent button with a ▾ part ("Review & merge ▾", "Merge into main ▾"): the click
+/// on the text, and the click on ▾ (for a menu).
+pub(super) fn split_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> (Response, Response) {
+    let p = pal(ui);
+    let font = FontId::proportional(12.5);
+    let fg = if enabled {
+        p.on_accent
+    } else {
+        p.on_accent.gamma_multiply(0.55)
+    };
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font.clone(), fg);
+    let caret = ui.painter().layout_no_wrap("▾".into(), font, p.on_accent);
+    let h = (g.size().y + 12.0).max(20.0);
+    let (wm, wc) = (g.size().x + 24.0, caret.size().x + 16.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(wm + wc, h), Sense::hover());
+    let main = Rect::from_min_size(rect.min, vec2(wm, h));
+    let more = Rect::from_min_max(pos2(main.right(), rect.top()), rect.max);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let rm = ui.interact(main, ui.scope_id().with(("wb_split", text)), sense);
+    let rc = ui.interact(
+        more,
+        ui.scope_id().with(("wb_split_more", text)),
+        Sense::click(),
+    );
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let fill = |hot: bool| if hot { p.accent_hover } else { p.accent };
+        let fill_m = if enabled {
+            fill(rm.hovered())
+        } else {
+            theme::alpha(p.accent, 0.55)
+        };
+        painter.rect_filled(
+            main,
+            egui::CornerRadius {
+                nw: 8,
+                sw: 8,
+                ne: 0,
+                se: 0,
+            },
+            fill_m,
+        );
+        painter.rect_filled(
+            more,
+            egui::CornerRadius {
+                nw: 0,
+                sw: 0,
+                ne: 8,
+                se: 8,
+            },
+            fill(rc.hovered()),
+        );
+        painter.line_segment(
+            [
+                pos2(more.left(), more.top() + 6.0),
+                pos2(more.left(), more.bottom() - 6.0),
+            ],
+            Stroke::new(1.0, theme::alpha(p.on_accent, 0.35)),
+        );
+        painter.galley(
+            pos2(main.left() + 12.0, main.center().y - g.size().y / 2.0),
+            g,
+            fg,
+        );
+        painter.galley(
+            pos2(
+                more.center().x - caret.size().x / 2.0,
+                more.center().y - caret.size().y / 2.0,
+            ),
+            caret,
+            p.on_accent,
+        );
+    }
+    (
+        rm.on_hover_cursor(egui::CursorIcon::PointingHand),
+        rc.on_hover_cursor(egui::CursorIcon::PointingHand),
+    )
+}
+
+/// A rounded pill (header) — clickable.
+pub(super) fn pill(
+    ui: &mut egui::Ui,
+    text: &str,
+    fg: Color32,
+    fill: Color32,
+    line: Color32,
+) -> Response {
+    let font = FontId::proportional(11.5);
+    let g = ui.painter().layout_no_wrap(text.to_string(), font, fg);
+    let size = vec2(g.size().x + 16.0, 20.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            10.0,
+            fill,
+            Stroke::new(1.0, line),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(
+            pos2(rect.left() + 8.0, rect.center().y - g.size().y / 2.0),
+            g,
+            fg,
+        );
+    }
+    resp
+}
+
+/// A small monospace chip (file names, commands) made of coloured parts.
+pub(super) fn chip(ui: &mut egui::Ui, parts: Parts, lk: &Look) -> Response {
+    let font = FontId::monospace(11.0);
+    let g = ui.painter().layout_job(job(parts, &font));
+    let size = vec2(g.size().x + 12.0, g.size().y + 3.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let fill = if resp.hovered() {
+            lk.raised2
+        } else {
+            lk.raised
+        };
+        painter.rect(
+            rect,
+            5.0,
+            fill,
+            Stroke::new(1.0, lk.line),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(
+            pos2(rect.left() + 6.0, rect.center().y - g.size().y / 2.0),
+            g,
+            lk.p.text,
+        );
+    }
+    resp
+}
+
+/// A small segmented control ("Chat | Plan"). Returns the new index when it changed.
+pub(super) fn segmented(ui: &mut egui::Ui, opts: &[&str], on: usize, lk: &Look) -> Option<usize> {
+    let font = FontId::proportional(11.5);
+    let gs: Vec<_> = opts
+        .iter()
+        .map(|o| {
+            ui.painter()
+                .layout_no_wrap(o.to_string(), font.clone(), Color32::PLACEHOLDER)
+        })
+        .collect();
+    let w: f32 = gs.iter().map(|g| g.size().x + 16.0).sum();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
+    let painter = ui.painter().clone();
+    painter.rect(
+        rect,
+        7.0,
+        Color32::TRANSPARENT,
+        Stroke::new(1.0, lk.line),
+        egui::StrokeKind::Inside,
+    );
+    let mut x = rect.left();
+    let mut picked = None;
+    for (i, g) in gs.into_iter().enumerate() {
+        let seg = Rect::from_min_size(pos2(x, rect.top()), vec2(g.size().x + 16.0, rect.height()));
+        let r = ui.interact(seg, ui.scope_id().with(("wb_seg", i)), Sense::click());
+        if i == on {
+            painter.rect_filled(seg.shrink(1.0), 6.0, lk.raised2);
+        } else if r.hovered() {
+            painter.rect_filled(seg.shrink(1.0), 6.0, lk.raised);
+        }
+        let c = if i == on {
+            lk.p.text_strong
+        } else {
+            lk.p.subtext
+        };
+        painter.galley(
+            pos2(seg.left() + 8.0, seg.center().y - g.size().y / 2.0),
+            g,
+            c,
+        );
+        if r.clicked() && i != on {
+            picked = Some(i);
+        }
+        x = seg.right();
+    }
+    picked
+}
+
+/// Width a painted button of `text` takes (to lay out rows that end with buttons).
+pub(super) fn button_width(ui: &egui::Ui, text: &str, kind: Btn) -> f32 {
+    let (size, pad) = match kind {
+        Btn::Sel => (11.5, 8.0),
+        Btn::Icon => (13.0, 6.0),
+        _ => (12.5, 12.0),
+    };
+    ui.painter()
+        .layout_no_wrap(text.to_string(), FontId::proportional(size), Color32::WHITE)
+        .size()
+        .x
+        + pad * 2.0
+}
+
+/// Dev only: the workbench demos (`FOXGIT_DEMO=agentsfake:workbench|review` …).
+#[cfg(debug_assertions)]
+pub(super) mod demo;

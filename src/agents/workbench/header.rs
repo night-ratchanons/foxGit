@@ -1,0 +1,595 @@
+//! The chat header: the title, a row of pills (branch, base, status + time, model, ClickUp
+//! tasks, profile, cost) and, on the right, the main button that follows the state
+//! ([`model::primary`]) and the ⋯ menu with everything else.
+
+use super::model::{self, Primary, Tone};
+use super::{button, button_parts, button_width, pill, Btn, Cx, Look, Tab};
+use crate::agents::overview::{self, classify};
+use crate::agents::{instructions_action, AgentKind, Pane, Role, StartMode, Task, TaskAction};
+use crate::clickup::work::LinkState;
+use crate::theme;
+use eframe::egui;
+use egui::{vec2, Align, Color32, Layout, RichText};
+
+pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, inspector: bool) {
+    let running = t.runner.is_some();
+    let group = classify(t.signals());
+    let prim = model::primary(running, group);
+    egui::Panel::top("agent_wb_header")
+        .frame(egui::Frame::new().fill(lk.bg).inner_margin(egui::Margin {
+            left: 16,
+            right: 14,
+            top: 10,
+            bottom: 8,
+        }))
+        .show(ui, |ui| {
+            // what the right side takes
+            let mut right_w = button_width(ui, "⋯", Btn::Icon) + 8.0;
+            right_w += match prim {
+                Primary::Stop => button_width(ui, "■ Stop  Esc", Btn::Stop),
+                Primary::Review => button_width(ui, "Review & merge ▾", Btn::Primary) + 14.0,
+                Primary::Answer => button_width(ui, "Answer", Btn::Primary),
+                Primary::None => 0.0,
+            } + 8.0;
+            if !inspector {
+                right_w += button_width(ui, "⇤", Btn::Icon) + 6.0;
+            }
+            ui.horizontal_top(|ui| {
+                let left_w = (ui.available_width() - right_w - 10.0).max(150.0);
+                ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(left_w);
+                    title_row(ui, t, cx, lk, running);
+                    ui.add_space(5.0);
+                    pills(ui, t, lk, group, running);
+                });
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    more_menu(ui, t, cx, running, inspector);
+                    primary(ui, t, cx, lk, prim);
+                    if !inspector
+                        && button(ui, "⇤", Btn::Icon, true)
+                            .on_hover_text(format!(
+                                "Show the inspector — Changes, Files, Steps, Info ({})",
+                                theme::shortcut("B")
+                            ))
+                            .clicked()
+                    {
+                        cx.toggle_inspector = true;
+                    }
+                });
+            });
+        });
+}
+
+fn title_row(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, running: bool) {
+    let p = lk.p;
+    ui.horizontal(|ui| {
+        match &mut t.renaming {
+            Some(name) => {
+                let r = ui.add(
+                    egui::TextEdit::singleline(name)
+                        .font(egui::FontId::proportional(15.0))
+                        .desired_width((ui.available_width() - 20.0).min(420.0)),
+                );
+                r.request_focus();
+                if r.lost_focus() {
+                    let n = name.trim().to_string();
+                    if !n.is_empty() && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        t.title = n;
+                    }
+                    t.renaming = None;
+                }
+            }
+            None => {
+                let extra = (cx.group_size > 1) as u8 as f32 * 150.0
+                    + (t.x.undo.is_some() && !running) as u8 as f32 * 120.0;
+                let w = (ui.available_width() - extra).max(80.0);
+                let r = ui
+                    .allocate_ui(vec2(w, 22.0), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&t.title).size(15.0).color(p.text_strong),
+                            )
+                            .sense(egui::Sense::click())
+                            .truncate(),
+                        )
+                    })
+                    .inner;
+                if r.on_hover_text(format!("{}\n\nDouble-click to rename", t.title))
+                    .double_clicked()
+                {
+                    t.renaming = Some(t.title.clone());
+                }
+            }
+        }
+        if cx.group_size > 1
+            && ui
+                .link(
+                    RichText::new(format!("1 of {} runs · compare", cx.group_size))
+                        .small()
+                        .color(p.accent_hover),
+                )
+                .clicked()
+        {
+            cx.out.push(TaskAction::Board);
+        }
+        if let Some(u) = t.x.undo.clone() {
+            if !running
+                && ui
+                    .small_button("↶ Undo restore")
+                    .on_hover_text("Put the files back to how they were before the last restore")
+                    .clicked()
+            {
+                t.x.undo = None;
+                cx.out.push(TaskAction::Restore {
+                    task: t.id,
+                    repo: t.repo.clone(),
+                    worktree: t.worktree.clone(),
+                    head: u.head,
+                    snapshot: u.snapshot,
+                    note: "The last restore was undone; the files are back to how they were."
+                        .into(),
+                });
+            }
+        }
+    });
+}
+
+/// Colours of a status pill.
+fn tone_colors(tone: Tone, lk: &Look) -> (Color32, Color32, Color32) {
+    let p = lk.p;
+    let tint = |c: Color32| (c, theme::alpha(c, 0.10), theme::alpha(c, 0.38));
+    match tone {
+        Tone::Working => (p.accent_hover, lk.run_fill, lk.acc_line),
+        Tone::Attention => tint(p.yellow),
+        Tone::Ready => tint(p.green),
+        Tone::Failed => tint(p.red),
+        Tone::Done => tint(p.purple),
+        Tone::Quiet => (p.subtext, lk.panel, lk.line),
+    }
+}
+
+fn pills(ui: &mut egui::Ui, t: &mut Task, lk: &Look, group: overview::Group, running: bool) {
+    let p = lk.p;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        // ⎇ branch
+        let r = pill(
+            ui,
+            &format!("{} {}", theme::BRANCH, super::super::first_line(&t.branch, 34)),
+            p.accent_hover,
+            lk.panel,
+            lk.acc_line,
+        )
+        .on_hover_text(format!(
+            "The chat's own branch, in its own copy of the repository:\n{}\n\nClick to copy the branch name",
+            t.worktree.display()
+        ));
+        if r.clicked() {
+            ui.ctx().copy_text(t.branch.clone());
+        }
+        // from <base>
+        pill(ui, &format!("from {}", t.base), p.subtext, lk.panel, lk.line)
+            .on_hover_text(format!("It started from {}; Merge brings the work there", t.base));
+        // status + time
+        let doing = model::Doing {
+            secs: t
+                .runner
+                .as_ref()
+                .and(t.started)
+                .map(|s| s.elapsed().as_secs()),
+            testing: t.x.testing.is_some(),
+            creating: t.creating.is_some(),
+        };
+        let (text, tone) = model::status(group, t.status, doing);
+        let (fg, fill, line) = tone_colors(tone, lk);
+        let r = pill(ui, &text, fg, fill, line);
+        let why = match &t.x.hook {
+            crate::agents::hooks::State::NeedsInput(w) => Some(w.clone()),
+            _ => None,
+        };
+        r.on_hover_text(match (why, running) {
+            (Some(w), false) => format!("It asks: {w}"),
+            (_, true) => format!("{} is working — Esc stops it", t.kind.name()),
+            _ => match group {
+                overview::Group::NeedsYou => "It answered — your turn".into(),
+                overview::Group::Ready => "Finished with changes: review them, merge or open a pull request".into(),
+                _ => "No turn running".into(),
+            },
+        });
+        // ✨ model
+        let label = overview::model_label(t.kind, &t.model);
+        let label = if label.is_empty() {
+            t.kind.name().to_string()
+        } else {
+            label
+        };
+        let r = pill(ui, &format!("✨ {label}"), p.subtext, lk.panel, lk.line).on_hover_text(
+            format!(
+                "{} · {} — click to pick the model for the next message",
+                t.kind.name(),
+                if t.model.is_empty() {
+                    "its default model"
+                } else {
+                    t.model.as_str()
+                }
+            ),
+        );
+        egui::Popup::menu(&r).show(|ui| model_menu(ui, t));
+        // ClickUp tasks
+        for (i, l) in t.x.links.iter().take(4).enumerate() {
+            let mark = match l.state {
+                LinkState::Done => "✔ ",
+                LinkState::Working => "● ",
+                LinkState::Failed => "✗ ",
+                LinkState::Waiting => "",
+            };
+            let text = if i == 0 {
+                format!("{mark}ClickUp {} ↗", l.key)
+            } else {
+                format!("{mark}{} ↗", l.key)
+            };
+            let fg = if l.state == LinkState::Failed {
+                p.red
+            } else {
+                p.purple
+            };
+            let r = pill(ui, &text, fg, lk.panel, lk.cu_line);
+            let state = match l.state {
+                LinkState::Done => "done",
+                LinkState::Working => "working on it",
+                LinkState::Failed => "the last turn failed",
+                LinkState::Waiting => "waiting",
+            };
+            if r.on_hover_text(format!("{} — {state}\nOpen the task in ClickUp", l.name))
+                .clicked()
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(&l.url));
+            }
+        }
+        if t.x.links.len() > 4 {
+            pill(
+                ui,
+                &format!("+{}", t.x.links.len() - 4),
+                p.purple,
+                lk.panel,
+                lk.cu_line,
+            )
+            .on_hover_text(
+                t.x.links[4..]
+                    .iter()
+                    .map(|l| format!("{} {}", l.key, l.name))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        }
+        if let Some(pr) = &t.profile {
+            pill(ui, &format!("profile {pr}"), p.subtext, lk.panel, lk.line)
+                .on_hover_text("The agent's account / config folder for this chat");
+        }
+        // $ cost (hover: tokens)
+        let tokens = t.x.tokens;
+        let text = if t.cost >= 0.005 {
+            Some(format!("${:.2}", t.cost))
+        } else if !tokens.is_empty() {
+            Some(format!("{} tokens", crate::usage::short(tokens.total())))
+        } else {
+            None
+        };
+        if let Some(text) = text {
+            let r = pill(ui, &text, p.subtext, lk.panel, lk.line)
+                .on_hover_ui(|ui| t.usage_tip(ui));
+            if r.clicked() {
+                crate::usage::request_open();
+            }
+        }
+        // a terminal chat: its terminal or the chat log
+        if t.mode == StartMode::Terminal || t.pane == Pane::Terminal {
+            let on = (t.pane == Pane::Terminal) as usize;
+            if let Some(k) = super::segmented(ui, &["Chat", "⌨ Terminal"], on, lk) {
+                t.pane = if k == 1 { Pane::Terminal } else { Pane::Chat };
+            }
+        }
+    });
+}
+
+/// The models of the chat's agent, and any other id.
+pub(super) fn model_menu(ui: &mut egui::Ui, t: &mut Task) {
+    ui.set_min_width(220.0);
+    for (v, label) in crate::prompts::models(t.kind) {
+        if ui
+            .add(egui::Button::selectable(t.model == *v, *label))
+            .clicked()
+        {
+            t.model = v.to_string();
+            ui.close();
+        }
+    }
+    ui.separator();
+    ui.label(RichText::new("Other model id:").small().weak());
+    ui.text_edit_singleline(&mut t.model);
+}
+
+fn primary(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, prim: Primary) {
+    match prim {
+        Primary::Stop => {
+            let r = button_parts(
+                ui,
+                &[
+                    ("■ Stop", lk.stop_text),
+                    ("  Esc", lk.stop_text.gamma_multiply(0.6)),
+                ],
+                Btn::Stop,
+                true,
+            )
+            .on_hover_text("Stop the agent (the messages you queued are dropped)");
+            if r.clicked() {
+                t.stop();
+                t.queue.clear();
+            }
+        }
+        Primary::Review => {
+            let label = if t.x.push_to.is_some() {
+                "Review & push"
+            } else {
+                "Review & merge"
+            };
+            let (main, more) = super::split_button(ui, label, t.worktree_ready);
+            if main
+                .on_hover_text("Look through the changes in the inspector")
+                .clicked()
+            {
+                cx.show(Tab::Changes);
+            }
+            let more = more.on_hover_text("Merge, push, open, discard");
+            egui::Popup::menu(&more).show(|ui| merge_menu(ui, t, cx, true));
+        }
+        Primary::Answer => {
+            if button(ui, "Answer", Btn::Primary, true)
+                .on_hover_text("It waits for you — reply")
+                .clicked()
+            {
+                if t.mode == StartMode::Terminal {
+                    t.pane = Pane::Terminal;
+                } else {
+                    t.pane = Pane::Chat;
+                    t.x.wb.focus_input = true;
+                }
+            }
+        }
+        Primary::None => {}
+    }
+}
+
+/// Merge / push / open / discard — the header's Review ▾ and the inspector footer's ▾.
+pub(super) fn merge_menu(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, with_merge: bool) {
+    ui.set_min_width(230.0);
+    let running = t.runner.is_some();
+    let (files, commits) = t.changes;
+    let has_work = t.worktree_ready && files + commits > 0;
+    let can = !running && has_work && t.status != crate::agents::Status::Merged;
+    if let Some(target) = t.x.push_to.clone() {
+        if ui
+            .add_enabled(
+                !running && has_work,
+                egui::Button::new(format!("⬆ {}", target.label())),
+            )
+            .on_hover_text(format!(
+                "Commit the agent's work and push it onto {}/{}",
+                target.remote, target.branch
+            ))
+            .clicked()
+        {
+            cx.out.push(t.push_to_action(target));
+            ui.close();
+        }
+    } else {
+        if with_merge
+            && ui
+                .add_enabled(can, egui::Button::new(format!("Merge into {}", t.base)))
+                .on_hover_text("Commit the agent's changes on its branch, then merge the branch")
+                .clicked()
+        {
+            cx.out.push(t.merge_action(false));
+            ui.close();
+        }
+        if ui
+            .add_enabled(can, egui::Button::new("Squash into staged changes"))
+            .on_hover_text(format!(
+                "Bring the changes into {} as staged changes, without a merge commit",
+                t.base
+            ))
+            .clicked()
+        {
+            cx.out.push(t.merge_action(true));
+            ui.close();
+        }
+        if with_merge {
+            let push = t.push_action();
+            if ui
+                .add_enabled(
+                    !running && has_work && push.is_some(),
+                    egui::Button::new("Push & PR"),
+                )
+                .on_hover_text("Commit the agent's work, push its branch and open a pull request")
+                .on_disabled_hover_text("Add a remote to this repository first")
+                .clicked()
+            {
+                if let Some(a) = push {
+                    cx.out.push(a);
+                }
+                ui.close();
+            }
+        }
+    }
+    ui.separator();
+    if ui
+        .add_enabled(t.worktree_ready, egui::Button::new("Open as tab"))
+        .on_hover_text(
+            "Open the agent's copy as a repository tab — stage, discard or edit like any repository",
+        )
+        .clicked()
+    {
+        cx.out.push(TaskAction::Review(t.worktree.clone()));
+        ui.close();
+    }
+    if ui
+        .add_enabled(!running && t.worktree_ready, egui::Button::new("Discard…"))
+        .on_hover_text("Delete the agent's copy and its branch")
+        .clicked()
+    {
+        cx.out.push(TaskAction::Discard {
+            task: t.id,
+            repo: t.repo.clone(),
+            worktree: t.worktree.clone(),
+            branch: t.branch.clone(),
+        });
+        ui.close();
+    }
+}
+
+fn more_menu(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, running: bool, inspector: bool) {
+    let ctx = ui.ctx().clone();
+    let more = button(ui, "⋯", Btn::Icon, true).on_hover_text("More");
+    let ready = t.worktree_ready;
+    egui::Popup::menu(&more).show(|ui| {
+        ui.set_min_width(250.0);
+        if ui.button("Rename").clicked() {
+            t.renaming = Some(t.title.clone());
+            ui.close();
+        }
+        if ui
+            .add_enabled(ready && !running, egui::Button::new("Fork chat"))
+            .on_hover_text("A new chat from this one's files right now (and, with Claude Code, its conversation) — try another direction without losing this one")
+            .clicked()
+        {
+            cx.fork = true;
+            ui.close();
+        }
+        ui.menu_button("Review with…", |ui| {
+            for k in AgentKind::all() {
+                if ui
+                    .add_enabled(k.find().is_some(), egui::Button::new(k.name()))
+                    .clicked()
+                {
+                    match t.start_review(k, &ctx) {
+                        Ok(()) => cx.show(Tab::Changes),
+                        Err(e) => cx.notify(e),
+                    }
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("A second agent reads the changes and lists real problems (it doesn't edit anything)");
+        ui.menu_button("Retry with another agent", |ui| {
+            for k in AgentKind::all() {
+                if ui.button(k.name()).clicked() {
+                    let first = t
+                        .log
+                        .iter()
+                        .find(|l| l.role == Role::You)
+                        .map(|l| l.text.clone())
+                        .unwrap_or_default();
+                    cx.retry = Some((t.repo.clone(), t.base.clone(), first, k));
+                    ui.close();
+                }
+            }
+        });
+        ui.separator();
+        if ui
+            .add_enabled(ready && !running, egui::Button::new(format!("Update from {}", t.base)))
+            .on_hover_text(format!("Merge {}'s new commits into the agent's copy", t.base))
+            .clicked()
+        {
+            cx.out.push(TaskAction::Sync {
+                repo: t.repo.clone(),
+                worktree: t.worktree.clone(),
+                base: t.base.clone(),
+            });
+            ui.close();
+        }
+        if ui.add_enabled(ready, egui::Button::new("Run tests")).clicked() {
+            if let Err(e) = t.run_tests(&ctx) {
+                cx.notify(e);
+            }
+            ui.close();
+        }
+        let resume = t.kind.can_resume() && t.session.is_some();
+        let label = if resume {
+            format!("Continue in {} (terminal)", t.kind.name())
+        } else {
+            format!("Start {} in the terminal", t.kind.name())
+        };
+        if ui
+            .add_enabled(ready && !running && t.exe().is_some(), egui::Button::new(label))
+            .on_hover_text("The agent's own full-screen interface, in its copy of the repository")
+            .clicked()
+        {
+            if let Err(e) = t.open_agent_terminal(&ctx, None) {
+                cx.notify(e);
+            }
+            ui.close();
+        }
+        ui.separator();
+        let editor = crate::desktop::editor();
+        let label = match &editor {
+            Some((name, _)) => format!("Open in {name}"),
+            None => "Open in editor".to_string(),
+        };
+        if ui
+            .add_enabled(ready, egui::Button::new(label))
+            .on_hover_text("Open the agent's copy of the repository in your code editor")
+            .clicked()
+        {
+            if let Err(e) = crate::desktop::open_in_editor(&t.worktree, None, None) {
+                cx.notify(e);
+            }
+            ui.close();
+        }
+        if ui.add_enabled(ready, egui::Button::new("Open in Terminal app")).clicked() {
+            if let Err(e) = crate::desktop::open_terminal_app(&t.worktree) {
+                cx.notify(e);
+            }
+            ui.close();
+        }
+        if ui.add_enabled(ready, egui::Button::new("Show in file manager")).clicked() {
+            crate::tabs::reveal_in_file_manager(&t.worktree);
+            ui.close();
+        }
+        if ui.button("Copy folder path").clicked() {
+            ui.ctx().copy_text(t.worktree.display().to_string());
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .button("Workspace setup…")
+            .on_hover_text("Files to copy, install, run and test commands for every agent copy")
+            .clicked()
+        {
+            cx.workspace_for = Some(t.repo.clone());
+            ui.close();
+        }
+        if ui
+            .button("Agent instructions (CLAUDE.md)…")
+            .on_hover_text("CLAUDE.md / AGENTS.md — what every agent should know about this project")
+            .clicked()
+        {
+            cx.out.push(instructions_action(&t.repo));
+            ui.close();
+        }
+        ui.separator();
+        let label = if inspector {
+            "Hide the inspector"
+        } else {
+            "Show the inspector"
+        };
+        if ui
+            .add(egui::Button::new(label).shortcut_text(theme::shortcut("B")))
+            .clicked()
+        {
+            cx.toggle_inspector = true;
+            ui.close();
+        }
+    });
+}

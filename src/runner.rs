@@ -297,33 +297,63 @@ impl RunPanel {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, dir: &Path) {
+        self.ui_with(ui, dir, false, &mut |_| {});
+    }
+
+    /// The panel; `compact` = a smaller strip titled "Terminal" (an agent chat's inspector),
+    /// `extra` adds buttons at the strip's right end.
+    pub fn ui_with(
+        &mut self,
+        ui: &mut egui::Ui,
+        dir: &Path,
+        compact: bool,
+        extra: &mut dyn FnMut(&mut egui::Ui),
+    ) {
         let p = pal(ui);
         let ctx = ui.ctx().clone();
         // strip: one pill per session + actions
         let mut close = None;
         let mut start: Option<(String, Option<String>)> = None;
+        // from a session pill's menu: (session, restart?) — restart, or Ctrl+C
+        let mut poke: Option<(usize, bool)> = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(RichText::new("▶ RUN").small().strong().color(p.faint));
+            if compact {
+                ui.label(
+                    RichText::new("Terminal")
+                        .size(11.5)
+                        .strong()
+                        .color(p.text_strong),
+                );
+                ui.add_space(4.0);
+            } else {
+                ui.label(RichText::new("▶ RUN").small().strong().color(p.faint));
+            }
             for (i, s) in self.sessions.iter().enumerate() {
                 let dead = s.term.exited();
                 let sel = i == self.active;
-                let text = RichText::new(format!("{}{}", if dead { "■ " } else { "● " }, s.title))
-                    .color(if sel { p.text_strong } else { p.subtext });
-                let r = ui.add(
-                    egui::Button::new(text)
-                        .fill(if sel {
-                            p.surface1
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        })
-                        .stroke(if sel {
-                            Stroke::new(1.0, p.border)
-                        } else {
-                            Stroke::NONE
-                        })
-                        .corner_radius(6.0),
-                );
+                let mut text =
+                    RichText::new(format!("{}{}", if dead { "■ " } else { "● " }, s.title))
+                        .color(if sel { p.text_strong } else { p.subtext });
+                if compact {
+                    text = text.size(11.5);
+                }
+                let mut b = egui::Button::new(text)
+                    .fill(if sel {
+                        p.surface1
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    })
+                    .stroke(if sel {
+                        Stroke::new(1.0, p.border)
+                    } else {
+                        Stroke::NONE
+                    })
+                    .corner_radius(6.0);
+                if compact {
+                    b = b.min_size(vec2(0.0, 20.0));
+                }
+                let r = ui.add(b);
                 if r.clicked() {
                     self.active = i;
                 }
@@ -331,13 +361,29 @@ impl RunPanel {
                     close = Some(i);
                 }
                 r.context_menu(|ui| {
+                    if s.command.is_some() && ui.button("Restart").clicked() {
+                        poke = Some((i, true));
+                        ui.close();
+                    }
+                    if !dead && ui.button("Stop (Ctrl+C)").clicked() {
+                        poke = Some((i, false));
+                        ui.close();
+                    }
                     if ui.button("Close").clicked() {
                         close = Some(i);
                         ui.close();
                     }
                 });
             }
-            let add = ui.small_button("✚").on_hover_text("New terminal or task");
+            let add = if compact {
+                ui.add(
+                    egui::Label::new(RichText::new(" + ").size(13.0).color(p.subtext))
+                        .sense(egui::Sense::click()),
+                )
+            } else {
+                ui.small_button("✚")
+            }
+            .on_hover_text("New terminal or task");
             egui::Popup::menu(&add).show(|ui| {
                 ui.set_min_width(220.0);
                 if ui.button("New terminal").clicked() {
@@ -359,6 +405,7 @@ impl RunPanel {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                extra(ui);
                 if !self.fixed
                     && ui
                         .small_button("Hide")
@@ -373,21 +420,27 @@ impl RunPanel {
                         s.url = find_url(&s.term.contents());
                     }
                     if let Some(u) = s.url.clone() {
-                        if ui
-                            .add(
+                        let open = if compact {
+                            let short = u
+                                .trim_start_matches("http://")
+                                .trim_start_matches("https://")
+                                .trim_end_matches('/')
+                                .to_string();
+                            ui.link(RichText::new(format!("{short} ↗")).size(11.5))
+                        } else {
+                            ui.add(
                                 egui::Button::new(
                                     RichText::new(format!("🌐 {u}")).color(p.on_accent),
                                 )
                                 .fill(p.accent)
                                 .stroke(Stroke::NONE),
                             )
-                            .on_hover_text("Open in the browser")
-                            .clicked()
-                        {
+                        };
+                        if open.on_hover_text("Open in the browser").clicked() {
                             ctx.open_url(egui::OpenUrl::new_tab(u));
                         }
                     }
-                    if let Some(cmd) = s.command.clone() {
+                    if let Some(cmd) = s.command.clone().filter(|_| !compact) {
                         if ui
                             .small_button("↻")
                             .on_hover_text(format!("Restart: {cmd}"))
@@ -402,7 +455,8 @@ impl RunPanel {
                             }
                         }
                     }
-                    if !s.term.exited()
+                    if !compact
+                        && !s.term.exited()
                         && ui
                             .small_button("■")
                             .on_hover_text("Stop (Ctrl+C)")
@@ -413,6 +467,21 @@ impl RunPanel {
                 }
             });
         });
+        if let Some((i, restart)) = poke {
+            if let Some(s) = self.sessions.get_mut(i) {
+                match s.command.clone() {
+                    Some(cmd) if restart && s.term.exited() => {
+                        start = Some((s.title.clone(), Some(cmd)));
+                    }
+                    Some(cmd) if restart => {
+                        s.term.write(&[3]);
+                        s.term.run_line(&cmd);
+                        s.url = None;
+                    }
+                    _ => s.term.write(&[3]),
+                }
+            }
+        }
         if let Some(i) = close {
             self.sessions.remove(i);
             self.active = self.active.min(self.sessions.len().saturating_sub(1));

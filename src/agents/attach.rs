@@ -309,6 +309,168 @@ fn texture(ctx: &egui::Context, path: &Path, max: usize) -> Option<egui::Texture
 
 type Shot = Arc<Mutex<Option<Result<PathBuf, String>>>>;
 
+/// Images pasted with ⌘V (with no text on the clipboard) or dropped on the window go into
+/// `text` as mentions (folders still open as repositories). Returns an error to show.
+pub fn take_images(ctx: &egui::Context, text: &mut String) -> Option<String> {
+    let mut err = None;
+    let pasted: Vec<Arc<egui::ColorImage>> = ctx.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::PasteImage(img) => Some(img.clone()),
+                _ => None,
+            })
+            .collect()
+    });
+    for img in pasted {
+        match stage_image(&img) {
+            Ok(m) => add_mention(text, &m),
+            Err(e) => err = Some(format!("Could not save the pasted image: {e}")),
+        }
+    }
+    let dropped: Vec<PathBuf> = ctx.input_mut(|i| {
+        let (imgs, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut i.raw.dropped_files)
+            .into_iter()
+            .partition(|f| is_image(f.path()));
+        i.raw.dropped_files = rest;
+        imgs.into_iter().map(|f| f.path().to_path_buf()).collect()
+    });
+    for p in dropped {
+        match stage_file(&p) {
+            Ok(m) => add_mention(text, &m),
+            Err(e) => err = Some(e),
+        }
+    }
+    err
+}
+
+/// Image files are being dragged over the window.
+pub fn hovering_images(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        i.raw
+            .hovered_files
+            .iter()
+            .any(|f| f.path.as_deref().is_some_and(is_image))
+    })
+}
+
+/// A screenshot started with [`start_shot`] under `id` is still being taken.
+pub fn shot_busy(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<Shot>(id)).is_some()
+}
+
+/// Take a screenshot of an area of the screen (macOS `screencapture -i`); [`poll_shot`] adds it.
+pub fn start_shot(ctx: &egui::Context, id: egui::Id) {
+    let s: Shot = Arc::new(Mutex::new(None));
+    ctx.data_mut(|d| d.insert_temp(id, s.clone()));
+    let ctx2 = ctx.clone();
+    std::thread::spawn(move || {
+        let path = std::env::temp_dir().join(format!("foxgit-shot-{}.png", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let r = std::process::Command::new("screencapture")
+            .arg("-i")
+            .arg(&path)
+            .status();
+        let res = match r {
+            // Esc in screencapture leaves no file: nothing to say
+            Ok(_) if path.is_file() => Ok(path),
+            Ok(_) => Err(String::new()),
+            Err(e) => Err(format!("Could not start screencapture: {e}")),
+        };
+        if let Ok(mut g) = s.lock() {
+            *g = Some(res);
+        }
+        ctx2.request_repaint();
+    });
+}
+
+/// A finished screenshot goes into `text`. Returns an error to show.
+pub fn poll_shot(ctx: &egui::Context, id: egui::Id, text: &mut String) -> Option<String> {
+    let shot: Shot = ctx.data(|d| d.get_temp::<Shot>(id))?;
+    let done = shot.lock().ok().and_then(|mut g| g.take());
+    let mut err = None;
+    match done {
+        Some(Ok(path)) => {
+            match stage_file(&path) {
+                Ok(m) => add_mention(text, &m),
+                Err(e) => err = Some(e),
+            }
+            let _ = std::fs::remove_file(&path);
+            ctx.data_mut(|d| d.remove::<Shot>(id));
+        }
+        Some(Err(e)) => {
+            if !e.is_empty() {
+                err = Some(e);
+            }
+            ctx.data_mut(|d| d.remove::<Shot>(id));
+        }
+        None => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+    }
+    err
+}
+
+/// The attached images of `text` as chips (thumbnail, name, ✕).
+pub fn image_chips(ui: &mut egui::Ui, text: &mut String, worktree: Option<&Path>) {
+    let ctx = ui.ctx().clone();
+    let p = crate::theme::pal(ui);
+    let mut remove = None;
+    for rel in &mentions(text) {
+        let file = file_of(rel, worktree);
+        let name = Path::new(rel)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        egui::Frame::new()
+            .fill(p.surface0)
+            .stroke(egui::Stroke::new(
+                1.0,
+                if file.is_some() { p.border } else { p.red },
+            ))
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(4, 3))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    match file.as_deref().and_then(|f| texture(&ctx, f, 28)) {
+                        Some(tex) => {
+                            let size = tex.size_vec2();
+                            let r = ui.add(egui::Image::new(&tex).fit_to_exact_size(size));
+                            if let Some(f) = &file {
+                                let big = texture(&ctx, f, 240);
+                                r.on_hover_ui(|ui| {
+                                    if let Some(b) = big {
+                                        ui.add(
+                                            egui::Image::new(&b).fit_to_exact_size(b.size_vec2()),
+                                        );
+                                    }
+                                });
+                            }
+                        }
+                        None => {
+                            ui.label(RichText::new("🖼").color(p.subtext));
+                        }
+                    }
+                    ui.label(RichText::new(short_name(&name)).small().color(p.subtext))
+                        .on_hover_text(if file.is_some() {
+                            name.clone()
+                        } else {
+                            format!("{name} — the file is gone")
+                        });
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Remove from the message")
+                        .clicked()
+                    {
+                        remove = Some(rel.clone());
+                    }
+                });
+            });
+    }
+    if let Some(r) = remove {
+        remove_mention(text, &r);
+    }
+}
+
 /// Under a message box: the attached images as chips (thumbnail, ✕), 📷 Screenshot on macOS,
 /// and — when `take_input` — images pasted with ⌘V or dropped on the window are added to
 /// `text`. Returns an error to show, if any.
@@ -321,145 +483,29 @@ pub fn strip(
     let mut err = None;
     let ctx = ui.ctx().clone();
     if take_input {
-        // ⌘V with an image (and no text) on the clipboard
-        let pasted: Vec<Arc<egui::ColorImage>> = ctx.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::PasteImage(img) => Some(img.clone()),
-                    _ => None,
-                })
-                .collect()
-        });
-        for img in pasted {
-            match stage_image(&img) {
-                Ok(m) => add_mention(text, &m),
-                Err(e) => err = Some(format!("Could not save the pasted image: {e}")),
-            }
-        }
-        // image files dropped on the window (folders still open as repositories)
-        let dropped: Vec<PathBuf> = ctx.input_mut(|i| {
-            let (imgs, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut i.raw.dropped_files)
-                .into_iter()
-                .partition(|f| is_image(f.path()));
-            i.raw.dropped_files = rest;
-            imgs.into_iter().map(|f| f.path().to_path_buf()).collect()
-        });
-        for p in dropped {
-            match stage_file(&p) {
-                Ok(m) => add_mention(text, &m),
-                Err(e) => err = Some(e),
-            }
-        }
+        err = take_images(&ctx, text);
     }
-    // a screenshot being taken
     let shot_id = ui.scope_id().with("foxgit_shot");
-    let shot: Option<Shot> = ctx.data(|d| d.get_temp::<Shot>(shot_id));
-    if let Some(s) = &shot {
-        let done = s.lock().ok().and_then(|mut g| g.take());
-        match done {
-            Some(Ok(path)) => {
-                match stage_file(&path) {
-                    Ok(m) => add_mention(text, &m),
-                    Err(e) => err = Some(e),
-                }
-                let _ = std::fs::remove_file(&path);
-                ctx.data_mut(|d| d.remove::<Shot>(shot_id));
-            }
-            Some(Err(e)) => {
-                if !e.is_empty() {
-                    err = Some(e);
-                }
-                ctx.data_mut(|d| d.remove::<Shot>(shot_id));
-            }
-            None => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
-        }
+    if let Some(e) = poll_shot(&ctx, shot_id, text) {
+        err = Some(e);
     }
     let p = crate::theme::pal(ui);
     let attached = mentions(text);
-    let hovering = take_input
-        && ctx.input(|i| {
-            i.raw
-                .hovered_files
-                .iter()
-                .any(|f| f.path.as_deref().is_some_and(is_image))
-        });
+    let hovering = take_input && hovering_images(&ctx);
     if attached.is_empty() && !hovering && !cfg!(target_os = "macos") {
         return err;
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let mut remove = None;
-        for rel in &attached {
-            let file = file_of(rel, worktree);
-            let name = Path::new(rel)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            egui::Frame::new()
-                .fill(p.surface0)
-                .stroke(egui::Stroke::new(1.0, if file.is_some() { p.border } else { p.red }))
-                .corner_radius(6.0)
-                .inner_margin(egui::Margin::symmetric(4, 3))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        match file.as_deref().and_then(|f| texture(&ctx, f, 28)) {
-                            Some(tex) => {
-                                let size = tex.size_vec2();
-                                let r = ui.add(egui::Image::new(&tex).fit_to_exact_size(size));
-                                if let Some(f) = &file {
-                                    let big = texture(&ctx, f, 240);
-                                    r.on_hover_ui(|ui| {
-                                        if let Some(b) = big {
-                                            ui.add(egui::Image::new(&b).fit_to_exact_size(b.size_vec2()));
-                                        }
-                                    });
-                                }
-                            }
-                            None => {
-                                ui.label(RichText::new("🖼").color(p.subtext));
-                            }
-                        }
-                        ui.label(RichText::new(short_name(&name)).small().color(p.subtext))
-                            .on_hover_text(if file.is_some() { name.clone() } else { format!("{name} — the file is gone") });
-                        if ui.small_button("×").on_hover_text("Remove from the message").clicked() {
-                            remove = Some(rel.clone());
-                        }
-                    });
-                });
-        }
-        if let Some(r) = remove {
-            remove_mention(text, &r);
-        }
+        image_chips(ui, text, worktree);
         if cfg!(target_os = "macos") && take_input {
-            let busy = shot.is_some();
+            let busy = shot_busy(&ctx, shot_id);
             if ui
                 .add_enabled(!busy, egui::Button::new(RichText::new(if busy { "📷 Select an area…" } else { "📷 Screenshot" }).small()))
                 .on_hover_text("Take a screenshot of an area of the screen and attach it (⌘V pastes an image too, or drop image files here)")
                 .clicked()
             {
-                let s: Shot = Arc::new(Mutex::new(None));
-                ctx.data_mut(|d| d.insert_temp(shot_id, s.clone()));
-                let ctx2 = ctx.clone();
-                std::thread::spawn(move || {
-                    let path = std::env::temp_dir().join(format!("foxgit-shot-{}.png", std::process::id()));
-                    let _ = std::fs::remove_file(&path);
-                    let r = std::process::Command::new("screencapture")
-                        .arg("-i")
-                        .arg(&path)
-                        .status();
-                    let res = match r {
-                        // Esc in screencapture leaves no file: nothing to say
-                        Ok(_) if path.is_file() => Ok(path),
-                        Ok(_) => Err(String::new()),
-                        Err(e) => Err(format!("Could not start screencapture: {e}")),
-                    };
-                    if let Ok(mut g) = s.lock() {
-                        *g = Some(res);
-                    }
-                    ctx2.request_repaint();
-                });
+                start_shot(&ctx, shot_id);
             }
         }
         if hovering {
@@ -516,7 +562,7 @@ pub fn thumbs(ui: &mut egui::Ui, text: &str) {
 
 /// Dev only: a made-up screenshot (a little window mock-up) for `FOXGIT_DEMO=images`.
 #[cfg(debug_assertions)]
-fn demo_image() -> Option<String> {
+pub(super) fn demo_image() -> Option<String> {
     let (w, h) = (320usize, 200usize);
     let mut px = vec![egui::Color32::from_rgb(30, 32, 44); w * h];
     for y in 0..h {

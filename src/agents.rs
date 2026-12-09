@@ -21,6 +21,7 @@ pub mod panes;
 pub mod remote;
 mod steps;
 mod tasklinks;
+mod workbench;
 pub mod workspace;
 
 pub use tasklinks::LinkedStart;
@@ -638,6 +639,9 @@ pub enum Role {
 pub struct Line {
     pub role: Role,
     pub text: String,
+    /// Turn summary / how a message was sent (`workbench::model::Meta`); none on older lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<workbench::model::Meta>,
 }
 
 /// What a background run sends back.
@@ -692,8 +696,6 @@ pub struct Task {
     /// Chats started together on the same task, to compare (id of the first one).
     pub group: Option<u64>,
     review: crate::agent_review::Review,
-    /// Filter of the "attach file" picker.
-    attach: String,
     renaming: Option<String>,
     /// Started in Chat or Terminal mode.
     mode: StartMode,
@@ -749,6 +751,8 @@ struct Extra {
     steps: steps::Steps,
     /// ClickUp tasks this chat works on (`tasklinks.rs`).
     links: Vec<crate::clickup::Link>,
+    /// The chat page's own state (`workbench.rs`).
+    wb: workbench::ChatState,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -1044,10 +1048,10 @@ impl Agents {
                 let mut log = t.log;
                 let status = match t.status {
                     Status::Running => {
-                        log.push(Line {
-                            role: Role::Info,
-                            text: "FoxGit was closed while the agent was working — send a message to carry on.".into(),
-                        });
+                        log.push(Line::new(
+                            Role::Info,
+                            "FoxGit was closed while the agent was working — send a message to carry on.".into(),
+                        ));
                         Status::Stopped
                     }
                     s => s,
@@ -1084,7 +1088,6 @@ impl Agents {
                     envs,
                     group: t.group,
                     review: Default::default(),
-                    attach: String::new(),
                     renaming: None,
                     mode: t.mode,
                     launch: None,
@@ -1517,9 +1520,9 @@ impl Agents {
         envs.extend(workspace::env(&src.repo, &wt, new_id));
         let mut log = src.log.clone();
         let same_session = src.kind == AgentKind::Claude && src.session.is_some();
-        log.push(Line {
-            role: Role::Info,
-            text: if same_session {
+        log.push(Line::new(
+            Role::Info,
+            if same_session {
                 format!(
                     "Forked from “{}” — same conversation, its own copy of the files.",
                     src.title
@@ -1531,7 +1534,7 @@ impl Agents {
                     src.kind.name()
                 )
             },
-        });
+        ));
         let t = Task {
             id: new_id,
             kind: src.kind,
@@ -1559,7 +1562,6 @@ impl Agents {
             envs,
             group: src.group,
             review: Default::default(),
-            attach: String::new(),
             renaming: None,
             mode: StartMode::Chat,
             launch: None,
@@ -1680,10 +1682,10 @@ impl Agents {
     pub fn mark_merged(&mut self, id: u64) {
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
             t.status = Status::Merged;
-            t.log.push(Line {
-                role: Role::Info,
-                text: format!("Merged {} into {}.", t.branch, t.base),
-            });
+            t.log.push(Line::new(
+                Role::Info,
+                format!("Merged {} into {}.", t.branch, t.base),
+            ));
             t.refresh_changes();
         }
     }
@@ -2310,10 +2312,7 @@ impl Agents {
                 session: None,
                 log: log
                     .iter()
-                    .map(|(r, x)| Line {
-                        role: *r,
-                        text: x.to_string(),
-                    })
+                    .map(|(r, x)| Line::new(*r, x.to_string()))
                     .collect(),
                 cost,
                 changes: (0, 0),
@@ -2334,7 +2333,6 @@ impl Agents {
                 envs: Vec::new(),
                 group: None,
                 review: Default::default(),
-                attach: String::new(),
                 renaming: None,
                 mode: StartMode::Chat,
                 launch: None,
@@ -2445,9 +2443,17 @@ impl Agents {
             "changes" => t.pane = Pane::Changes,
             "files" => t.pane = Pane::Files,
             "terminal" => t.pane = Pane::Terminal,
-            "chat" => t.input = "Also cover pagination @src/orders.rs".into(),
-            "split" | "split3" => panes::demo(t, pane),
-            "steps" => steps::demo(t),
+            "chat" => {
+                t.input = "Also cover pagination".into();
+                t.x.wb.attached = vec!["src/orders.rs".into()];
+            }
+            "steps" => {
+                steps::demo(t);
+                workbench::demo::tab(&self.ctx, workbench::Tab::Steps);
+            }
+            "split" | "split3" | "workbench" | "review" => {
+                return workbench::demo::fill(self, single, pane);
+            }
             _ => return None,
         }
         Some(single)
@@ -2522,7 +2528,6 @@ impl Agents {
             envs,
             group: None,
             review: Default::default(),
-            attach: String::new(),
             renaming: None,
             mode: f.mode,
             launch: None,
@@ -2623,7 +2628,8 @@ impl Agents {
                 if let Ok(r) = rx.try_recv() {
                     t.x.testing = None;
                     match r {
-                        Ok(_) => {
+                        Ok(out) => {
+                            t.turn_tested(true, &out);
                             t.push(Role::Info, format!("✔ Tests pass (`{}`)", t.x.test_cmd));
                             t.x.auto_tries = 0;
                             tasklinks::finished(t, &mut self.link_events);
@@ -2632,6 +2638,7 @@ impl Agents {
                             }
                         }
                         Err(out) if t.x.auto_tries < 3 => {
+                            t.turn_tested(false, &out);
                             t.x.auto_tries += 1;
                             t.push(
                                 Role::Info,
@@ -2644,9 +2651,14 @@ impl Agents {
                                 "The tests failed (`{}`):\n```\n{out}\n```\nFix the code so they pass. Don't weaken, skip or delete tests.",
                                 t.x.test_cmd
                             );
-                            t.say(msg, &ctx);
+                            let via = format!(
+                                "auto-test · try {} of 3 · sent automatically",
+                                t.x.auto_tries
+                            );
+                            t.say_via(msg, via, &ctx);
                         }
-                        Err(_) => {
+                        Err(out) => {
+                            t.turn_tested(false, &out);
                             t.push(
                                 Role::Error,
                                 "Tests still fail after 3 tries — over to you.".into(),
@@ -2713,6 +2725,8 @@ impl Agents {
                 if t.status != Status::Stopped {
                     t.status = if ok { Status::Idle } else { Status::Failed };
                 }
+                // the turn's summary card (files, time, cost; Auto-test adds its result)
+                t.turn_ends(ok);
                 // messages typed meanwhile go next
                 if let Some(next) = t.queue.pop_front() {
                     if let Some(exe) = t.exe() {
@@ -2792,730 +2806,10 @@ impl Agents {
 
     // ------------------------------------------------------------------ task view
 
-    /// The chat with one agent (shown in the main area of the repository tab), maybe split
-    /// into panes (`panes.rs`).
+    /// The chat with one agent (shown in the main area of the repository tab): the workbench
+    /// (`workbench.rs`).
     pub fn task_view(&mut self, ui: &mut egui::Ui, id: u64) -> Vec<TaskAction> {
-        panes::task_view(self, ui, id)
-    }
-
-    /// One drawing of the chat: all of it, or (split) the header + first pane / another pane.
-    fn task_part(&mut self, ui: &mut egui::Ui, id: u64, part: &mut panes::Part) -> Vec<TaskAction> {
-        let mut out = Vec::new();
-        let ctx = self.ctx.clone();
-        // what the message bar offers (read before borrowing the task)
-        let mut snippets = crate::prompts::builtin();
-        snippets.extend(self.snippets.iter().cloned());
-        let files =
-            self.tasks.iter().find(|t| t.id == id).and_then(|t| {
-                (t.worktree_ready && !t.attach.is_empty()).then(|| t.worktree.clone())
-            });
-        let files = files.map(|wt| self.files_of(&wt)).unwrap_or_default();
-        let group_size = self
-            .tasks
-            .iter()
-            .find(|t| t.id == id)
-            .and_then(|t| t.group)
-            .map(|g| self.tasks.iter().filter(|x| x.group == Some(g)).count())
-            .unwrap_or(0);
-        let mut retry: Option<(PathBuf, String, String, AgentKind)> = None;
-        let mut fork = false;
-        let mut fan: Option<Vec<String>> = None;
-        let mut restore: Option<usize> = None;
-        let mut workspace_for: Option<PathBuf> = None;
-        // a dialog on top takes pasted / dropped images instead of the chat
-        let modal = self.new_task.is_some() || self.restore_ask.is_some();
-        let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) else {
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("This agent chat was removed.").weak())
-                });
-            });
-            return out;
-        };
-        let p = pal(ui);
-        let running = t.runner.is_some();
-        if running {
-            ctx.request_repaint_after(Duration::from_millis(500));
-        }
-
-        // ---- header
-        egui::Panel::top("agent_header")
-            .frame(theme::panel(p.base, 14, 10))
-            .show_collapsible(ui, &mut part.first(), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(if t.mode == StartMode::Terminal {
-                            "⌨"
-                        } else {
-                            "✨"
-                        })
-                        .size(18.0)
-                        .color(p.accent_hover),
-                    );
-                    match &mut t.renaming {
-                        Some(name) => {
-                            let r = ui.add(egui::TextEdit::singleline(name).desired_width(360.0));
-                            r.request_focus();
-                            if r.lost_focus() {
-                                let n = name.trim().to_string();
-                                if !n.is_empty() && !ui.input(|i| i.key_pressed(egui::Key::Escape))
-                                {
-                                    t.title = n;
-                                }
-                                t.renaming = None;
-                            }
-                        }
-                        None => {
-                            let r = ui.add(
-                                egui::Label::new(
-                                    RichText::new(&t.title)
-                                        .size(16.0)
-                                        .strong()
-                                        .color(p.text_strong),
-                                )
-                                .sense(egui::Sense::click())
-                                .truncate(),
-                            );
-                            if r.on_hover_text("Double-click to rename").double_clicked() {
-                                t.renaming = Some(t.title.clone());
-                            }
-                        }
-                    }
-                    if group_size > 1 && ui.link(format!("1 of {group_size} runs · compare")).clicked() {
-                        out.push(TaskAction::Board);
-                    }
-                    if let Some(u) = t.x.undo.clone() {
-                        if !running && ui.small_button("↶ Undo restore").on_hover_text("Put the files back to how they were before the last restore").clicked() {
-                            t.x.undo = None;
-                            out.push(TaskAction::Restore {
-                                task: t.id,
-                                repo: t.repo.clone(),
-                                worktree: t.worktree.clone(),
-                                head: u.head,
-                                snapshot: u.snapshot,
-                                note: "The last restore was undone; the files are back to how they were.".into(),
-                            });
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if running {
-                            if ui
-                                .button("⏹  Stop")
-                                .on_hover_text("Stop the agent")
-                                .clicked()
-                            {
-                                t.stop();
-                                t.queue.clear();
-                            }
-                            ui.add(egui::Spinner::new().size(14.0));
-                            let secs = t.started.map(|s| s.elapsed().as_secs()).unwrap_or(0);
-                            ui.label(
-                                RichText::new(format!("working · {}:{:02}", secs / 60, secs % 60))
-                                    .color(p.accent_hover),
-                            );
-                        } else if let Some((txt, c)) = t.hook_label(p) {
-                            ui.label(RichText::new(txt).color(c));
-                        } else {
-                            let (txt, c) = status_label(t.status, p);
-                            ui.label(RichText::new(txt).color(c));
-                        }
-                    });
-                });
-                ui.horizontal(|ui| {
-                    let mut info = format!("{} · {} · from {}", t.kind.name(), t.branch, t.base);
-                    if !t.model.is_empty() {
-                        info.push_str(&format!(" · {}", t.model));
-                    }
-                    if let Some(pr) = &t.profile {
-                        info.push_str(&format!(" · profile {pr}"));
-                    }
-                    if t.cost > 0.0 {
-                        info.push_str(&format!(" · ≈ ${:.2} at API prices", t.cost));
-                    }
-                    let r = ui.label(RichText::new(info).small().color(p.faint));
-                    t.usage_badge(ui, r);
-                    tasklinks::header_pills(ui, &t.x.links);
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let (files_n, commits) = t.changes;
-                    let changes = if files_n + commits > 0 {
-                        format!("Changes ({files_n})")
-                    } else {
-                        "Changes".to_string()
-                    };
-                    let labels = ["💬 Chat".to_string(), changes, "Files".to_string(), "⌨ Terminal".to_string()];
-                    let refs: Vec<&str> = labels.iter().map(|x| x.as_str()).collect();
-                    let panes = [Pane::Chat, Pane::Changes, Pane::Files, Pane::Terminal];
-                    let mut idx = panes.iter().position(|p| *p == t.pane).unwrap_or(0);
-                    if !part.split() && theme::segmented(ui, &refs, &mut idx) {
-                        t.pane = panes[idx];
-                        if t.pane == Pane::Changes {
-                            t.review.invalidate();
-                        }
-                        if t.pane == Pane::Files {
-                            t.x.files.invalidate();
-                        }
-                    }
-                    panes::split_menu(ui, &mut t.x.panes, &mut t.pane);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let ready = t.worktree_ready;
-                        let more = ui.button("⋯").on_hover_text("More");
-                        egui::Popup::menu(&more).show(|ui| {
-                            ui.set_min_width(230.0);
-                            if ui.button("Rename").clicked() {
-                                t.renaming = Some(t.title.clone());
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(t.worktree_ready && !running, egui::Button::new("Fork chat"))
-                                .on_hover_text("A new chat from this one's files right now (and, with Claude Code, its conversation) — try another direction without losing this one")
-                                .clicked()
-                            {
-                                fork = true;
-                                ui.close();
-                            }
-                            ui.menu_button("Review with…", |ui| {
-                                for k in AgentKind::all() {
-                                    if ui.add_enabled(k.find().is_some(), egui::Button::new(k.name())).clicked() {
-                                        match t.start_review(k, &ctx) {
-                                            Ok(()) => t.pane = Pane::Changes,
-                                            Err(e) => out.push(TaskAction::Notify(e, false)),
-                                        }
-                                        ui.close();
-                                    }
-                                }
-                            });
-                            ui.menu_button("Retry with another agent", |ui| {
-                                for k in AgentKind::all() {
-                                    if ui.button(k.name()).clicked() {
-                                        let first = t
-                                            .log
-                                            .iter()
-                                            .find(|l| l.role == Role::You)
-                                            .map(|l| l.text.clone())
-                                            .unwrap_or_default();
-                                        retry = Some((t.repo.clone(), t.base.clone(), first, k));
-                                        ui.close();
-                                    }
-                                }
-                            });
-                            ui.separator();
-                            if ui
-                                .add_enabled(
-                                    ready && !running,
-                                    egui::Button::new(format!("Update from {}", t.base)),
-                                )
-                                .on_hover_text(format!(
-                                    "Merge {}'s new commits into the agent's copy",
-                                    t.base
-                                ))
-                                .clicked()
-                            {
-                                out.push(TaskAction::Sync {
-                                    repo: t.repo.clone(),
-                                    worktree: t.worktree.clone(),
-                                    base: t.base.clone(),
-                                });
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(ready, egui::Button::new("Run tests"))
-                                .clicked()
-                            {
-                                if let Err(e) = t.run_tests(&ctx) {
-                                    out.push(TaskAction::Notify(e, false));
-                                }
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Workspace setup…").on_hover_text("Files to copy, install, run and test commands for every agent copy").clicked() {
-                                workspace_for = Some(t.repo.clone());
-                                ui.close();
-                            }
-                            if ui.button("Agent instructions…").on_hover_text("CLAUDE.md / AGENTS.md — what every agent should know about this project").clicked() {
-                                out.push(instructions_action(&t.repo));
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui
-                                .add_enabled(ready, egui::Button::new("Open in Terminal app"))
-                                .clicked()
-                            {
-                                if let Err(e) = crate::desktop::open_terminal_app(&t.worktree) {
-                                    out.push(TaskAction::Notify(e, false));
-                                }
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(ready, egui::Button::new("Show in file manager"))
-                                .clicked()
-                            {
-                                crate::tabs::reveal_in_file_manager(&t.worktree);
-                                ui.close();
-                            }
-                            if ui.button("Copy folder path").clicked() {
-                                ui.ctx().copy_text(t.worktree.display().to_string());
-                                ui.close();
-                            }
-                        });
-                        let editor = crate::desktop::editor();
-                        let label = match &editor {
-                            Some((name, _)) => format!("Open in {name}"),
-                            None => "Open in editor".to_string(),
-                        };
-                        if ui
-                            .add_enabled(ready, egui::Button::new(label))
-                            .on_hover_text(
-                                "Open the agent's copy of the repository in your code editor",
-                            )
-                            .clicked()
-                        {
-                            if let Err(e) = crate::desktop::open_in_editor(&t.worktree, None, None)
-                            {
-                                out.push(TaskAction::Notify(e, false));
-                            }
-                        }
-                    });
-                });
-            });
-
-        // ---- split view: the rest goes into this drawing's pane
-        let mut pane_ui = part.enter(ui, t);
-        let ui = &mut pane_ui;
-
-        // ---- actions (+ message box in the Chat tab)
-        egui::Panel::bottom("agent_input")
-            .frame(theme::panel(p.mantle, 14, 10))
-            .show_collapsible(ui, &mut part.input(), |ui| {
-                let (files_n, commits) = t.changes;
-                ui.horizontal(|ui| {
-                    part.status(
-                        ui,
-                        RichText::new(if files_n + commits == 0 {
-                            "No changes yet".to_string()
-                        } else {
-                            format!("{files_n} file(s) changed · {commits} commit(s) on {}", t.branch)
-                        })
-                        .color(p.subtext),
-                    );
-                    part.actions(ui, |ui| {
-                        let has_work = t.worktree_ready && files_n + commits > 0;
-                        ui.add_enabled_ui(!running && t.worktree_ready, |ui| {
-                            if ui.button("Discard…").on_hover_text("Delete the agent's copy and its branch").clicked() {
-                                out.push(TaskAction::Discard {
-                                    task: t.id,
-                                    repo: t.repo.clone(),
-                                    worktree: t.worktree.clone(),
-                                    branch: t.branch.clone(),
-                                });
-                            }
-                        });
-                        ui.add_enabled_ui(!running && has_work && t.status != Status::Merged && t.x.push_to.is_none(), |ui| {
-                            let merge = theme::primary_button(ui, &format!("Merge into {}", t.base), true)
-                                .on_hover_text("Commit the agent's changes on its branch, then merge the branch");
-                            if merge.clicked() {
-                                out.push(t.merge_action(false));
-                            }
-                            let more = ui.button("⏷").on_hover_text("More merge options");
-                            egui::Popup::menu(&more).show(|ui| {
-                                if ui.button("Squash into staged changes").clicked() {
-                                    out.push(t.merge_action(true));
-                                    ui.close();
-                                }
-                            });
-                        });
-                        if let Some(target) = t.x.push_to.clone() {
-                            ui.add_enabled_ui(!running && has_work, |ui| {
-                                let r = ui
-                                    .button(RichText::new(format!("⬆ {}", target.label())).strong())
-                                    .on_hover_text(format!(
-                                        "Commit the agent's work and push it onto {}/{}",
-                                        target.remote, target.branch
-                                    ));
-                                if r.clicked() {
-                                    out.push(TaskAction::PushTo {
-                                        repo: t.repo.clone(),
-                                        worktree: t.worktree.clone(),
-                                        branch: t.branch.clone(),
-                                        message: format!(
-                                            "{}\n\nDone with {} in FoxGit.\n",
-                                            t.title,
-                                            t.kind.name()
-                                        ),
-                                        commit_first: t.uncommitted() > 0,
-                                        target,
-                                    });
-                                }
-                            });
-                        } else {
-                            let push = t.push_action();
-                            ui.add_enabled_ui(!running && has_work && push.is_some(), |ui| {
-                                let r = ui.button("Push & PR").on_hover_text(if push.is_some() {
-                                    "Commit the agent's work, push its branch and open a pull request"
-                                } else {
-                                    "Add a remote to this repository first"
-                                });
-                                if r.clicked() {
-                                    if let Some(a) = push {
-                                        out.push(a);
-                                    }
-                                }
-                            });
-                        }
-                        ui.add_enabled_ui(t.worktree_ready, |ui| {
-                            if ui.button("Open as tab").on_hover_text("Open the agent's copy as a repository tab — stage, discard or edit like any repository").clicked() {
-                                out.push(TaskAction::Review(t.worktree.clone()));
-                            }
-                        });
-                    });
-                });
-                if t.pane != Pane::Chat {
-                    return;
-                }
-                ui.add_space(6.0);
-                // snippets
-                egui::ScrollArea::horizontal().id_salt("agent_snippets").show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        for sn in &snippets {
-                            let r = ui
-                                .add(egui::Button::new(RichText::new(&sn.name).small()).corner_radius(12.0))
-                                .on_hover_text(format!("{}\n\nClick: put in the box · ⇧ click: send now", sn.text));
-                            if r.clicked() {
-                                if ui.input(|i| i.modifiers.shift) {
-                                    t.say(sn.text.clone(), &ctx);
-                                } else {
-                                    if !t.input.trim().is_empty() {
-                                        t.input.push_str("\n\n");
-                                    }
-                                    t.input.push_str(&sn.text);
-                                }
-                            }
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-                steps::panel(ui, t);
-                let input_focus = ui.horizontal(|ui| {
-                    let w = ui.available_width() - 90.0;
-                    let r = ui.add(
-                        egui::TextEdit::multiline(&mut t.input)
-                            .hint_text(if running {
-                                "Type a message — it's sent when the agent finishes this step"
-                            } else {
-                                "Reply to the agent…  (@ to attach a file)"
-                            })
-                            .desired_rows(2)
-                            .desired_width(w)
-                            .margin(vec2(10.0, 8.0)),
-                    );
-                    if r.changed() && t.input.ends_with('@') && t.attach.is_empty() {
-                        t.attach = " ".into(); // open the picker
-                        t.input.pop();
-                    }
-                    let send_key = r.has_focus()
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter) && (i.modifiers.command || !i.modifiers.shift));
-                    let can = !t.input.trim().is_empty();
-                    if (theme::primary_button(ui, "▶  Send", can).clicked() || send_key) && can {
-                        let msg = t.input.trim().to_string();
-                        t.input.clear();
-                        t.say(msg, &ctx);
-                    }
-                    r.has_focus()
-                })
-                .inner;
-                // images: ⌘V, drop, 📷 Screenshot → chips under the box
-                let take = !modal && (input_focus || !ui.ctx().egui_wants_keyboard_input());
-                if let Some(e) = attach::strip(ui, &mut t.input, Some(&t.worktree), take) {
-                    out.push(TaskAction::Notify(e, false));
-                }
-                ui.horizontal_wrapped(|ui| {
-                    // attach files
-                    steps::toggle_button(ui, t);
-                    let r = ui.small_button("📎 Attach file").on_hover_text("Mention files so the agent reads them (@path)");
-                    if r.clicked() {
-                        t.attach = if t.attach.is_empty() { " ".into() } else { String::new() };
-                    }
-                    // model
-                    let models = crate::prompts::models(t.kind);
-                    let current = models
-                        .iter()
-                        .find(|m| m.0 == t.model)
-                        .map(|m| m.1.to_string())
-                        .unwrap_or_else(|| if t.model.is_empty() { "Default model".into() } else { t.model.clone() });
-                    egui::ComboBox::from_id_salt(("agent_model", t.id))
-                        .selected_text(RichText::new(format!("Model: {current}")).small())
-                        .width(150.0)
-                        .show_ui(ui, |ui| {
-                            for (v, label) in models {
-                                ui.selectable_value(&mut t.model, v.to_string(), *label);
-                            }
-                            ui.separator();
-                            ui.label(RichText::new("Other model id:").small().weak());
-                            ui.text_edit_singleline(&mut t.model);
-                        });
-                    ui.checkbox(&mut t.plan, RichText::new("Plan mode").small())
-                        .on_hover_text("Ask for a plan first — it doesn't change files until you say go (untick to let it work)");
-                    let has_tests = !t.x.test_cmd.trim().is_empty();
-                    ui.add_enabled(has_tests, egui::Checkbox::new(&mut t.x.auto_test, RichText::new("Auto-test").small()))
-                        .on_hover_text(format!("After every turn run `{}`; failures go back to the agent (up to 3 times)", t.x.test_cmd))
-                        .on_disabled_hover_text("Set a test command in ⋯ → Workspace setup");
-                    ui.add_enabled(!t.x.pr_opened, egui::Checkbox::new(&mut t.x.auto_pr, RichText::new("Auto PR").small()))
-                        .on_hover_text("When it's done (and the tests pass): commit, push and open a draft pull request")
-                        .on_disabled_hover_text("The pull request is open already");
-                    if t.x.testing.is_some() {
-                        ui.add(egui::Spinner::new().size(12.0));
-                        ui.label(RichText::new("testing…").small().color(p.accent_hover));
-                    }
-                    ui.label(RichText::new("Enter sends · Shift+Enter new line").small().color(p.faint));
-                });
-                if !t.attach.is_empty() {
-                    egui::Frame::new()
-                        .fill(p.raised)
-                        .stroke(egui::Stroke::new(1.0, p.border))
-                        .corner_radius(8.0)
-                        .inner_margin(egui::Margin::same(8))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let mut q = t.attach.trim_start().to_string();
-                                let r = ui.add(egui::TextEdit::singleline(&mut q).hint_text("Find a file…").desired_width(300.0));
-                                r.request_focus();
-                                t.attach = format!(" {q}");
-                                if ui.small_button("×").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                    t.attach.clear();
-                                }
-                            });
-                            let q = t.attach.trim().to_lowercase();
-                            let hits: Vec<&String> = files.iter().filter(|f| q.is_empty() || f.to_lowercase().contains(&q)).take(12).collect();
-                            if files.is_empty() {
-                                ui.label(RichText::new("No files yet — the agent's copy is made with the first message.").small().weak());
-                            }
-                            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            for (k, f) in hits.iter().enumerate() {
-                                if ui.selectable_label(k == 0, f.as_str()).clicked() || (k == 0 && enter) {
-                                    if !t.input.is_empty() && !t.input.ends_with([' ', '\n']) {
-                                        t.input.push(' ');
-                                    }
-                                    t.input.push_str(&crate::prompts::mention(f));
-                                    t.input.push(' ');
-                                    t.attach.clear();
-                                    break;
-                                }
-                            }
-                        });
-                }
-            });
-
-        // ---- the selected tab
-        match t.pane {
-            Pane::Files => files::pane(ui, t, running, &mut out),
-            Pane::Terminal => {
-                egui::CentralPanel::default()
-                    .frame(theme::panel(p.base, 14, 8))
-                    .show(ui, |ui| {
-                        if let Some(e) = t.terminal_ui(ui, running, &ctx) {
-                            out.push(TaskAction::Notify(e, false));
-                        }
-                    });
-            }
-            Pane::Changes => {
-                egui::CentralPanel::default()
-                    .frame(theme::panel(p.base, 14, 8))
-                    .show(ui, |ui| {
-                        // a second agent's review of these changes
-                        let reviewing = t.x.reviewer.is_some();
-                        if reviewing || !t.x.review_text.is_empty() {
-                            let rk = t.x.review_kind.unwrap_or(AgentKind::Claude);
-                            egui::Frame::new()
-                                .fill(p.raised)
-                                .stroke(egui::Stroke::new(1.0, theme::alpha(p.purple, 0.5)))
-                                .corner_radius(8.0)
-                                .inner_margin(egui::Margin::same(10))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(format!("🔍 Review by {}", rk.name())).strong().color(p.purple));
-                                        if reviewing {
-                                            ui.add(egui::Spinner::new().size(12.0));
-                                            let secs = t.x.review_busy_since.map(|s| s.elapsed().as_secs()).unwrap_or(0);
-                                            ui.label(RichText::new(format!("reading the changes… {secs}s")).small().color(p.faint));
-                                        }
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if !reviewing && ui.small_button("Dismiss").clicked() {
-                                                t.x.review_text.clear();
-                                            }
-                                            let lgtm = t.x.review_text.trim().eq_ignore_ascii_case("LGTM");
-                                            if !reviewing && !lgtm && !t.x.review_text.trim().is_empty()
-                                                && ui.button(format!("Send to {}", t.kind.name())).on_hover_text("Ask the agent to fix what the reviewer found").clicked()
-                                            {
-                                                let msg = format!(
-                                                    "A reviewer ({}) looked at your changes and found these issues. Fix the real ones and tell me which you skipped and why:\n\n{}",
-                                                    rk.name(),
-                                                    t.x.review_text
-                                                );
-                                                t.x.review_text.clear();
-                                                t.say(msg, &ctx);
-                                                t.pane = Pane::Chat;
-                                            }
-                                        });
-                                    });
-                                    if t.x.review_text.trim().eq_ignore_ascii_case("LGTM") {
-                                        ui.label(RichText::new("✔ LGTM — nothing worth fixing").color(p.green));
-                                    } else if !t.x.review_text.is_empty() {
-                                        egui::ScrollArea::vertical().id_salt("agent_review_text").max_height(220.0).show(ui, |ui| {
-                                            crate::markdown::show(ui, &t.x.review_text);
-                                        });
-                                    }
-                                });
-                            ui.add_space(6.0);
-                        } else if t.worktree_ready && t.changes.0 + t.changes.1 > 0 {
-                            ui.horizontal(|ui| {
-                                ui.menu_button("🔍 Review with…", |ui| {
-                                    for k in AgentKind::all() {
-                                        if ui.add_enabled(k.find().is_some(), egui::Button::new(k.name())).clicked() {
-                                            if let Err(e) = t.start_review(k, &ctx) {
-                                                out.push(TaskAction::Notify(e, false));
-                                            }
-                                            ui.close();
-                                        }
-                                    }
-                                })
-                                .response
-                                .on_hover_text("A second agent reads the changes and lists real problems (it doesn't edit anything)");
-                            });
-                            ui.add_space(4.0);
-                        }
-                        let (wt, base, ready) =
-                            (t.worktree.clone(), t.base.clone(), t.worktree_ready);
-                        for a in t.review.ui(ui, &wt, &base, ready, running) {
-                            match a {
-                                crate::agent_review::ReviewAction::Send(msg) => {
-                                    t.say(msg, &ctx);
-                                    t.pane = Pane::Chat;
-                                }
-                                crate::agent_review::ReviewAction::Open(path, line) => {
-                                    if let Err(e) = crate::desktop::open_in_editor(
-                                        &wt,
-                                        Some(&wt.join(path)),
-                                        line.map(|l| l as usize),
-                                    ) {
-                                        out.push(TaskAction::Notify(e, false));
-                                    }
-                                }
-                            }
-                        }
-                    });
-            }
-            Pane::Chat => {
-                egui::CentralPanel::default()
-                    .frame(theme::panel(p.base, 14, 8))
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .stick_to_bottom(true)
-                            .auto_shrink(false)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                let last_agent = t.log.iter().rposition(|l| l.role == Role::Agent);
-                                let mut approve = false;
-                                for (i, l) in t.log.iter().enumerate() {
-                                    let r = ui.scope(|ui| chat_line(ui, l, t.kind)).response;
-                                    // ↶ restore the files to before this message
-                                    if l.role == Role::You && !running {
-                                        if let Some(k) = t.x.checkpoints.iter().position(|c| c.log_len == i) {
-                                            if ui.rect_contains_pointer(r.rect) {
-                                                let b = egui::Rect::from_min_size(
-                                                    egui::pos2(r.rect.right() - 178.0, r.rect.top()),
-                                                    vec2(176.0, 20.0),
-                                                );
-                                                if ui
-                                                    .put(b, egui::Button::new(RichText::new("↶ Restore files to here").small()))
-                                                    .on_hover_text("Put the agent's copy back to how it was before this message")
-                                                    .clicked()
-                                                {
-                                                    restore = Some(k);
-                                                }
-                                            }
-                                        }
-                                    }
-                                    // the plan in the latest answer: approve it, or split it into parallel agents
-                                    if Some(i) == last_agent && !running {
-                                        let steps = plan_steps(&l.text);
-                                        if t.plan || steps.len() >= 2 {
-                                            ui.horizontal(|ui| {
-                                                if t.plan
-                                                    && ui
-                                                        .add(egui::Button::new(RichText::new("✔ Approve plan & go").color(p.on_accent)).fill(p.green).stroke(egui::Stroke::NONE))
-                                                        .on_hover_text("Turn Plan mode off and tell it to go ahead")
-                                                        .clicked()
-                                                {
-                                                    approve = true;
-                                                }
-                                                if steps.len() >= 2
-                                                    && ui
-                                                        .button(format!("⚡ Run the {} steps as parallel agents", steps.len()))
-                                                        .on_hover_text("One chat per step, each in its own copy — compare and merge them on the board")
-                                                        .clicked()
-                                                {
-                                                    fan = Some(steps.clone());
-                                                }
-                                            });
-                                        }
-                                    }
-                                }
-                                if approve {
-                                    t.plan = false;
-                                    t.say("Looks good — go ahead and implement the plan.".into(), &ctx);
-                                }
-                                if running {
-                                    ui.add_space(4.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add(egui::Spinner::new().size(12.0));
-                                        ui.label(
-                                            RichText::new(format!("{} is working…", t.kind.name()))
-                                                .color(p.faint),
-                                        );
-                                    });
-                                }
-                            });
-                    });
-            }
-        }
-        if let Some(k) = restore {
-            self.restore_ask = Some((id, k));
-        }
-        if let Some(repo) = workspace_for {
-            self.open_workspace_dialog(&repo);
-        }
-        if fork {
-            match self.fork(id) {
-                Ok(new) => {
-                    self.opened = self
-                        .tasks
-                        .iter()
-                        .find(|t| t.id == new)
-                        .map(|t| (t.repo.clone(), new));
-                }
-                Err(e) => out.push(TaskAction::Notify(e, false)),
-            }
-        }
-        if let Some(steps) = fan {
-            let n = self.fan_out(id, steps);
-            out.push(TaskAction::Notify(
-                format!("Started {n} agents, one per step — they're side by side on the board"),
-                true,
-            ));
-        }
-        if let Some((repo, base, prompt, kind)) = retry {
-            let name = repo
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            self.last_kind = kind;
-            self.last_mode = StartMode::Chat;
-            self.open_new(&repo, &name, &base, &prompt);
-        }
-        out
+        workbench::task_view(self, ui, id)
     }
 
     /// Files of a worktree for the attach picker (cached a few seconds).
@@ -3795,68 +3089,9 @@ fn status_label(s: Status, p: &theme::Palette) -> (&'static str, egui::Color32) 
     }
 }
 
-fn chat_line(ui: &mut egui::Ui, l: &Line, kind: AgentKind) {
-    let p = pal(ui);
-    match l.role {
-        Role::You | Role::Agent => {
-            let you = l.role == Role::You;
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(if you { "You" } else { kind.name() })
-                    .small()
-                    .strong()
-                    .color(if you { p.accent_hover } else { p.green }),
-            );
-            egui::Frame::new()
-                .fill(if you {
-                    theme::alpha(p.accent, 0.14)
-                } else {
-                    p.surface0
-                })
-                .corner_radius(10.0)
-                .inner_margin(egui::Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    if you {
-                        ui.add(
-                            egui::Label::new(RichText::new(&l.text).color(p.text_strong))
-                                .wrap()
-                                .selectable(true),
-                        );
-                        attach::thumbs(ui, &l.text);
-                    } else {
-                        // the agent writes Markdown: lists, code, tables …
-                        crate::markdown::show(ui, &l.text);
-                        if ui.rect_contains_pointer(ui.min_rect().expand(6.0))
-                            && ui.small_button("Copy").clicked()
-                        {
-                            ui.ctx().copy_text(l.text.clone());
-                        }
-                    }
-                });
-        }
-        Role::Tool => {
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                ui.label(RichText::new("⚙").small().color(p.faint));
-                ui.add(
-                    egui::Label::new(RichText::new(&l.text).monospace().small().color(p.subtext))
-                        .truncate(),
-                );
-            });
-        }
-        Role::Info => {
-            ui.add(egui::Label::new(RichText::new(&l.text).small().color(p.faint)).wrap());
-        }
-        Role::Error => {
-            ui.add(egui::Label::new(RichText::new(format!("⚠ {}", l.text)).color(p.red)).wrap());
-        }
-    }
-}
-
 impl Task {
     fn push(&mut self, role: Role, text: String) {
-        self.log.push(Line { role, text });
+        self.log.push(Line::new(role, text));
         if self.log.len() > MAX_LOG {
             self.log.drain(..self.log.len() - MAX_LOG);
         }
@@ -3870,7 +3105,10 @@ impl Task {
                 Some(l) if l.role == Role::Agent => l.text.push_str(&d),
                 _ => self.push(Role::Agent, d),
             },
-            Ev::Act(a) => self.push(Role::Tool, a),
+            Ev::Act(a) => {
+                self.x.wb.last_act = Some(Instant::now());
+                self.push(Role::Tool, a);
+            }
             Ev::Note(n) => self.push(Role::Info, n),
             Ev::Result { ok, text, cost } => {
                 if let Some(c) = cost {
@@ -3908,6 +3146,7 @@ impl Task {
         self.status = Status::Running;
         self.x.hook = hooks::State::Unknown;
         self.started = Some(Instant::now());
+        self.turn_begins();
         let mut resume = self
             .kind
             .can_resume()
@@ -4206,95 +3445,6 @@ impl Task {
         })
     }
 
-    /// The Terminal pane: the agent's own interface, shells and the project's scripts, all in
-    /// the agent's copy of the repository.
-    fn terminal_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        running: bool,
-        ctx: &egui::Context,
-    ) -> Option<String> {
-        let p = pal(ui);
-        let mut note = None;
-        if !self.worktree_ready {
-            ui.centered_and_justified(|ui| {
-                if self.creating.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new());
-                        ui.label(
-                            RichText::new("Making the agent's copy of the repository…").weak(),
-                        );
-                    });
-                } else {
-                    ui.label(
-                        RichText::new(
-                            "The agent's copy of the repository is created with the first message.",
-                        )
-                        .weak(),
-                    );
-                }
-            });
-            return None;
-        }
-        // a Terminal-mode chat starts its agent as soon as the copy exists
-        if let Some(first) = self.launch.take() {
-            if let Err(e) = self.open_agent_terminal(ctx, Some(&first)) {
-                note = Some(e);
-            }
-        }
-        if self.run.is_empty() {
-            self.run.envs = self.envs.clone();
-            if let Err(e) = self.run.start(&self.worktree, ctx, "Shell", None) {
-                ui.label(RichText::new(format!("Could not open a terminal: {e}")).color(p.red));
-                return note;
-            }
-        }
-        ui.horizontal_wrapped(|ui| {
-            let resume = self.kind.can_resume() && self.session.is_some();
-            let label = if resume {
-                format!("▶  Continue in {}", self.kind.name())
-            } else {
-                format!("▶  Start {}", self.kind.name())
-            };
-            let can = self.exe().is_some() && !running;
-            if ui
-                .add_enabled(can, egui::Button::new(label))
-                .on_hover_text(if running {
-                    "Wait until the chat run finishes (or stop it) — both would work on the same session"
-                } else {
-                    "The agent's own full-screen interface, in its copy of the repository"
-                })
-                .clicked()
-            {
-                if let Err(e) = self.open_agent_terminal(ctx, None) {
-                    note = Some(e);
-                }
-            }
-            let run = self.x.run_cmd.clone();
-            if ui
-                .add_enabled(!run.trim().is_empty(), egui::Button::new("▶  Run app"))
-                .on_hover_text(format!("{run}\n(port for this chat: $FOXGIT_PORT = {})", workspace::port_for(self.id)))
-                .on_disabled_hover_text("Set the run command in ⋯ → Workspace setup")
-                .clicked()
-            {
-                self.run.envs = self.envs.clone();
-                if let Err(e) = self.run.focus_or_start(&self.worktree, ctx, "App", &run) {
-                    note = Some(e);
-                }
-            }
-            if ui.button("Copy screen").clicked() {
-                if let Some(t) = self.run.active_contents() {
-                    ui.ctx().copy_text(t);
-                }
-            }
-            ui.label(RichText::new(format!("in {}", self.worktree.display())).small().color(p.faint));
-        });
-        ui.add_space(4.0);
-        let dir = self.worktree.clone();
-        self.run.ui(ui, &dir);
-        note
-    }
-
     /// Start the project's test script in a terminal of the agent's copy.
     fn run_tests(&mut self, ctx: &egui::Context) -> Result<(), String> {
         let tasks = crate::runner::detect(&self.worktree);
@@ -4305,7 +3455,8 @@ impl Task {
             .ok_or(
                 "No test script found (package.json \"test\", cargo test, make test, go test)",
             )?;
-        self.pane = Pane::Terminal;
+        // shown in the chat inspector's terminal
+        self.x.wb.reveal_term = true;
         self.run.envs = self.envs.clone();
         self.run
             .start(&self.worktree, ctx, &t.label, Some(&t.command))
@@ -4814,6 +3965,24 @@ mod tests {
         let t: SavedTask = serde_json::from_value(newer).expect("saved task with links loads");
         assert_eq!(t.clickup[0].key, "DEV-1");
         assert!(!t.clickup[0].tick && t.clickup[0].items.is_empty());
+        // chat lines: older ones have no `meta`; the workbench's turn cards round-trip
+        let lines = serde_json::json!([
+            {"role": "You", "text": "hi"},
+            {"role": "Info", "text": "Turn done · 3s", "meta": {"Turn": {"secs": 3, "files": 1}}},
+            {"role": "You", "text": "next", "meta": {"Via": "step 2 of 2 · sent automatically"}}
+        ]);
+        let log: Vec<Line> = serde_json::from_value(lines).expect("lines load");
+        assert!(log[0].meta.is_none());
+        assert!(
+            matches!(&log[1].meta, Some(workbench::model::Meta::Turn(s)) if s.secs == 3 && s.files == 1)
+        );
+        let back = serde_json::to_value(&log).unwrap();
+        assert!(
+            back[0].get("meta").is_none(),
+            "no meta written for plain lines"
+        );
+        let again: Vec<Line> = serde_json::from_value(back).unwrap();
+        assert_eq!(again[2].meta, log[2].meta);
     }
 
     /// Steps run one after another; a failing step pauses the rest.
@@ -4930,6 +4099,36 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","ses
         assert_eq!(said(&agents), ["Got: one", "Got: two", "Got: four"]);
         let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
         assert!(t.x.steps.todo.is_empty() && !t.x.steps.running);
+        // the workbench: each message Steps sent says so, every turn ends with a summary card
+        use workbench::model::{Meta, Outcome};
+        let via: Vec<String> = t
+            .log
+            .iter()
+            .filter(|l| l.role == Role::You)
+            .filter_map(|l| match &l.meta {
+                Some(Meta::Via(v)) => Some(v.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            via.len(),
+            3,
+            "two, boom and four were sent by Steps: {via:?}"
+        );
+        assert!(via[0].starts_with("step 2 of "), "{via:?}");
+        let cards: Vec<Outcome> = t
+            .log
+            .iter()
+            .filter_map(|l| match &l.meta {
+                Some(Meta::Turn(s)) => Some(s.outcome),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            cards,
+            [Outcome::Done, Outcome::Done, Outcome::Failed, Outcome::Done],
+            "one card per turn"
+        );
         let _ = Op::AgentCleanup {
             worktree: t.worktree.display().to_string(),
             branch: t.branch.clone(),
@@ -5372,6 +4571,19 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
             "{log:#?}"
         );
         assert!(t.worktree.join("fixed.txt").exists());
+        // the turn cards carry the test results; the fix request says Auto-test sent it
+        use workbench::model::Meta;
+        let tests: Vec<bool> = t
+            .log
+            .iter()
+            .filter_map(|l| match &l.meta {
+                Some(Meta::Turn(s)) => s.tests.map(|x| x.ok),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tests, [false, true], "{log:#?}");
+        assert!(t.log.iter().any(|l| matches!(&l.meta,
+            Some(Meta::Via(v)) if v.starts_with("auto-test · try 1 of 3"))));
         // one checkpoint per message (the first one and the "tests failed" one)
         assert_eq!(t.x.checkpoints.len(), 2, "{log:#?}");
         // tests pass → Auto PR asks the app to push and open the pull request
@@ -5483,7 +4695,6 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
             envs: Vec::new(),
             group: None,
             review: Default::default(),
-            attach: String::new(),
             renaming: None,
             mode: StartMode::Chat,
             launch: None,

@@ -4040,7 +4040,8 @@ impl FoxGitApp {
                 Key::Num9,
             ]
             .iter()
-            .position(|k| i.consume_key(cmd, *k));
+            // ⌘⌥1–4 belong to an agent chat's inspector tabs (consume_key ignores ⌥)
+            .position(|k| !i.modifiers.alt && i.consume_key(cmd, *k));
             let prev = i.consume_key(ctrl_shift, Key::Tab) || i.consume_key(cmd, Key::PageUp);
             let next = i.consume_key(M::CTRL, Key::Tab) || i.consume_key(cmd, Key::PageDown);
             (

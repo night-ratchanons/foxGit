@@ -184,12 +184,27 @@ pub fn review_message(comments: &[Comment]) -> String {
     s
 }
 
+/// One file's diff rows (`None` = binary), or why they couldn't be read.
+type RowsRead = Result<Option<Vec<Row>>, String>;
+
+/// A background read: the file list (when asked) and one file's rows.
+struct Loaded {
+    files: Option<Result<Vec<FileStat>, String>>,
+    rows: Option<(String, RowsRead)>,
+}
+
 #[derive(Default)]
 pub struct Review {
     files: Option<Result<Vec<FileStat>, String>>,
     loaded: Option<Instant>,
+    /// Read the list again (what's shown stays until the new one is there).
+    stale: bool,
     selected: Option<String>,
-    rows: Option<Result<Option<Vec<Row>>, String>>,
+    rows: Option<RowsRead>,
+    /// The file `rows` belong to.
+    rows_for: Option<String>,
+    /// A read running on a thread (libgit2 diffs stay off the UI thread).
+    job: Option<std::sync::mpsc::Receiver<Loaded>>,
     sel: Option<(usize, usize)>,
     anchor: Option<usize>,
     dragging: bool,
@@ -204,36 +219,114 @@ pub enum ReviewAction {
 }
 
 impl Review {
-    /// Re-read the file list (and the open file) on the next frame.
+    /// Re-read the file list (and the open file) soon; what's shown stays meanwhile.
     pub fn invalidate(&mut self) {
-        self.files = None;
-        self.rows = None;
+        self.stale = true;
     }
 
-    fn load(&mut self, worktree: &Path, base: &str) {
-        if self.files.is_none() {
-            let files = list(worktree, base);
-            if let Ok(f) = &files {
-                if self
-                    .selected
-                    .as_ref()
-                    .is_none_or(|s| !f.iter().any(|x| &x.path == s))
-                {
-                    self.selected = f.first().map(|x| x.path.clone());
-                    self.rows = None;
-                    self.sel = None;
+    /// Read the file list if it isn't read (the chat's activity chips show its +/−).
+    pub fn ensure(&mut self, ctx: &egui::Context, worktree: &Path, base: &str) {
+        if self.files.is_none() || self.job.is_some() {
+            self.load(ctx, worktree, base);
+        }
+    }
+
+    fn list_ok(&self) -> Option<&Vec<FileStat>> {
+        self.files.as_ref().and_then(|f| f.as_ref().ok())
+    }
+
+    /// Lines added / removed in `path`, if it's in the (loaded) list.
+    pub fn stat(&self, path: &str) -> Option<(usize, usize)> {
+        self.list_ok()?
+            .iter()
+            .find(|f| f.path == path)
+            .map(|f| (f.added, f.removed))
+    }
+
+    pub fn has_file(&self, path: &str) -> bool {
+        self.list_ok()
+            .is_some_and(|f| f.iter().any(|x| x.path == path))
+    }
+
+    /// How many files changed (once loaded).
+    pub fn count(&self) -> Option<usize> {
+        self.list_ok().map(|f| f.len())
+    }
+
+    /// Show `path`'s diff.
+    pub fn select(&mut self, path: &str) {
+        if self.selected.as_deref() != Some(path) {
+            self.selected = Some(path.to_string());
+            self.sel = None;
+            self.anchor = None;
+        }
+    }
+
+    /// The rows of the picked file, once read.
+    fn shown_rows(&self) -> Option<&RowsRead> {
+        (self.rows_for.is_some() && self.rows_for == self.selected)
+            .then_some(self.rows.as_ref())
+            .flatten()
+    }
+
+    /// Take a finished read; start the next one that's needed.
+    fn load(&mut self, ctx: &egui::Context, worktree: &Path, base: &str) {
+        if let Some(rx) = &self.job {
+            match rx.try_recv() {
+                Ok(l) => {
+                    self.job = None;
+                    if let Some(files) = l.files {
+                        if let Ok(f) = &files {
+                            if self
+                                .selected
+                                .as_ref()
+                                .is_none_or(|s| !f.iter().any(|x| &x.path == s))
+                            {
+                                self.selected = f.first().map(|x| x.path.clone());
+                                self.sel = None;
+                            }
+                        }
+                        self.files = Some(files);
+                        self.loaded = Some(Instant::now());
+                    }
+                    if let Some((path, rows)) = l.rows {
+                        self.rows = Some(rows);
+                        self.rows_for = Some(path);
+                    }
                 }
-            }
-            self.files = Some(files);
-            self.loaded = Some(Instant::now());
-        }
-        if self.rows.is_none() {
-            if let Some(path) = &self.selected {
-                self.rows = Some(rows(worktree, base, path));
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => self.job = None,
             }
         }
+        let want_files = self.files.is_none() || self.stale;
+        let want_rows = self.selected.is_some() && (self.rows_for != self.selected || want_files);
+        if !want_files && !want_rows {
+            return;
+        }
+        self.stale = false;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (wt, base, ctx) = (worktree.to_path_buf(), base.to_string(), ctx.clone());
+        let selected = self.selected.clone();
+        std::thread::spawn(move || {
+            let files = want_files.then(|| list(&wt, &base));
+            // the picked file, or the first one when it's gone from the list
+            let path = match (&files, selected) {
+                (Some(Ok(f)), Some(s)) if f.iter().any(|x| x.path == s) => Some(s),
+                (Some(Ok(f)), _) => f.first().map(|x| x.path.clone()),
+                (_, s) => s,
+            };
+            let rows = path.map(|p| {
+                let r = rows(&wt, &base, &p);
+                (p, r)
+            });
+            let _ = tx.send(Loaded { files, rows });
+            ctx.request_repaint();
+        });
+        self.job = Some(rx);
     }
 
+    /// The tab. `editing` = the file the agent is editing right now (marked in the list).
+    /// Narrower than 640 pt (a chat's inspector) the list goes above the diff.
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -241,9 +334,11 @@ impl Review {
         base: &str,
         ready: bool,
         busy: bool,
+        editing: Option<&str>,
     ) -> Vec<ReviewAction> {
         let mut out = Vec::new();
         let p = pal(ui);
+        let stacked = ui.available_width() < 640.0;
         if !ready {
             ui.centered_and_justified(|ui| {
                 ui.label(
@@ -267,58 +362,43 @@ impl Review {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs(3));
         }
-        self.load(worktree, base);
+        self.load(ui.ctx(), worktree, base);
+        let files = match &self.files {
+            Some(Ok(f)) => f.clone(),
+            Some(Err(e)) => {
+                ui.add_space(8.0);
+                ui.label(RichText::new(e).color(p.red));
+                return out;
+            }
+            None => {
+                ui.add_space(10.0);
+                ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(16.0)));
+                return out;
+            }
+        };
+        if stacked {
+            self.stacked(ui, &files, editing, busy, &mut out);
+            return out;
+        }
         // ---- top bar
         ui.horizontal(|ui| {
-            let n = self
-                .files
-                .as_ref()
-                .and_then(|f| f.as_ref().ok())
-                .map_or(0, |f| f.len());
-            let (a, r) = self
-                .files
-                .as_ref()
-                .and_then(|f| f.as_ref().ok())
-                .map(|f| {
-                    f.iter()
-                        .fold((0, 0), |(a, r), x| (a + x.added, r + x.removed))
-                })
-                .unwrap_or((0, 0));
-            ui.label(RichText::new(format!("{n} file(s) changed since {base}")).color(p.subtext));
+            let (a, r) = files
+                .iter()
+                .fold((0, 0), |(a, r), x| (a + x.added, r + x.removed));
+            ui.label(
+                RichText::new(format!("{} file(s) changed since {base}", files.len()))
+                    .color(p.subtext),
+            );
             ui.label(RichText::new(format!("+{a}")).monospace().color(p.green));
             ui.label(RichText::new(format!("−{r}")).monospace().color(p.red));
             if ui.small_button("⟳").on_hover_text("Reload").clicked() {
                 self.invalidate();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !self.pending.is_empty() {
-                    let label = format!("Send {} comment(s) to the agent", self.pending.len());
-                    if theme::primary_button(ui, &label, true)
-                        .on_hover_text(if busy {
-                            "Queued until the agent finishes this step"
-                        } else {
-                            "One message with every comment"
-                        })
-                        .clicked()
-                    {
-                        out.push(ReviewAction::Send(review_message(&self.pending)));
-                        self.pending.clear();
-                    }
-                    if ui.small_button("Clear").clicked() {
-                        self.pending.clear();
-                    }
-                }
+                self.send_button(ui, busy, &mut out);
             });
         });
         ui.add_space(4.0);
-        let files = match &self.files {
-            Some(Ok(f)) => f.clone(),
-            Some(Err(e)) => {
-                ui.label(RichText::new(e).color(p.red));
-                return out;
-            }
-            None => return out,
-        };
         if files.is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.label(RichText::new("No changes yet").weak());
@@ -330,7 +410,6 @@ impl Review {
         egui::Panel::left("agent_review_files")
             .resizable(true)
             .default_size(260.0)
-            // half the width at most (a narrow split pane keeps room for the diff)
             .size_range(160.0..=(ui.available_width() * 0.5).clamp(160.0, 520.0))
             .frame(egui::Frame::new())
             .show(ui, |ui| {
@@ -339,120 +418,242 @@ impl Review {
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         for f in &files {
-                            let sel = self.selected.as_deref() == Some(f.path.as_str());
-                            let (rect, resp) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 26.0),
-                                Sense::click(),
-                            );
-                            let painter = ui.painter();
-                            if sel {
-                                painter.rect_filled(rect, 6.0, p.selection);
-                            } else if resp.hovered() {
-                                painter.rect_filled(rect, 6.0, p.hover);
-                            }
-                            let c = match f.status {
-                                'A' | '?' => p.green,
-                                'D' => p.red,
-                                'R' => p.blue,
-                                _ => p.yellow,
-                            };
-                            let letter = if f.status == '?' { 'A' } else { f.status };
-                            painter.text(
-                                pos2(rect.left() + 10.0, rect.center().y),
-                                egui::Align2::CENTER_CENTER,
-                                letter,
-                                FontId::monospace(11.5),
-                                c,
-                            );
-                            let stats = format!("+{} −{}", f.added, f.removed);
-                            let sg =
-                                painter.layout_no_wrap(stats, FontId::monospace(10.5), p.faint);
-                            let sw = sg.size().x;
-                            painter.galley(
-                                pos2(rect.right() - sw - 6.0, rect.center().y - sg.size().y / 2.0),
-                                sg,
-                                p.faint,
-                            );
-                            let (dir, name) = match f.path.rsplit_once('/') {
-                                Some((d, n)) => (format!("{d}/"), n.to_string()),
-                                None => (String::new(), f.path.clone()),
-                            };
-                            let clip = egui::Rect::from_min_max(
-                                pos2(rect.left() + 20.0, rect.top()),
-                                pos2(rect.right() - sw - 12.0, rect.bottom()),
-                            );
-                            let tp = painter.with_clip_rect(clip.intersect(ui.clip_rect()));
-                            let ng = tp.layout_no_wrap(
-                                name,
-                                FontId::proportional(12.5),
-                                if sel { p.sel_text } else { p.text_strong },
-                            );
-                            let nw = ng.size().x;
-                            tp.galley(
-                                pos2(rect.left() + 22.0, rect.center().y - ng.size().y / 2.0),
-                                ng,
-                                p.text,
-                            );
-                            tp.text(
-                                pos2(rect.left() + 28.0 + nw, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                dir,
-                                FontId::proportional(11.0),
-                                p.faint,
-                            );
-                            let n = self.pending.iter().filter(|c| c.path == f.path).count();
-                            if n > 0 {
-                                painter.circle_filled(
-                                    pos2(rect.left() + 3.0, rect.center().y),
-                                    3.0,
-                                    p.accent,
-                                );
-                            }
-                            if resp.on_hover_text(&f.path).clicked() && !sel {
-                                self.selected = Some(f.path.clone());
-                                self.rows = None;
-                                self.sel = None;
-                                self.anchor = None;
-                            }
+                            self.file_row(ui, f, editing, 26.0);
                         }
                     });
             });
+        if self.header(ui, false, busy, &mut out) {
+            self.diff(ui, false, &mut out);
+        }
+        out
+    }
 
-        // ---- the diff, with a fixed comment bar on top
-        let Some(path) = self.selected.clone() else {
-            return out;
+    /// "Send n comment(s) to the agent" (+ Clear), when there are comments.
+    fn send_button(&mut self, ui: &mut egui::Ui, busy: bool, out: &mut Vec<ReviewAction>) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let label = format!("Send {} comment(s) to the agent", self.pending.len());
+        if theme::primary_button(ui, &label, true)
+            .on_hover_text(if busy {
+                "Queued until the agent finishes this step"
+            } else {
+                "One message with every comment"
+            })
+            .clicked()
+        {
+            out.push(ReviewAction::Send(review_message(&self.pending)));
+            self.pending.clear();
+        }
+        if ui.small_button("Clear").clicked() {
+            self.pending.clear();
+        }
+    }
+
+    /// The inspector layout: the files on top (scrolling past 40 % of the height), the diff of
+    /// the picked one under them.
+    fn stacked(
+        &mut self,
+        ui: &mut egui::Ui,
+        files: &[FileStat],
+        editing: Option<&str>,
+        busy: bool,
+        out: &mut Vec<ReviewAction>,
+    ) {
+        let p = pal(ui);
+        if files.is_empty() {
+            ui.centered_and_justified(|ui| {
+                ui.label(RichText::new("No changes yet").weak());
+            });
+            return;
+        }
+        let row_h = 25.0;
+        let list_h = (files.len() as f32 * (row_h + 2.0) + 12.0)
+            .min((ui.available_height() * 0.4).max(row_h * 2.0 + 12.0));
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("agent_review_list_stacked")
+                    .max_height(list_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for f in files {
+                            self.file_row(ui, f, editing, row_h);
+                        }
+                    });
+            });
+        let r = ui.separator();
+        let _ = r;
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: 10,
+                right: 10,
+                top: 0,
+                bottom: 0,
+            })
+            .show(ui, |ui| {
+                if self.header(ui, true, busy, out) {
+                    self.diff(ui, true, out);
+                }
+            });
+        let _ = p;
+    }
+
+    /// One file of the list; a click shows its diff.
+    fn file_row(&mut self, ui: &mut egui::Ui, f: &FileStat, editing: Option<&str>, h: f32) {
+        let p = pal(ui);
+        let sel = self.selected.as_deref() == Some(f.path.as_str());
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        let painter = ui.painter();
+        if sel {
+            painter.rect_filled(rect, 6.0, if p.dark { p.surface1 } else { p.selection });
+        } else if resp.hovered() {
+            painter.rect_filled(rect, 6.0, p.hover);
+        }
+        let c = match f.status {
+            'A' | '?' => p.green,
+            'D' => p.red,
+            'R' => p.blue,
+            _ => p.yellow,
         };
-        let rows = match &self.rows {
+        let letter = if f.status == '?' { 'A' } else { f.status };
+        painter.text(
+            pos2(rect.left() + 10.0, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            letter,
+            FontId::monospace(11.0),
+            c,
+        );
+        // +a −r on the right
+        let ag = painter.layout_no_wrap(format!("+{}", f.added), FontId::monospace(11.0), p.green);
+        let rg = painter.layout_no_wrap(format!("−{}", f.removed), FontId::monospace(11.0), p.red);
+        let show_r = f.removed > 0;
+        let sw = ag.size().x + if show_r { rg.size().x + 6.0 } else { 0.0 };
+        let mut x = rect.right() - sw - 8.0;
+        let ay = rect.center().y - ag.size().y / 2.0;
+        let aw = ag.size().x;
+        painter.galley(pos2(x, ay), ag, p.green);
+        x += aw + 6.0;
+        if show_r {
+            painter.galley(pos2(x, ay), rg, p.red);
+        }
+        let (dir, name) = match f.path.rsplit_once('/') {
+            Some((d, n)) => (format!("{d}/"), n.to_string()),
+            None => (String::new(), f.path.clone()),
+        };
+        let clip = egui::Rect::from_min_max(
+            pos2(rect.left() + 20.0, rect.top()),
+            pos2(rect.right() - sw - 14.0, rect.bottom()),
+        );
+        let tp = painter.with_clip_rect(clip.intersect(ui.clip_rect()));
+        let ng = tp.layout_no_wrap(
+            name,
+            FontId::proportional(12.5),
+            if sel && !p.dark {
+                p.sel_text
+            } else {
+                p.text_strong
+            },
+        );
+        let nw = ng.size().x;
+        tp.galley(
+            pos2(rect.left() + 22.0, rect.center().y - ng.size().y / 2.0),
+            ng,
+            p.text,
+        );
+        let dg = tp.layout_no_wrap(dir, FontId::proportional(11.0), p.faint);
+        let dw = dg.size().x;
+        tp.galley(
+            pos2(rect.left() + 28.0 + nw, rect.center().y - dg.size().y / 2.0),
+            dg,
+            p.faint,
+        );
+        if editing == Some(f.path.as_str()) {
+            let x = rect.left() + 34.0 + nw + dw;
+            tp.circle_filled(pos2(x + 3.0, rect.center().y), 3.0, p.accent_hover);
+            tp.text(
+                pos2(x + 9.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                "editing",
+                FontId::proportional(11.5),
+                p.accent_hover,
+            );
+        }
+        let n = self.pending.iter().filter(|c| c.path == f.path).count();
+        if n > 0 {
+            painter.circle_filled(pos2(rect.left() + 3.0, rect.center().y), 3.0, p.accent);
+        }
+        if resp.on_hover_text(&f.path).clicked() && !sel {
+            self.select(&f.path);
+        }
+    }
+
+    /// The picked file's path + ↗, and the comment bar. False when there's no diff to draw.
+    fn header(
+        &mut self,
+        ui: &mut egui::Ui,
+        compact: bool,
+        busy: bool,
+        out: &mut Vec<ReviewAction>,
+    ) -> bool {
+        let p = pal(ui);
+        let Some(path) = self.selected.clone() else {
+            return false;
+        };
+        let rows = match self.shown_rows() {
             Some(Ok(Some(r))) => r.clone(),
             Some(Ok(None)) => {
                 ui.label(RichText::new("Binary file").weak());
-                return out;
+                return false;
             }
             Some(Err(e)) => {
                 ui.label(RichText::new(e).color(p.red));
-                return out;
+                return false;
             }
-            None => return out,
+            None => return false,
         };
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(&path)
-                    .monospace()
-                    .strong()
-                    .color(p.text_strong),
-            );
-            if ui
-                .small_button("↗")
-                .on_hover_text("Open in your editor")
-                .clicked()
-            {
-                let line = self
-                    .sel
-                    .and_then(|(a, _)| rows.get(a))
-                    .and_then(|r| r.new.or(r.old));
-                out.push(ReviewAction::Open(path.clone(), line));
-            }
+            let text = RichText::new(&path).monospace().color(if compact {
+                p.subtext
+            } else {
+                p.text_strong
+            });
+            let text = if compact {
+                text.size(11.5)
+            } else {
+                text.strong()
+            };
+            ui.add(egui::Label::new(text).truncate());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if compact {
+                    self.send_button(ui, busy, out);
+                    if self.pending.is_empty() {
+                        ui.label(
+                            RichText::new("drag lines to comment")
+                                .size(11.0)
+                                .color(p.faint),
+                        );
+                    }
+                }
+                let open = if compact {
+                    ui.link(RichText::new("↗ editor").size(11.5))
+                } else {
+                    ui.small_button("↗")
+                };
+                if open.on_hover_text("Open in your editor").clicked() {
+                    let line = self
+                        .sel
+                        .and_then(|(a, _)| rows.get(a))
+                        .and_then(|r| r.new.or(r.old));
+                    out.push(ReviewAction::Open(path.clone(), line));
+                }
+            });
         });
+        if compact && self.sel.is_none() {
+            return true;
+        }
         let bar_h = 34.0;
         ui.allocate_ui(vec2(ui.available_width(), bar_h), |ui| {
             ui.horizontal(|ui| match self.sel {
@@ -478,7 +679,7 @@ impl Review {
                         })
                         .color(p.accent_hover),
                     );
-                    let w = (ui.available_width() - 190.0).max(120.0);
+                    let w = (ui.available_width() - 190.0).max(110.0);
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.comment)
                             .hint_text("Comment for the agent…")
@@ -529,7 +730,27 @@ impl Review {
                 }
             });
         });
-        let font = FontId::monospace(12.5);
+        true
+    }
+
+    /// The diff rows (select lines by click / drag / shift-click).
+    fn diff(&mut self, ui: &mut egui::Ui, compact: bool, _out: &mut Vec<ReviewAction>) {
+        let p = pal(ui);
+        let Some(path) = self.selected.clone() else {
+            return;
+        };
+        let rows = match self.shown_rows() {
+            Some(Ok(Some(r))) => r.clone(),
+            _ => return,
+        };
+        let font = FontId::monospace(if compact { 11.5 } else { 12.5 });
+        let num_font = FontId::monospace(if compact { 10.5 } else { 11.0 });
+        // columns: old no. · new no. · mark · text
+        let (c_old, c_new, c_mark, c_text) = if compact {
+            (30.0, 62.0, 68.0, 80.0)
+        } else {
+            (44.0, 82.0, 90.0, 104.0)
+        };
         let row_h = ui.fonts_mut(|f| f.row_height(&font)) + 3.0;
         let commented: Vec<(u32, u32)> = self
             .pending
@@ -546,7 +767,7 @@ impl Review {
                     let r = &rows[i];
                     let text = r.text.replace('\t', "    ");
                     let g = ui.painter().layout_no_wrap(text, font.clone(), p.text);
-                    let w = (g.size().x + 110.0).max(ui.available_width());
+                    let w = (g.size().x + c_text + 6.0).max(ui.available_width());
                     let (rect, resp) =
                         ui.allocate_exact_size(vec2(w, row_h), Sense::click_and_drag());
                     let in_sel = self.sel.is_some_and(|(a, b)| i >= a && i <= b);
@@ -571,26 +792,26 @@ impl Review {
                     let n = r.new.or(r.old);
                     if n.is_some_and(|n| commented.iter().any(|(a, b)| n >= *a && n <= *b)) {
                         painter.circle_filled(
-                            pos2(rect.left() + 6.0, rect.center().y),
+                            pos2(rect.left() + 5.0, rect.center().y),
                             3.0,
                             p.accent,
                         );
                     }
                     if let Some(o) = r.old {
                         painter.text(
-                            pos2(rect.left() + 44.0, rect.center().y),
+                            pos2(rect.left() + c_old, rect.center().y),
                             egui::Align2::RIGHT_CENTER,
                             o.to_string(),
-                            FontId::monospace(11.0),
+                            num_font.clone(),
                             p.faint,
                         );
                     }
                     if let Some(nn) = r.new {
                         painter.text(
-                            pos2(rect.left() + 82.0, rect.center().y),
+                            pos2(rect.left() + c_new, rect.center().y),
                             egui::Align2::RIGHT_CENTER,
                             nn.to_string(),
-                            FontId::monospace(11.0),
+                            num_font.clone(),
                             p.faint,
                         );
                     }
@@ -601,14 +822,14 @@ impl Review {
                         Kind::Context => ("", p.text),
                     };
                     painter.text(
-                        pos2(rect.left() + 90.0, rect.center().y),
+                        pos2(rect.left() + c_mark, rect.center().y),
                         egui::Align2::LEFT_CENTER,
                         mark,
                         font.clone(),
                         fg,
                     );
                     let color = if r.kind == Kind::Hunk { p.blue } else { p.text };
-                    painter.galley(pos2(rect.left() + 104.0, rect.top() + 1.5), g, color);
+                    painter.galley(pos2(rect.left() + c_text, rect.top() + 1.5), g, color);
                     if r.kind != Kind::Hunk {
                         if resp.drag_started() || resp.clicked() {
                             clicked = Some((i, ui.input(|x| x.modifiers.shift)));
@@ -637,7 +858,6 @@ impl Review {
         if !down {
             self.dragging = false;
         }
-        out
     }
 }
 

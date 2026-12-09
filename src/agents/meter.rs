@@ -3,7 +3,6 @@
 //! toolbar chip.
 
 use super::{AgentKind, Task};
-use crate::theme::pal;
 use crate::usage::{self, Record, Turn, Window};
 use eframe::egui;
 use egui::RichText;
@@ -43,22 +42,11 @@ impl Task {
         }
     }
 
-    /// The chat's token totals after the header's info line (hover: details).
-    pub(super) fn usage_badge(&self, ui: &mut egui::Ui, _info: egui::Response) {
+    /// The chat's tokens and cost (the hover of the header's cost pill; a click there opens
+    /// the usage window).
+    pub(super) fn usage_tip(&self, ui: &mut egui::Ui) {
         let t = self.x.tokens;
-        if t.is_empty() {
-            return;
-        }
-        let p = pal(ui);
-        let r = ui.add(
-            egui::Label::new(
-                RichText::new(format!("· {} tokens", usage::short(t.total())))
-                    .small()
-                    .color(p.faint),
-            )
-            .sense(egui::Sense::click()),
-        );
-        let r = r.on_hover_ui(|ui| {
+        {
             ui.label(RichText::new("This chat so far").strong());
             egui::Grid::new(("chat_tokens", self.id))
                 .num_columns(2)
@@ -85,9 +73,6 @@ impl Task {
                     .small()
                     .weak(),
             );
-        });
-        if r.clicked() {
-            usage::request_open();
         }
     }
 }

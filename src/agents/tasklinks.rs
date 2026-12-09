@@ -7,14 +7,12 @@
 //! [`observe`] (every frame from `Agents::poll`) reports a task's turn starting, [`finished`] a
 //! good turn ending, [`pr_opened`] a pull request for the chat's branch — as
 //! `clickup::ChatEvent`s the app hands to `ClickUp::on_chat_event`, which writes back only what
-//! was allowed when the chat started. [`header_pills`] = "ClickUp CU-12 ↗" in the chat header.
+//! was allowed when the chat started. The chat header's "ClickUp CU-12 ↗" pills are drawn by the
+//! workbench (`workbench/header.rs`).
 
 use super::{AgentKind, Agents, Line, NewTask, Role, StartMode, Task};
 use crate::clickup::work::{self, LinkState};
 use crate::clickup::{ChatEvent, Link, Prepared};
-use crate::theme::pal;
-use eframe::egui;
-use egui::RichText;
 use std::path::{Path, PathBuf};
 
 /// Ticked ClickUp tasks to start in one repository.
@@ -75,7 +73,6 @@ impl Agents {
                     let st = &mut t.x.steps;
                     st.todo = s.tasks[1..].iter().map(|p| p.prompt.clone()).collect();
                     st.running = true;
-                    st.open = true;
                 }
             }
             ids.push(id);
@@ -257,49 +254,6 @@ pub fn pr_opened(t: &mut Task, url: &str, out: &mut Vec<ChatEvent>) {
     }
 }
 
-/// "ClickUp CU-12 ↗ CU-13 ↗" in the chat header (a mark per task: done, working, failed).
-pub fn header_pills(ui: &mut egui::Ui, links: &[Link]) {
-    if links.is_empty() {
-        return;
-    }
-    let p = pal(ui);
-    ui.label(RichText::new("ClickUp").small().color(p.faint));
-    for l in links.iter().take(4) {
-        let (mark, color, state) = match l.state {
-            LinkState::Done => ("✔ ", p.green, "done"),
-            LinkState::Working => ("● ", p.accent_hover, "working on it"),
-            LinkState::Failed => ("● ", p.red, "the last turn failed"),
-            LinkState::Waiting => ("", p.faint, "waiting"),
-        };
-        let r = ui.link(RichText::new(format!("{mark}{} ↗", l.key)).small().color(
-            if mark.is_empty() {
-                p.accent_hover
-            } else {
-                color
-            },
-        ));
-        if r.on_hover_text(format!("{} — {state}\nOpen the task in ClickUp", l.name))
-            .clicked()
-        {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(&l.url));
-        }
-    }
-    if links.len() > 4 {
-        ui.label(
-            RichText::new(format!("+{} more", links.len() - 4))
-                .small()
-                .color(p.faint),
-        )
-        .on_hover_text(
-            links[4..]
-                .iter()
-                .map(|l| format!("{} {}", l.key, l.name))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-    }
-}
-
 /// Dev only (`FOXGIT_DEMO=clickup:chat`): a chat doing two ClickUp tasks one by one — the
 /// first done and written back, the second being worked on. Nothing is sent anywhere.
 #[cfg(debug_assertions)]
@@ -337,20 +291,20 @@ impl Agents {
         t.title = work::batch_title(&refs);
         t.branch = "cu/SHOP-139-SHOP-142".into();
         t.input.clear();
+        t.x.wb.attached.clear();
         t.log = vec![
-            Line { role: Role::You, text: "Work on ClickUp task SHOP-139: Rate limit the public API\nClickUp task id: 86c1a2b3e\n…".into() },
-            Line { role: Role::Info, text: "ClickUp SHOP-139: moved to “in progress”".into() },
-            Line { role: Role::Tool, text: "Edit src/main.rs".into() },
-            Line { role: Role::Tool, text: "Run cargo test".into() },
-            Line { role: Role::Agent, text: "Done — requests are limited per API key (RATE, default 100/min); tests pass.\n\n```clickup-done\nAdd a limit per API key\nTests for the limit\n```".into() },
-            Line { role: Role::Info, text: "ClickUp SHOP-139: ticked “Add a limit per API key”, “Tests for the limit”".into() },
-            Line { role: Role::Info, text: "ClickUp SHOP-139: commented that it's done".into() },
-            Line { role: Role::You, text: "Work on ClickUp task SHOP-142: Checkout fails with an empty cart\nClickUp task id: 86c1a2b3d\n…".into() },
-            Line { role: Role::Info, text: "ClickUp SHOP-142: moved to “in progress”".into() },
-            Line { role: Role::Tool, text: "Read src/cart.rs".into() },
+            Line::new(Role::You, "Work on ClickUp task SHOP-139: Rate limit the public API\nClickUp task id: 86c1a2b3e\n…".into()),
+            Line::new(Role::Info, "ClickUp SHOP-139: moved to “in progress”".into()),
+            Line::new(Role::Tool, "Edit src/main.rs".into()),
+            Line::new(Role::Tool, "Run cargo test".into()),
+            Line::new(Role::Agent, "Done — requests are limited per API key (RATE, default 100/min); tests pass.\n\n```clickup-done\nAdd a limit per API key\nTests for the limit\n```".into()),
+            Line::new(Role::Info, "ClickUp SHOP-139: ticked “Add a limit per API key”, “Tests for the limit”".into()),
+            Line::new(Role::Info, "ClickUp SHOP-139: commented that it's done".into()),
+            Line::new(Role::You, "Work on ClickUp task SHOP-142: Checkout fails with an empty cart\nClickUp task id: 86c1a2b3d\n…".into()),
+            Line::new(Role::Info, "ClickUp SHOP-142: moved to “in progress”".into()),
+            Line::new(Role::Tool, "Read src/cart.rs".into()),
         ];
         let st = &mut t.x.steps;
-        st.open = true;
         st.sent = vec![
             "Work on ClickUp task SHOP-139: Rate limit the public API".into(),
             "Work on ClickUp task SHOP-142: Checkout fails with an empty cart".into(),
@@ -363,10 +317,7 @@ mod tests {
     use super::*;
 
     fn line(role: Role, text: &str) -> Line {
-        Line {
-            role,
-            text: text.into(),
-        }
+        Line::new(role, text.into())
     }
 
     fn link(id: &str) -> Link {
