@@ -11,13 +11,32 @@ impl FoxGitApp {
     pub(super) fn palette_items(&mut self) -> Vec<Item> {
         let mut v = Vec::new();
         let in_repo = !self.tabs.is_empty() && !self.show_launcher;
+        v.push(Item::new("Go to", "Home", Cmd::Home).hint(crate::shell::Place::Home.shortcut()));
+        v.push(
+            Item::new("Go to", "Tasks — GitHub, Linear, ClickUp", Cmd::Tasks)
+                .hint(crate::shell::Place::Tasks.shortcut()),
+        );
+        // workspaces: every project's main checkout and its agent chats
+        let ws = self.agents.workspaces();
+        let nodes = crate::shell::model::tree(&self.shell_projects(), &ws);
+        for (label, hint, jump) in crate::shell::model::jump_targets(&nodes, &ws) {
+            let cmd = match jump {
+                crate::shell::model::Jump::Main(p) => Cmd::OpenMain(p),
+                crate::shell::model::Jump::Chat(p, id) => Cmd::OpenChat(p, id),
+            };
+            v.push(Item::new("Workspace", label, cmd).hint(hint));
+        }
         if in_repo {
+            v.push(
+                Item::new("Workspace", "New workspace…", Cmd::NewWorkspace)
+                    .hint(crate::shell::new_workspace_shortcut()),
+            );
             for (view, name) in [
                 (View::FileStatus, "Changes"),
                 (View::History, "History"),
                 (View::GitHub, "GitHub — pull requests & issues"),
                 (View::Search, "Search in files"),
-                (View::Agents, "Agents"),
+                (View::Agents, "Workspaces — agent chats & board"),
             ] {
                 v.push(Item::new("Go to", name, Cmd::View(view)));
             }
@@ -102,6 +121,27 @@ impl FoxGitApp {
                 );
             }
         }
+        // tasks: GitHub pull requests / issues for you (the inbox)
+        for it in self.inbox.items().iter().take(60) {
+            let what = match it.section {
+                crate::inbox::Section::Review => "review",
+                crate::inbox::Section::Mine => "your PR",
+                crate::inbox::Section::Assigned => "assigned",
+            };
+            v.push(
+                Item::new(
+                    "Task",
+                    format!("#{} {}", it.number, it.title),
+                    Cmd::OpenItem(it.repo.clone(), it.number, it.is_pr),
+                )
+                .hint(format!("{} · {what}", it.repo)),
+            );
+        }
+        // files of the current project (read on a thread; listed once something is typed)
+        if let Some(tab) = self.tabs.get(self.active) {
+            let path = tab.path.clone();
+            v.extend(file_items(&path, self.shell.files(&path)));
+        }
         v.push(Item::new(
             "FoxGit",
             "Dashboard — all projects and agents",
@@ -151,19 +191,51 @@ impl FoxGitApp {
                 self.apply_theme(ctx);
                 return;
             }
+            Cmd::Home => return self.go(crate::shell::Place::Home, ctx),
+            Cmd::Tasks => return self.go_tasks(None, ctx),
+            Cmd::OpenMain(p) => return self.go_main(p, ctx),
+            Cmd::OpenChat(p, id) => return self.go_chat(p, *id, ctx),
+            Cmd::OpenItem(repo, n, pr) => return self.open_inbox_item(repo, *n, *pr),
+            Cmd::OpenFile(repo, file) => {
+                if let Some(i) = self.tab_of(repo) {
+                    match crate::editor::EditState::open(&self.tabs[i].path, file) {
+                        Ok(st) => self.tabs[i].edit = Some(st),
+                        // binary / too big for the quick editor: the code editor
+                        Err(_) => {
+                            let full = self.tabs[i].path.join(file);
+                            if let Err(e) = crate::desktop::open_in_editor(&full, None, None) {
+                                self.notify(e, false);
+                            }
+                        }
+                    }
+                }
+                return;
+            }
             _ => {}
         }
         if self.show_launcher || self.tabs.is_empty() {
             return;
         }
         let i = self.active;
+        // a command that changes the view leaves Home
+        let before = self.tabs[i].view;
+        self.run_repo_cmd(cmd, ctx, actions);
+        if self.tabs.get(i).is_some_and(|t| t.view != before) {
+            self.show_home = false;
+        }
+    }
+
+    fn run_repo_cmd(&mut self, cmd: Cmd, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let i = self.active;
         match cmd {
             Cmd::View(v) => {
                 self.tabs[i].view = v;
+                self.show_home = false;
                 if v == View::Search {
                     self.tabs[i].find.focus();
                 }
             }
+            Cmd::NewWorkspace => self.new_workspace(None, ctx),
             Cmd::Actions => {
                 self.tabs[i].view = View::GitHub;
                 let path = self.tabs[i].path.clone();
@@ -235,6 +307,21 @@ impl FoxGitApp {
     }
 }
 
+/// Jump bar items for a project's files (shown once something is typed).
+pub(super) fn file_items(repo: &Path, files: &[String]) -> Vec<Item> {
+    files
+        .iter()
+        .map(|f| {
+            Item::new(
+                "File",
+                f.clone(),
+                Cmd::OpenFile(repo.to_path_buf(), f.clone()),
+            )
+            .typed()
+        })
+        .collect()
+}
+
 #[cfg(debug_assertions)]
 impl FoxGitApp {
     /// Dev only: a hidden `FOXGIT_SHOT` window isn't painted by eframe (only `App::logic`
@@ -288,6 +375,55 @@ impl FoxGitApp {
                 continue;
             }
             match k {
+                // the workspace shell: Home (home:empty = nothing open, no projects),
+                // Workspaces (made-up chats), Source control
+                "home" => {
+                    if arg == "empty" {
+                        self.tabs.clear();
+                        self.projects.clear();
+                        self.active = 0;
+                    }
+                    self.show_home = true;
+                    self.show_launcher = false;
+                    if self.tabs.is_empty() {
+                        return;
+                    }
+                }
+                "workspaces" => {
+                    let (p, n) = (self.tabs[i].path.clone(), self.tabs[i].name.clone());
+                    let base = self.tabs[i]
+                        .refs
+                        .head_name
+                        .clone()
+                        .unwrap_or_else(|| "main".into());
+                    self.tabs[i].view = View::Agents;
+                    let id = self.agents.demo_fill(&p, &n, &base, "chat");
+                    self.tabs[i].agent_chat = if arg == "board" { None } else { id };
+                    self.show_home = false;
+                }
+                "shell" => {
+                    self.show_home = false;
+                    self.tabs[i].view = if arg == "history" {
+                        View::History
+                    } else {
+                        View::FileStatus
+                    };
+                }
+                // size:<w>x<h> = the window's inner size (narrow layouts)
+                "size" => {
+                    if let Some((w, h)) = arg.split_once('x') {
+                        if let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>()) {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                                w, h,
+                            )));
+                        }
+                    }
+                }
+                "tabs" => self.show_tabs = true,
+                "light" if arg.is_empty() => {
+                    self.dark = false;
+                    self.apply_theme(ctx);
+                }
                 "changes" => self.tabs[i].view = View::FileStatus,
                 "history" => self.tabs[i].view = View::History,
                 "github" => self.tabs[i].view = View::GitHub,
@@ -334,8 +470,7 @@ impl FoxGitApp {
                     );
                 }
                 "palette" => {
-                    let items = self.palette_items();
-                    self.palette.open(items);
+                    self.open_palette(ctx);
                 }
                 "settings" => self.settings.open = true,
                 // update[:downloading|ready|failed] = toolbar button states, no network

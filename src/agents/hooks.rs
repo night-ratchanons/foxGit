@@ -688,7 +688,13 @@ mod tests {
         let wt_root = tempfile::tempdir().unwrap();
         agents.worktree_root = wt_root.path().to_path_buf();
         let id = agents.demo_fill(r, "demo", "main", "chat").unwrap();
-        let row = |a: &Agents| a.rows_for(r).into_iter().find(|x| x.id == id).unwrap();
+        let row = |a: &Agents| {
+            a.all_rows()
+                .into_iter()
+                .find(|(p, x)| p == r && x.id == id)
+                .unwrap()
+                .1
+        };
         assert!(!row(&agents).needs);
         assert_eq!(
             agents.on_hook(Event {

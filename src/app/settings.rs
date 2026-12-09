@@ -98,6 +98,14 @@ impl FoxGitApp {
                             self.apply_theme(ui.ctx());
                         }
                         ui.end_row();
+                        ui.label("Project tabs");
+                        ui.checkbox(&mut self.show_tabs, "Show project tabs")
+                            .on_hover_text(
+                                "Browser-style tabs of the open projects above the top bar. \
+                                 The WORKSPACES sidebar and the project menu in the top bar list them too; \
+                                 ⌘1…9 and Ctrl+Tab switch projects either way.",
+                            );
+                        ui.end_row();
                         ui.label("Terminal font size");
                         let mut size = crate::terminal::font_size();
                         if ui

@@ -731,7 +731,13 @@ pub fn launcher(
         ui.add_space(28.0);
         let p = pal(ui);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Projects").size(26.0).strong().color(p.text_strong));
+            // the Inbox mode is the shell's Tasks page
+            let title = if st.mode == LauncherMode::Inbox {
+                "Tasks"
+            } else {
+                "Projects"
+            };
+            ui.label(RichText::new(title).size(26.0).strong().color(p.text_strong));
             ui.add_space(12.0);
             let modes = [
                 LauncherMode::Overview,

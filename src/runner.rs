@@ -208,6 +208,22 @@ impl RunPanel {
         self.sessions.iter().filter(|s| !s.term.exited()).count()
     }
 
+    /// What runs, for the top bar's run chip: the title and localhost URL of a live session
+    /// (one with a URL first); `None` when nothing runs. URLs are looked for now and then.
+    pub fn live(&mut self) -> Option<(String, Option<String>)> {
+        for s in self.sessions.iter_mut().filter(|s| !s.term.exited()) {
+            if s.url.is_none() && s.scanned.elapsed() > Duration::from_millis(1500) {
+                s.scanned = Instant::now();
+                s.url = find_url(&s.term.contents());
+            }
+        }
+        let live = || self.sessions.iter().filter(|s| !s.term.exited());
+        live()
+            .find(|s| s.url.is_some())
+            .or_else(|| live().next())
+            .map(|s| (s.title.clone(), s.url.clone()))
+    }
+
     /// Open a terminal in `dir`, optionally running `command` in it.
     pub fn start(
         &mut self,

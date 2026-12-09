@@ -227,6 +227,21 @@ impl Inbox {
             .count()
     }
 
+    /// Everything loaded (Home's Tasks panel and review list).
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    /// Loaded at least once (or showing demo data).
+    pub fn loaded(&self) -> bool {
+        self.at.is_some() || self.frozen
+    }
+
+    /// The last load's error, if any.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     pub fn refresh(&mut self) {
         if self.rx.is_none() {
             self.at = None;

@@ -16,6 +16,7 @@ pub mod custom;
 mod files;
 pub mod hooks;
 mod meter;
+pub mod overview;
 pub mod panes;
 pub mod remote;
 mod steps;
@@ -1181,23 +1182,6 @@ impl Agents {
             return true;
         }
         self.tasks.iter().any(|t| t.runner.is_some())
-    }
-
-    pub fn rows_for(&self, repo: &Path) -> Vec<RowInfo> {
-        self.tasks
-            .iter()
-            .filter(|t| t.repo == repo)
-            .rev()
-            .map(|t| RowInfo {
-                id: t.id,
-                title: t.title.clone(),
-                status: t.row_status(),
-                kind: t.kind,
-                queued: t.queue.len(),
-                terminal: t.mode == StartMode::Terminal,
-                needs: t.needs_you(),
-            })
-            .collect()
     }
 
     /// Every chat of every repository: (repository, row), newest first.

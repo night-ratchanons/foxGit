@@ -1,6 +1,6 @@
 //! Application state, background jobs, toolbar, tabs and dialogs.
 
-use crate::account::{GitHub, MenuAction, RemoteEvent};
+use crate::account::{GitHub, RemoteEvent};
 use crate::agents;
 use crate::askpass::{self, AskRequest};
 use crate::git::{self, CommitInfo, DiffTarget, FileChange, FileDiff, Op, Refs, Repo, WorkStatus};
@@ -20,8 +20,10 @@ use std::time::{Duration, Instant};
 
 mod branchwf;
 mod browse_compare;
+mod chrome;
 mod commands;
 mod dashboard;
+mod homepage;
 mod remote;
 mod settings;
 mod workcopy;
@@ -646,6 +648,10 @@ struct Saved {
     /// lives in the keychain).
     #[serde(default)]
     clickup: crate::clickup::Config,
+    /// The browser-style project tab strip above the top bar (Settings → Appearance; off in
+    /// the workspace layout — the WORKSPACES sidebar lists the projects).
+    #[serde(default)]
+    show_project_tabs: bool,
 }
 
 /// Result of looking for `git` at startup.
@@ -754,6 +760,14 @@ pub struct FoxGitApp {
     inbox: crate::inbox::Inbox,
     linear: crate::linear::Linear,
     clickup: crate::clickup::ClickUp,
+    /// Home is shown (the first page; ⌂ in the rail).
+    show_home: bool,
+    /// The project tab strip (Settings → Appearance → Show project tabs).
+    show_tabs: bool,
+    /// Rail, workspace sidebar, notification log, jump bar files (`crate::shell`).
+    shell: crate::shell::ShellState,
+    /// Home's composer, tasks panel … (`crate::home`).
+    home: crate::home::HomeState,
     palette: crate::palette::Palette,
     settings: settings::SettingsState,
     editor_pref: Option<String>,
@@ -889,6 +903,10 @@ impl FoxGitApp {
             inbox: crate::inbox::Inbox::default(),
             linear: crate::linear::Linear::new(&cc.egui_ctx, saved.linear.clone()),
             clickup: crate::clickup::ClickUp::new(&cc.egui_ctx, saved.clickup.clone()),
+            show_home: false,
+            show_tabs: saved.show_project_tabs,
+            shell: Default::default(),
+            home: Default::default(),
             palette: Default::default(),
             settings: Default::default(),
             editor_pref: saved.editor.clone(),
@@ -937,10 +955,13 @@ impl FoxGitApp {
             app.open_repo_quiet(Path::new(p));
         }
         app.active = saved.active.min(app.tabs.len().saturating_sub(1));
+        let initial_given = !initial.is_empty();
         for p in initial {
             app.open_repo(Path::new(&p));
         }
-        app.show_launcher = app.tabs.is_empty();
+        // no folder asked for: Home is the first page
+        app.show_home = !initial_given || app.tabs.is_empty();
+        app.show_launcher = false;
         app
     }
 
@@ -1258,6 +1279,7 @@ impl FoxGitApp {
                     }),
                 }
                 self.show_launcher = false;
+                self.show_home = false;
                 self.scroll_to_active = true;
                 true
             }
@@ -1276,6 +1298,7 @@ impl FoxGitApp {
     }
 
     fn notify(&mut self, text: String, ok: bool) {
+        self.shell.log(&text, ok);
         self.toast = Some((text, ok, Instant::now()));
     }
 
@@ -2299,368 +2322,166 @@ impl FoxGitApp {
 
     // ------------------------------------------------------------------ UI
 
-    fn toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let has_tab = !self.tabs.is_empty() && !self.show_launcher;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-
-            let repo_btn = theme::ghost_button(ui, "☰", "Repository", 0, false);
-            egui::Popup::menu(&repo_btn).show(|ui| {
-                ui.set_min_width(250.0);
-                if ui
-                    .button(format!("Open…   ({})", theme::shortcut("O")))
-                    .clicked()
-                {
-                    ui.close();
-                    self.pick_folder();
-                }
-                if ui.button("Clone…").clicked() {
-                    ui.close();
-                    self.dialog = Some(Dialog::Clone {
-                        url: String::new(),
-                        parent: self.clone_parent.clone(),
-                        name: String::new(),
-                    });
-                }
-                if ui.button("New repository (git init)…").clicked() {
-                    ui.close();
-                    self.init_folder();
-                }
-                if ui
-                    .add_enabled(
-                        !self.tabs.is_empty() && !self.show_launcher,
-                        egui::Button::new("Add remote…"),
-                    )
-                    .clicked()
-                {
-                    ui.close();
-                    self.open_add_remote();
-                }
-                if ui
-                    .button(format!("Projects…   ({})", theme::shortcut("T")))
-                    .clicked()
-                {
-                    ui.close();
-                    self.open_launcher();
-                }
-                if ui.button("Dashboard").clicked() {
-                    ui.close();
-                    self.open_launcher();
-                    self.launcher.mode = LauncherMode::Overview;
-                }
-                if self.tabs.get(self.active).is_some() && !self.show_launcher {
-                    ui.separator();
-                    let undo = self.undo_plan();
-                    if ui
-                        .add_enabled(
-                            undo.is_some(),
-                            egui::Button::new(match &undo {
-                                Some(p) => format!("↶ {}   ({})", p.label, theme::shortcut("Z")),
-                                None => "↶ Nothing to undo".into(),
-                            }),
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                        actions.push(Action::Undo);
-                    }
-                    if ui.button("Undo history…").clicked() {
-                        ui.close();
-                        actions.push(Action::UndoHistory);
-                    }
-                    self.bw_repo_menu(ui, actions);
-                }
-                if let Some(tab) = self.tabs.get(self.active).filter(|_| !self.show_launcher) {
-                    let dir = tab.path.clone();
-                    ui.separator();
-                    let editor = crate::desktop::editor()
-                        .map(|e| format!("Open in {}", e.0))
-                        .unwrap_or_else(|| "Open in editor".into());
-                    if ui.button(editor).clicked() {
-                        ui.close();
-                        if let Err(e) = crate::desktop::open_in_editor(&dir, None, None) {
-                            actions.push(Action::Notify(e, false));
-                        }
-                    }
-                    if ui.button("Open in Terminal app").clicked() {
-                        ui.close();
-                        if let Err(e) = crate::desktop::open_terminal_app(&dir) {
-                            actions.push(Action::Notify(e, false));
-                        }
-                    }
-                    crate::repotools::repo_menu(ui, tab, actions);
-                }
-                self.wc_repo_menu(ui, actions);
-                ui.separator();
-                if ui
-                    .add_enabled(
-                        self.fetch_rx.is_none(),
-                        egui::Button::new("Fetch all open projects now"),
-                    )
-                    .clicked()
-                {
-                    ui.close();
-                    let ctx = ui.ctx().clone();
-                    self.start_fetch_all(&ctx, true);
-                }
-                ui.menu_button("Auto-fetch", |ui| {
-                    ui.label(RichText::new("Fetch every open project in the background").weak());
-                    for (m, label) in [
-                        (0, "Off"),
-                        (5, "Every 5 minutes"),
-                        (10, "Every 10 minutes"),
-                        (15, "Every 15 minutes"),
-                        (30, "Every 30 minutes"),
-                    ] {
-                        if ui.radio(self.auto_fetch_min == m, label).clicked() {
-                            self.auto_fetch_min = m;
-                            self.last_auto_fetch = Instant::now();
-                            ui.close();
-                        }
-                    }
-                });
-                ui.separator();
-                ui.label(RichText::new("Recent").weak());
-                let mut open = None;
-                for r in tabs::sorted_projects(&self.projects).iter().take(12) {
-                    if ui.button(format!("{}   {}", r.name(), r.path)).clicked() {
-                        open = Some(r.path.clone());
-                        ui.close();
-                    }
-                }
-                if let Some(r) = open {
-                    self.open_repo(Path::new(&r));
-                }
-                ui.separator();
-                if ui
-                    .button(if self.dark {
-                        "☀  Light theme"
-                    } else {
-                        "🌙  Dark theme"
-                    })
-                    .clicked()
-                {
-                    self.dark = !self.dark;
-                    self.apply_theme(ui.ctx());
-                    ui.close();
-                }
-                ui.separator();
-                if ui
-                    .add_enabled(update::enabled(), egui::Button::new("Check for updates…"))
-                    .clicked()
-                {
-                    ui.close();
-                    let ctx = ui.ctx().clone();
-                    self.start_update_check(&ctx, true);
-                }
-                if ui
-                    .button(format!("Settings…   ({})", theme::shortcut(",")))
-                    .clicked()
-                {
-                    ui.close();
-                    self.settings.open = true;
-                }
-                if ui.button("About FoxGit").clicked() {
-                    ui.close();
-                    self.show_about = true;
-                }
+    /// The Repository / app menu (☰ in the Source control toolbar, the fox in the top bar).
+    fn repo_menu(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.set_min_width(250.0);
+        if ui
+            .button(format!("Open…   ({})", theme::shortcut("O")))
+            .clicked()
+        {
+            ui.close();
+            self.pick_folder();
+        }
+        if ui.button("Clone…").clicked() {
+            ui.close();
+            self.dialog = Some(Dialog::Clone {
+                url: String::new(),
+                parent: self.clone_parent.clone(),
+                name: String::new(),
             });
-
-            toolbar_divider(ui);
-
-            ui.add_enabled_ui(has_tab, |ui| {
-                let tab = self.tabs.get(self.active);
-                let (ahead, behind) = tab
-                    .and_then(|t| t.head_branch())
-                    .map(|b| (b.ahead, b.behind))
-                    .unwrap_or((0, 0));
-                let changes = tab
-                    .map(|t| t.status.staged.len() + t.status.unstaged.len())
-                    .unwrap_or(0);
-
-                let mut go_status = false;
-                if theme::ghost_button(ui, "✚", "Commit", changes, false)
-                    .on_hover_text("Stage and commit changes")
-                    .clicked()
-                {
-                    go_status = true;
-                }
-                if theme::ghost_button(ui, "⬇", "Pull", behind, false)
-                    .on_hover_text("Pull from the tracked branch")
-                    .clicked()
-                {
-                    actions.push(Action::Dialog(Dialog::Pull { rebase: false }));
-                }
-                if theme::ghost_button(ui, "⬆", "Push", ahead, false)
-                    .on_hover_text("Push local commits")
-                    .clicked()
-                {
-                    if let Some(t) = tab {
-                        actions.push(Action::Dialog(push_dialog_for(t)));
-                    }
-                }
-                if theme::ghost_button(ui, "⟳", "Fetch", 0, false)
-                    .on_hover_text("Fetch from all remotes")
-                    .clicked()
-                {
-                    actions.push(Action::Run(Op::Fetch));
-                }
-                toolbar_divider(ui);
-                if theme::ghost_button(ui, theme::BRANCH, "Branch", 0, false)
-                    .on_hover_text("Create a new branch")
-                    .clicked()
-                {
-                    actions.push(Action::Dialog(Dialog::NewBranch {
-                        name: String::new(),
-                        start: None,
-                        start_label: "current HEAD".into(),
-                        checkout: true,
-                    }));
-                }
-                if theme::ghost_button(ui, "📦", "Stash", 0, false)
-                    .on_hover_text("Stash local changes (all, staged only, or the picked files)")
-                    .clicked()
-                {
-                    actions.push(Action::Wc(crate::wc::WcAction::StashDialog));
-                }
-                self.bw_toolbar(ui, actions);
-                toolbar_divider(ui);
-                let running = self.tabs.get(self.active).map_or(0, |t| t.run.alive());
-                let run_btn = theme::ghost_button(ui, "▶", "Run", running, false).on_hover_text(
-                    "Run the project's scripts in a terminal (package.json, Cargo, Makefile, Go)",
-                );
-                let ctx = ui.ctx().clone();
-                egui::Popup::menu(&run_btn).show(|ui| {
-                    if let Some(tab) = self.tabs.get_mut(self.active) {
-                        let dir = tab.path.clone();
-                        if let Some((title, cmd)) = crate::runner::menu(ui, &mut tab.run, &dir) {
-                            if let Err(e) = tab.run.start(&dir, &ctx, &title, cmd.as_deref()) {
-                                actions.push(Action::Notify(
-                                    format!("Could not start a terminal: {e}"),
-                                    false,
-                                ));
-                            }
-                        }
-                    }
-                });
-                if theme::ghost_button(ui, "↻", "Refresh", 0, false)
-                    .on_hover_text("Reload (F5)")
-                    .clicked()
-                {
-                    actions.push(Action::Refresh);
-                }
-                if go_status {
-                    if let Some(t) = self.tabs.get_mut(self.active) {
-                        t.view = View::FileStatus;
-                    }
-                }
-            });
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if let Some((v, page)) = self
-                    .update
-                    .as_ref()
-                    .map(|r| (r.version().to_string(), r.page()))
-                {
-                    let p = theme::pal(ui);
-                    let install = self.updater.install().clone();
-                    let (label, hover) = update_button_text(&self.updater.stage, &v, &install);
-                    let btn = egui::Button::new(RichText::new(label).strong().color(p.on_accent))
-                        .fill(p.green)
-                        .stroke(egui::Stroke::NONE)
-                        .corner_radius(14.0)
-                        .min_size(egui::vec2(0.0, 26.0));
-                    let resp = ui.add(btn);
-                    let resp = if hover.is_empty() {
-                        resp
-                    } else {
-                        resp.on_hover_text(hover)
-                    };
-                    if resp.clicked() {
-                        let ctx = ui.ctx().clone();
-                        self.update_clicked(&ctx);
-                    }
-                    resp.context_menu(|ui| {
-                        if ui.button(format!("What's new in {v}")).clicked() {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(&page));
-                            ui.close();
-                        }
-                    });
-                }
-                self.usage.chip(ui);
-                if self.github.login().is_some() {
-                    let n = self.inbox.review_count();
-                    let inbox_open =
-                        self.show_launcher && self.launcher.mode == LauncherMode::Inbox;
-                    if theme::ghost_button(ui, "📥", "", n, inbox_open)
-                        .on_hover_text(if n > 0 {
-                            format!("Inbox — {n} pull request(s) waiting for your review")
-                        } else {
-                            "Inbox — review requests, your pull requests, assigned".to_string()
-                        })
-                        .clicked()
-                    {
-                        self.open_launcher();
-                        self.launcher.mode = LauncherMode::Inbox;
-                        self.inbox.refresh();
-                    }
-                }
-                match self.github.toolbar_button(ui) {
-                    Some(MenuAction::OpenRemote) => {
-                        self.open_launcher();
-                        self.launcher.mode = LauncherMode::Remote;
-                    }
-                    Some(MenuAction::SignIn) => self.github.open_signin(),
-                    None => {}
-                }
-                toolbar_divider(ui);
-                // narrow window: icons only on this side (the tooltips still say what they are)
-                let wide = ui.ctx().content_rect().width() > 1480.0;
-                if theme::ghost_button(
-                    ui,
-                    "⚙",
-                    if wide { "Settings" } else { "" },
-                    0,
-                    self.settings.open,
+        }
+        if ui.button("New repository (git init)…").clicked() {
+            ui.close();
+            self.init_folder();
+        }
+        if ui
+            .add_enabled(
+                !self.tabs.is_empty() && !self.show_launcher,
+                egui::Button::new("Add remote…"),
+            )
+            .clicked()
+        {
+            ui.close();
+            self.open_add_remote();
+        }
+        if ui
+            .button(format!("Projects…   ({})", theme::shortcut("T")))
+            .clicked()
+        {
+            ui.close();
+            self.open_launcher();
+        }
+        if ui.button("Dashboard").clicked() {
+            ui.close();
+            self.open_launcher();
+            self.launcher.mode = LauncherMode::Overview;
+        }
+        if self.tabs.get(self.active).is_some() && !self.show_launcher {
+            ui.separator();
+            let undo = self.undo_plan();
+            if ui
+                .add_enabled(
+                    undo.is_some(),
+                    egui::Button::new(match &undo {
+                        Some(p) => format!("↶ {}   ({})", p.label, theme::shortcut("Z")),
+                        None => "↶ Nothing to undo".into(),
+                    }),
                 )
-                .on_hover_text("Settings")
                 .clicked()
-                {
-                    self.settings.open = !self.settings.open;
+            {
+                ui.close();
+                actions.push(Action::Undo);
+            }
+            if ui.button("Undo history…").clicked() {
+                ui.close();
+                actions.push(Action::UndoHistory);
+            }
+            self.bw_repo_menu(ui, actions);
+        }
+        if let Some(tab) = self.tabs.get(self.active).filter(|_| !self.show_launcher) {
+            let dir = tab.path.clone();
+            ui.separator();
+            let editor = crate::desktop::editor()
+                .map(|e| format!("Open in {}", e.0))
+                .unwrap_or_else(|| "Open in editor".into());
+            if ui.button(editor).clicked() {
+                ui.close();
+                if let Err(e) = crate::desktop::open_in_editor(&dir, None, None) {
+                    actions.push(Action::Notify(e, false));
                 }
-                if theme::ghost_button(
-                    ui,
-                    "⌕",
-                    if wide { "Commands" } else { "" },
-                    0,
-                    self.palette.is_open(),
-                )
-                .on_hover_text(format!(
-                    "Command palette ({})",
-                    theme::shortcut(if cfg!(target_os = "macos") {
-                        "K"
-                    } else {
-                        "Shift+P"
-                    })
-                ))
-                .clicked()
-                {
-                    let items = self.palette_items();
-                    self.palette.open(items);
+            }
+            if ui.button("Open in Terminal app").clicked() {
+                ui.close();
+                if let Err(e) = crate::desktop::open_terminal_app(&dir) {
+                    actions.push(Action::Notify(e, false));
                 }
-                if theme::ghost_button(ui, "📋", if wide { "Log" } else { "" }, 0, self.show_log)
-                    .on_hover_text("Git console: every command FoxGit runs, and your own")
-                    .clicked()
-                {
-                    self.show_log = !self.show_log;
+            }
+            crate::repotools::repo_menu(ui, tab, actions);
+        }
+        self.wc_repo_menu(ui, actions);
+        ui.separator();
+        if ui
+            .add_enabled(
+                self.fetch_rx.is_none(),
+                egui::Button::new("Fetch all open projects now"),
+            )
+            .clicked()
+        {
+            ui.close();
+            let ctx = ui.ctx().clone();
+            self.start_fetch_all(&ctx, true);
+        }
+        ui.menu_button("Auto-fetch", |ui| {
+            ui.label(RichText::new("Fetch every open project in the background").weak());
+            for (m, label) in [
+                (0, "Off"),
+                (5, "Every 5 minutes"),
+                (10, "Every 10 minutes"),
+                (15, "Every 15 minutes"),
+                (30, "Every 30 minutes"),
+            ] {
+                if ui.radio(self.auto_fetch_min == m, label).clicked() {
+                    self.auto_fetch_min = m;
+                    self.last_auto_fetch = Instant::now();
+                    ui.close();
                 }
-                if let Some(r) = &self.running {
-                    ui.label(RichText::new(r).weak());
-                    ui.add(egui::Spinner::new());
-                }
-            });
+            }
         });
+        ui.separator();
+        ui.label(RichText::new("Recent").weak());
+        let mut open = None;
+        for r in tabs::sorted_projects(&self.projects).iter().take(12) {
+            if ui.button(format!("{}   {}", r.name(), r.path)).clicked() {
+                open = Some(r.path.clone());
+                ui.close();
+            }
+        }
+        if let Some(r) = open {
+            self.open_repo(Path::new(&r));
+        }
+        ui.separator();
+        if ui
+            .button(if self.dark {
+                "☀  Light theme"
+            } else {
+                "🌙  Dark theme"
+            })
+            .clicked()
+        {
+            self.dark = !self.dark;
+            self.apply_theme(ui.ctx());
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(update::enabled(), egui::Button::new("Check for updates…"))
+            .clicked()
+        {
+            ui.close();
+            let ctx = ui.ctx().clone();
+            self.start_update_check(&ctx, true);
+        }
+        if ui
+            .button(format!("Settings…   ({})", theme::shortcut(",")))
+            .clicked()
+        {
+            ui.close();
+            self.settings.open = true;
+        }
+        if ui.button("About FoxGit").clicked() {
+            ui.close();
+            self.show_about = true;
+        }
     }
 
     // ------------------------------------------------------- credentials
@@ -2877,6 +2698,7 @@ impl FoxGitApp {
     fn open_launcher(&mut self) {
         self.github.invalidate_local();
         self.show_launcher = true;
+        self.show_home = false;
         self.launcher.focus_search = true;
         self.launcher.query.clear();
         self.launcher.selected = 0;
@@ -2896,7 +2718,9 @@ impl FoxGitApp {
             self.active = self.tabs.len().saturating_sub(1);
         }
         if self.tabs.is_empty() {
-            self.show_launcher = true;
+            // nothing open any more: back to Home
+            self.show_home = true;
+            self.show_launcher = false;
         }
     }
 
@@ -2904,6 +2728,7 @@ impl FoxGitApp {
         if i < self.tabs.len() {
             self.active = i;
             self.show_launcher = false;
+            self.show_home = false;
             self.scroll_to_active = true;
         }
     }
@@ -2982,7 +2807,7 @@ impl FoxGitApp {
             ui,
             &infos,
             tabs::StripState {
-                active: (!self.tabs.is_empty()).then_some(self.active),
+                active: (!self.tabs.is_empty() && !self.show_home).then_some(self.active),
                 launcher_active: self.show_launcher,
                 drag: &mut self.drag_tab,
                 scroll_to_active: &mut self.scroll_to_active,
@@ -3122,19 +2947,7 @@ impl FoxGitApp {
                     repo,
                     number,
                     is_pr,
-                } => {
-                    if let Some(path) = self.github.local_path(&repo, &self.projects) {
-                        let path = PathBuf::from(path);
-                        match self.tabs.iter().position(|t| t.path == path) {
-                            Some(i) => self.select_tab(i),
-                            None => self.open_repo(&path),
-                        }
-                        if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
-                            self.tabs[i].view = View::GitHub;
-                            self.hub.open_item(&path, number, is_pr);
-                        }
-                    }
-                }
+                } => self.open_inbox_item(&repo, number, is_pr),
                 crate::inbox::Event::Clone { repo } => {
                     let name = repo.rsplit('/').next().unwrap_or(&repo).to_string();
                     self.dialog = Some(Dialog::Clone {
@@ -3264,75 +3077,6 @@ impl FoxGitApp {
             }
             self.notify(format!("Scan finished: {added} new project(s) added"), true);
         }
-    }
-
-    fn status_bar(&self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if self.show_launcher {
-                ui.label(
-                    RichText::new(if cfg!(target_os = "macos") {
-                        "⌘T projects · Ctrl+Tab next tab · ⌘1…9 jump to tab · ⌘W close tab"
-                    } else {
-                        "Ctrl+T projects · Ctrl+Tab next tab · Ctrl+1…9 jump to tab · Ctrl+W close tab"
-                    })
-                        .weak(),
-                );
-                return;
-            }
-            if let Some(tab) = self.tabs.get(self.active) {
-                let branch = tab
-                    .refs
-                    .head_name
-                    .clone()
-                    .unwrap_or_else(|| "(none)".into());
-                let detached = if tab.refs.head_detached {
-                    " (detached)"
-                } else {
-                    ""
-                };
-                let p = theme::pal(ui);
-                ui.label(
-                    RichText::new(format!("{} {branch}{detached}", theme::BRANCH))
-                        .color(p.text_strong),
-                );
-                if let Some(b) = tab.head_branch() {
-                    if let Some(up) = &b.upstream {
-                        ui.label(RichText::new(format!("→ {up}")).color(p.faint));
-                        if b.ahead > 0 {
-                            ui.label(RichText::new(format!("↑{}", b.ahead)).monospace().color(p.accent_hover));
-                        }
-                        if b.behind > 0 {
-                            ui.label(RichText::new(format!("↓{}", b.behind)).monospace().color(p.orange));
-                        }
-                    }
-                }
-                ui.separator();
-                ui.label(
-                    RichText::new(format!(
-                        "{} staged · {} unstaged · {} commits{}",
-                        tab.status.staged.len(),
-                        tab.status.unstaged.len(),
-                        tab.commits.len(),
-                        if tab.commits.len() >= tab.commit_limit {
-                            "+"
-                        } else {
-                            ""
-                        }
-                    ))
-                    .weak(),
-                );
-                if tab.is_loading() {
-                    ui.add(egui::Spinner::new().size(12.0));
-                }
-                if let Some(e) = &tab.load_error {
-                    ui.colored_label(p.red, e);
-                }
-                crate::repotools::status_pills(ui, tab);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(tab.path.display().to_string()).color(p.faint));
-                });
-            }
-        });
     }
 
     fn log_window(&mut self, ctx: &egui::Context) {
@@ -4244,32 +3988,31 @@ impl FoxGitApp {
         use egui::Key;
         // consume_key runs before any widget sees the keys, so text fields and
         // focus navigation (Tab) don't swallow the tab shortcuts.
-        let (find, palette) = ctx.input_mut(|i| {
+        let palette = ctx.input_mut(|i| {
             use egui::Modifiers as M;
-            (
-                i.consume_key(M::COMMAND | M::SHIFT, Key::F),
-                // ⌘K on macOS; elsewhere Ctrl+K belongs to the shell in the terminal
-                (cfg!(target_os = "macos") && i.consume_key(M::COMMAND, Key::K))
-                    || i.consume_key(M::COMMAND | M::SHIFT, Key::P),
-            )
+            // ⌘K on macOS; elsewhere Ctrl+K belongs to the shell in the terminal
+            (cfg!(target_os = "macos") && i.consume_key(M::COMMAND, Key::K))
+                || i.consume_key(M::COMMAND | M::SHIFT, Key::P)
         });
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma)) {
             self.settings.open = !self.settings.open;
         }
-        if find && !self.show_launcher {
-            if let Some(tab) = self.tabs.get_mut(self.active) {
-                tab.view = View::Search;
-                tab.find.focus();
-            }
+        // the rail: ⌘⇧H Home · A Workspaces · G Source control · F Search · I Tasks · U GitHub
+        if let Some(place) = crate::shell::place_keys(ctx) {
+            self.go(place, ctx);
+        }
+        // ⌘N (Ctrl+Shift+N): New workspace in the current project
+        if crate::shell::new_workspace_key(ctx) && self.dialog.is_none() {
+            self.new_workspace(None, ctx);
         }
         if palette {
-            let items = self.palette_items();
-            self.palette.open(items);
+            self.open_palette(ctx);
         }
         // ⌘Z = Undo, unless a text field / the terminal has the keyboard
         let free = ctx.memory(|m| m.focused().is_none())
             && self.dialog.is_none()
             && !self.show_launcher
+            && !self.show_home
             && !self.tabs.is_empty();
         if free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z)) {
             actions.push(Action::Undo);
@@ -4315,7 +4058,7 @@ impl FoxGitApp {
         if close {
             if self.show_launcher && !self.tabs.is_empty() {
                 self.show_launcher = false;
-            } else if !self.show_launcher {
+            } else if !self.show_launcher && !self.show_home {
                 self.close_tab(self.active);
             }
         }
@@ -4385,6 +4128,11 @@ impl eframe::App for FoxGitApp {
         }
         self.serve_cli(ctx);
         self.pump_jobs(ctx);
+        self.poll_shell();
+        if let Some(t) = self.tabs.get(self.active) {
+            let path = t.path.clone();
+            self.shell.prewarm(&path, ctx);
+        }
         self.watch_files(ctx);
         self.poll_scan();
         self.poll_ask();
@@ -4513,37 +4261,48 @@ impl eframe::App for FoxGitApp {
             self.run_cmd(cmd, &ctx, &mut actions);
         }
 
-        // Browser-style tab strip on top; the active tab blends into the toolbar below.
+        // the chats as workspaces (sidebar, status bar, Home), read once a frame
+        let ws = self.agents.workspaces();
         let p = theme::palette(self.dark);
-        egui::Panel::top("tabstrip")
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(p.crust).inner_margin(egui::Margin {
-                left: 8,
-                right: 8,
-                top: 6,
-                bottom: 0,
-            }))
-            .show(ui, |ui| self.tab_strip_ui(ui, &ctx));
+        // the browser-style project tabs, when turned on in Settings
+        if self.show_tabs {
+            egui::Panel::top("tabstrip")
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(p.crust).inner_margin(egui::Margin {
+                    left: 8,
+                    right: 8,
+                    top: 6,
+                    bottom: 0,
+                }))
+                .show(ui, |ui| self.tab_strip_ui(ui, &ctx));
+        }
 
-        egui::Panel::top("toolbar")
-            .frame(theme::panel(p.mantle, 8, 5))
-            .show(ui, |ui| self.toolbar(ui, &mut actions));
+        // top bar: fox menu · project › branch · jump bar · run · usage · bell · settings · account
+        egui::Panel::top("topbar")
+            .exact_size(44.0)
+            .frame(theme::panel(p.crust, 10, 0))
+            .show(ui, |ui| self.top_bar(ui, &ws, &mut actions));
 
         self.git_missing_banner(ui);
 
         egui::Panel::bottom("statusbar")
-            .frame(theme::panel(p.crust, 12, 4))
-            .show(ui, |ui| self.status_bar(ui));
+            .frame(theme::panel(p.crust, 12, 3))
+            .show(ui, |ui| self.status_bar_ui(ui, &ws));
+
+        // activity rail: Home · Workspaces · Source control · Search · Tasks · GitHub · Settings
+        self.rail_ui(ui, &ws);
 
         // connected GitHub logins, for the "GitHub account" menu on remotes in the sidebar
         let logins = self.github.logins();
         ctx.data_mut(|d| d.insert_temp(views::github_logins_id(), logins));
         self.bw_prepare(&ctx);
-        if self.show_launcher || self.tabs.is_empty() {
+        if self.show_home || (self.tabs.is_empty() && !self.show_launcher) {
+            self.workspace_sidebar_ui(ui, &ws, true);
+            self.home_ui(ui, &ws);
+        } else if self.show_launcher || self.tabs.is_empty() {
             egui::CentralPanel::default().show(ui, |ui| self.launcher_ui(ui));
         } else {
             let active = self.active;
-            let agent_rows = self.agents.rows_for(&self.tabs[active].path);
             let view = self.tabs[active].view;
             let info = (view == View::GitHub
                 || view == View::FileStatus
@@ -4602,8 +4361,7 @@ impl eframe::App for FoxGitApp {
                 self.tabs[active].ci = ci;
             }
             let tab = &mut self.tabs[active];
-            // three zones: mode rail · mode sidebar · work area (+ the run panel below)
-            views::activity_rail(ui, tab, &agent_rows);
+            // zones: (rail) · sidebar · work area (+ the run panel below)
             if tab.run.open {
                 let dir = tab.path.clone();
                 egui::Panel::bottom("run_panel")
@@ -4624,8 +4382,16 @@ impl eframe::App for FoxGitApp {
                 if let Some(e) = tab.find.main(ui, &dir) {
                     actions.push(Action::Notify(e, false));
                 }
+            } else if view == View::Agents {
+                // Workspaces: every project's main checkout and chats
+                self.workspace_sidebar_ui(ui, &ws, false);
             } else {
-                views::sidebar(ui, tab, &agent_rows, &mut actions);
+                // Source control: Changes | History + the git actions, then the git sidebar
+                egui::Panel::top("sc_toolbar")
+                    .frame(theme::panel(p.mantle, 8, 5))
+                    .show(ui, |ui| self.sc_toolbar(ui, &mut actions));
+                let tab = &mut self.tabs[active];
+                views::sidebar(ui, tab, &mut actions);
             }
             let tab = &mut self.tabs[active];
             crate::submodule::hint_bar(ui, tab, &mut actions);
@@ -4749,6 +4515,7 @@ impl eframe::App for FoxGitApp {
             automations: self.agents.auto.list.clone(),
             linear: self.linear.account.clone(),
             clickup: self.clickup.cfg.clone(),
+            show_project_tabs: self.show_tabs,
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
@@ -4957,6 +4724,8 @@ mod tests {
         assert_eq!(s.clickup, crate::clickup::Config::default());
         assert!(s.clickup.move_status && s.clickup.tick && s.clickup.comment);
         assert_eq!(s.linear.as_deref(), Some("Mali"));
+        // the workspace shell: no project tab strip unless turned on
+        assert!(!s.show_project_tabs);
     }
 
     #[test]

@@ -225,11 +225,26 @@ fn card_body(ui: &mut egui::Ui, c: &Card, out: &mut Vec<DashEvent>) {
                     .filter(|a| a.status != Status::Merged)
                     .take(4)
                 {
-                    let (dot, col) = status_dot(a.status, p);
+                    let (dot, col) = if a.needs {
+                        ("●", p.yellow)
+                    } else {
+                        status_dot(a.status, p)
+                    };
+                    let mut tip = a.kind.name().to_string();
+                    if a.terminal {
+                        tip.push_str(" · in its terminal");
+                    }
+                    if a.needs {
+                        tip.push_str(" · needs your input");
+                    }
+                    if a.queued > 0 {
+                        tip.push_str(&format!(" · {} queued", a.queued));
+                    }
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(dot).color(col));
                         if ui
                             .add(egui::Link::new(RichText::new(&a.title).color(p.text)))
+                            .on_hover_text(tip)
                             .clicked()
                         {
                             out.push(DashEvent::Open(c.tab, View::Agents));

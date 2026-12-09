@@ -501,6 +501,27 @@ impl Linear {
         self.key.is_some() || self.demo
     }
 
+    /// Open issues assigned to you, for Home's Tasks panel (read again every 5 minutes, like
+    /// the page's list): `None` while loading, `Some(Err)` when it failed.
+    pub fn home_issues(&mut self) -> Option<Result<Vec<Issue>, String>> {
+        let stale = self.lists.get(&Scope::Mine).is_none_or(|(at, l)| {
+            matches!(l, Load::Idle)
+                || (!matches!(l, Load::Busy) && at.elapsed() > Duration::from_secs(300))
+        });
+        if stale && !self.demo && self.key.is_some() {
+            self.load_list(Scope::Mine);
+        }
+        match self.lists.get(&Scope::Mine).map(|(_, l)| l) {
+            Some(Load::Done(v)) => Some(Ok(v
+                .iter()
+                .filter(|i| i.state_type != "completed" && i.state_type != "canceled")
+                .cloned()
+                .collect())),
+            Some(Load::Failed(e)) => Some(Err(e.clone())),
+            _ => None,
+        }
+    }
+
     fn spawn(&self, f: impl FnOnce() -> Msg + Send + 'static) {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
@@ -1214,6 +1235,12 @@ pub fn inbox_switch(ui: &mut egui::Ui) -> usize {
 /// Show this source (see [`inbox_switch`]) in the Inbox page.
 pub fn show_source(ctx: &egui::Context, idx: usize) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("inbox_source_tab"), idx));
+}
+
+/// The source the Inbox page shows (see [`inbox_switch`]).
+pub fn shown_source(ctx: &egui::Context) -> usize {
+    ctx.data(|d| d.get_temp(egui::Id::unique("inbox_source_tab")))
+        .unwrap_or(0)
 }
 
 /// Dev only: show Linear in the Inbox page.

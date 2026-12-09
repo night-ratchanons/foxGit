@@ -99,19 +99,7 @@ impl ClickUp {
             self.token_form(ui);
             return;
         }
-        // the list, read again every 5 minutes while shown (and when the query changes)
-        if let Some(q) = self.query() {
-            let stale = self.tasks.as_ref().is_none_or(|(cur, at, l)| {
-                *cur != q || (!matches!(l, Load::Busy) && at.elapsed() > Duration::from_secs(300))
-            });
-            if stale && !self.demo {
-                self.load_list(q.clone());
-            }
-            self.want_spaces(&q.team);
-            if let Some(sp) = &q.space {
-                self.want_lists(sp);
-            }
-        }
+        self.refresh_list();
         if let Some(id) = self.selected.clone() {
             self.detail_ui(ui, &id, repos);
             return;
@@ -131,6 +119,108 @@ impl ClickUp {
             ui.add_space(8.0);
             self.start_bar(ui, &ticked, repos, agents);
         }
+    }
+
+    /// The list, read again every 5 minutes while shown (and when the query changes).
+    fn refresh_list(&mut self) {
+        if let Some(q) = self.query() {
+            let stale = self.tasks.as_ref().is_none_or(|(cur, at, l)| {
+                *cur != q || (!matches!(l, Load::Busy) && at.elapsed() > Duration::from_secs(300))
+            });
+            if stale && !self.demo {
+                self.load_list(q.clone());
+            }
+            self.want_spaces(&q.team);
+            if let Some(sp) = &q.space {
+                self.want_lists(sp);
+            }
+        }
+    }
+
+    /// Home → Tasks → ClickUp: the tasks of the ClickUp page (same filters, same ticks) in a
+    /// compact list and, with some ticked, the page's own start bar (agent, model, project —
+    /// asking which project a List belongs to the first time —, "Do them one by one" / "Start
+    /// them side by side"). Returns true when the full page should open (a row's detail, connect).
+    pub fn home_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        repos: &[(PathBuf, String)],
+        agents: &AgentChoice,
+        rows: usize,
+    ) -> bool {
+        let p = pal(ui);
+        let mut open_page = false;
+        ui.push_id("clickup_home", |ui| {
+            if !self.connected() {
+                ui.label(
+                    RichText::new("Connect ClickUp to see the tasks assigned to you.")
+                        .small()
+                        .color(p.faint),
+                );
+                if ui.link(RichText::new("Connect ClickUp…").small()).clicked() {
+                    open_page = true;
+                }
+                return;
+            }
+            if let Load::Failed(e) = &self.me {
+                ui.label(RichText::new(e).small().color(p.red));
+                return;
+            }
+            self.refresh_list();
+            match self.tasks.as_ref().map(|(_, _, l)| l) {
+                None | Some(Load::Idle) | Some(Load::Busy) => {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(12.0));
+                        ui.label(RichText::new("Loading tasks…").small().color(p.faint));
+                    });
+                    return;
+                }
+                Some(Load::Failed(e)) => {
+                    ui.label(RichText::new(e).small().color(p.red));
+                    return;
+                }
+                Some(Load::Done(_)) => {}
+            }
+            let shown = self.visible();
+            if shown.is_empty() {
+                ui.label(
+                    RichText::new("Nothing assigned to you in ClickUp.")
+                        .small()
+                        .color(p.faint),
+                );
+            }
+            let numbered = self.ticked.len() > 1;
+            let mut toggle: Option<String> = None;
+            let h = HOME_ROW_H * shown.len().min(rows.max(1)) as f32;
+            egui::ScrollArea::vertical()
+                .id_salt("clickup_home_list")
+                .auto_shrink([false, true])
+                .max_height(h)
+                .show_rows(ui, HOME_ROW_H, shown.len(), |ui, range| {
+                    for t in &shown[range] {
+                        let order = self.ticked.iter().position(|x| x == &t.id).map(|i| i + 1);
+                        let (row, check) = home_row(ui, t, order, numbered);
+                        if row.double_clicked() {
+                            if !self.details.contains_key(&t.id) && !self.demo {
+                                self.load_detail(&t.id);
+                            }
+                            self.selected = Some(t.id.clone());
+                            open_page = true;
+                        } else if check.clicked() || row.clicked() {
+                            toggle = Some(t.id.clone());
+                        }
+                    }
+                });
+            if let Some(id) = toggle {
+                self.toggle(&id);
+            }
+            let ticked = self.ticked_tasks();
+            if !ticked.is_empty() {
+                ui.add_space(6.0);
+                self.start_bar(ui, &ticked, repos, agents);
+            }
+        });
+        open_page
     }
 
     /// Loaded tasks that pass the status / text filters.
@@ -1337,6 +1427,91 @@ fn task_row(
     } else {
         "Tick it for the agent"
     });
+    (resp, check)
+}
+
+const HOME_ROW_H: f32 = 28.0;
+
+/// A compact row for Home's Tasks panel: checkbox · key · name · priority · status.
+fn home_row(
+    ui: &mut egui::Ui,
+    t: &Task,
+    order: Option<usize>,
+    numbered: bool,
+) -> (egui::Response, egui::Response) {
+    let p = pal(ui);
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), HOME_ROW_H), egui::Sense::click());
+    let check_rect = Rect::from_min_size(rect.min, vec2(26.0, HOME_ROW_H));
+    let check = ui.interact(
+        check_rect,
+        ui.scope_id().with(("cu_home_check", t.id.as_str())),
+        egui::Sense::click(),
+    );
+    if !ui.is_rect_visible(rect) {
+        return (resp, check);
+    }
+    if resp.hovered() || check.hovered() {
+        ui.painter().rect_filled(rect, 6.0, p.hover);
+    }
+    let painter = ui.painter_at(rect);
+    let cy = rect.center().y;
+    paint_check(
+        &painter,
+        pos2(rect.left() + 12.0, cy),
+        order.is_some(),
+        false,
+        order.filter(|_| numbered),
+        p,
+    );
+    let mut x = rect.right() - 6.0;
+    if !t.status.name.is_empty() {
+        let r = painter.text(
+            pos2(x, cy),
+            egui::Align2::RIGHT_CENTER,
+            &t.status.name,
+            egui::FontId::proportional(11.0),
+            status_color(&t.status, p),
+        );
+        x = r.left() - 8.0;
+    }
+    if t.priority > 0 && !t.priority_label.is_empty() {
+        let c = priority_color(t.priority, p);
+        let g = painter.layout_no_wrap(
+            t.priority_label.clone(),
+            egui::FontId::proportional(10.5),
+            c,
+        );
+        let w = g.size().x + 10.0;
+        let pill = Rect::from_min_size(pos2(x - w, cy - 8.0), vec2(w, 16.0));
+        painter.rect_filled(pill, 5.0, theme::alpha(c, 0.16));
+        painter.galley(pos2(pill.left() + 5.0, cy - g.size().y / 2.0), g, c);
+        x = pill.left() - 8.0;
+    }
+    let left = rect.left() + 28.0;
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &format!("{}  ", t.key()),
+        0.0,
+        egui::TextFormat::simple(egui::FontId::monospace(10.5), p.faint),
+    );
+    job.append(
+        &t.name,
+        0.0,
+        egui::TextFormat::simple(egui::FontId::proportional(13.0), p.text),
+    );
+    let g = painter.layout_job(job);
+    painter
+        .with_clip_rect(Rect::from_min_max(
+            pos2(left, rect.top()),
+            pos2((x - 4.0).max(left), rect.bottom()),
+        ))
+        .galley(pos2(left, cy - g.size().y / 2.0), g, p.text);
+    let resp = resp.on_hover_text(format!(
+        "{} — {}\nClick to tick · double-click for the details",
+        t.key(),
+        t.name
+    ));
     (resp, check)
 }
 

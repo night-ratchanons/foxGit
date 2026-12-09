@@ -42,6 +42,17 @@ pub enum Cmd {
     Tool(crate::repotools::PaletteCmd),
     /// Stash / .gitignore / patch / custom action commands (`crate::wc`).
     Wc(crate::wc::WcAction),
+    /// The shell's places: Home, the Tasks page, New workspace.
+    Home,
+    Tasks,
+    NewWorkspace,
+    /// A workspace: an agent chat (repository, chat) or a project's main checkout.
+    OpenChat(std::path::PathBuf, u64),
+    OpenMain(std::path::PathBuf),
+    /// A file of the current project (quick edit).
+    OpenFile(std::path::PathBuf, String),
+    /// A GitHub pull request / issue from the inbox (`owner/name`, number, is a PR).
+    OpenItem(String, u64, bool),
 }
 
 #[derive(Clone)]
@@ -50,6 +61,8 @@ pub struct Item {
     pub label: String,
     pub hint: String,
     pub cmd: Cmd,
+    /// Listed only once something is typed (files: too many to show by default).
+    pub typed: bool,
 }
 
 impl Item {
@@ -59,7 +72,14 @@ impl Item {
             label: label.into(),
             hint: String::new(),
             cmd,
+            typed: false,
         }
+    }
+
+    /// Only listed when something is typed.
+    pub fn typed(mut self) -> Self {
+        self.typed = true;
+        self
     }
 
     pub fn hint(mut self, h: impl Into<String>) -> Self {
@@ -101,7 +121,13 @@ pub struct Palette {
     selected: usize,
     items: Vec<Item>,
     focus: bool,
+    /// Matches of the last query: (query, number of items, matches) — re-scored only when
+    /// one of them changes (the file list can be long).
+    cache: Option<Matches>,
 }
+
+/// (query, number of items, matches as (score, item index)).
+type Matches = (String, usize, Vec<(i32, usize)>);
 
 impl Palette {
     pub fn is_open(&self) -> bool {
@@ -114,23 +140,47 @@ impl Palette {
         self.selected = 0;
         self.items = items;
         self.focus = true;
+        self.cache = None;
+    }
+
+    /// Replace one group's items while open (files read on a thread arrive later).
+    pub fn replace_group(&mut self, group: &str, items: Vec<Item>) {
+        if self.open {
+            self.items.retain(|i| i.group != group);
+            self.items.extend(items);
+            self.cache = None;
+        }
+    }
+
+    /// Matching items, best first (cached until the query or the items change).
+    fn matches(&mut self) -> Vec<(i32, usize)> {
+        if let Some((q, n, m)) = &self.cache {
+            if *q == self.query && *n == self.items.len() {
+                return m.clone();
+            }
+        }
+        let typed = !self.query.trim().is_empty();
+        let mut matches: Vec<(i32, usize)> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| typed || !it.typed)
+            .filter_map(|(i, it)| {
+                score(&self.query, &format!("{} {}", it.label, it.group)).map(|s| (s, i))
+            })
+            .collect();
+        if typed {
+            matches.sort_by_key(|m| std::cmp::Reverse(m.0));
+        }
+        self.cache = Some((self.query.clone(), self.items.len(), matches.clone()));
+        matches
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) -> Option<Cmd> {
         if !self.open {
             return None;
         }
-        let mut matches: Vec<(i32, usize)> = self
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, it)| {
-                score(&self.query, &format!("{} {}", it.label, it.group)).map(|s| (s, i))
-            })
-            .collect();
-        if !self.query.is_empty() {
-            matches.sort_by_key(|m| std::cmp::Reverse(m.0));
-        }
+        let matches = self.matches();
         let (up, down, enter, esc) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
@@ -176,7 +226,7 @@ impl Palette {
                         ui.set_width(width);
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut self.query)
-                                .hint_text("Type a command, branch, project or script…")
+                                .hint_text("Go to a file, workspace, task, branch or command…")
                                 .desired_width(f32::INFINITY)
                                 .font(FontId::proportional(16.0))
                                 .margin(vec2(10.0, 8.0)),
@@ -211,24 +261,40 @@ impl Palette {
                                     } else if resp.hovered() {
                                         painter.rect_filled(rect, 7.0, p.hover);
                                     }
-                                    painter.text(
-                                        pos2(rect.left() + 10.0, rect.center().y),
-                                        egui::Align2::LEFT_CENTER,
-                                        &it.label,
-                                        FontId::proportional(14.0),
-                                        if sel { p.sel_text } else { p.text_strong },
-                                    );
                                     let right = if it.hint.is_empty() {
                                         it.group.to_string()
                                     } else {
                                         format!("{}  ·  {}", it.hint, it.group)
                                     };
-                                    painter.text(
-                                        pos2(rect.right() - 10.0, rect.center().y),
-                                        egui::Align2::RIGHT_CENTER,
+                                    // the hint gets at most 45 % of the row; the label the rest
+                                    let rg = painter.layout_no_wrap(
                                         right,
                                         FontId::proportional(12.0),
                                         p.faint,
+                                    );
+                                    let rw = rg.size().x.min(rect.width() * 0.45);
+                                    let rclip = egui::Rect::from_min_max(
+                                        pos2(rect.right() - 10.0 - rw, rect.top()),
+                                        pos2(rect.right() - 10.0, rect.bottom()),
+                                    );
+                                    painter.with_clip_rect(rclip).galley(
+                                        pos2(
+                                            rect.right() - 10.0 - rg.size().x.min(rw),
+                                            rect.center().y - rg.size().y / 2.0,
+                                        ),
+                                        rg,
+                                        p.faint,
+                                    );
+                                    let lclip = egui::Rect::from_min_max(
+                                        rect.min,
+                                        pos2(rect.right() - 18.0 - rw, rect.bottom()),
+                                    );
+                                    painter.with_clip_rect(lclip).text(
+                                        pos2(rect.left() + 10.0, rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        &it.label,
+                                        FontId::proportional(14.0),
+                                        if sel { p.sel_text } else { p.text_strong },
                                     );
                                     if resp.clicked() {
                                         picked = Some(it.cmd.clone());
