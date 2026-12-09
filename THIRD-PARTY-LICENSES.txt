@@ -1,8 +1,8 @@
-FoxGit — third-party software
+FoxLayers — third-party software
 ========================================================================
 
-FoxGit is MIT licensed (see LICENSE). It includes the open-source components below,
-including libgit2 (GPLv2 with linking exception), the fonts bundled by egui and FoxGit's own
+FoxLayers is MIT licensed (see LICENSE). It includes the open-source components below,
+including libgit2 (GPLv2 with linking exception), the fonts bundled by egui and FoxLayers's own
 fonts (Inter, Noto Sans Thai, JetBrains Mono).
 
 Components (500):

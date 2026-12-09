@@ -233,7 +233,7 @@ impl FoxGitApp {
                         )
                         .on_hover_text(
                             "API keys and tokens in added lines, .env / key files, files over \
-                             50 MB — FoxGit asks before committing or pushing them",
+                             50 MB — FoxLayers asks before committing or pushing them",
                         );
                         ui.end_row();
                         ui.label("Protected branches");
@@ -272,7 +272,7 @@ impl FoxGitApp {
                         turned_on = ui
                             .checkbox(
                                 &mut self.auto_update,
-                                "Download updates and install them when FoxGit quits",
+                                "Download updates and install them when FoxLayers quits",
                             )
                             .changed()
                             && self.auto_update;

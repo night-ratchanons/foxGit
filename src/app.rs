@@ -571,7 +571,7 @@ pub enum Action {
 // Persistence
 // ---------------------------------------------------------------------------
 
-/// Branches FoxGit deleted in a repository: [(name, tip)] and when (unix seconds).
+/// Branches FoxLayers deleted in a repository: [(name, tip)] and when (unix seconds).
 type DeletedBranches = (PathBuf, Vec<(String, String)>, i64);
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
@@ -738,7 +738,7 @@ pub struct FoxGitApp {
     rebase: Option<crate::rebase::Editor>,
     /// Branch workflow dialogs (`branchui`).
     bw: crate::branchui::BranchUi,
-    /// Branches FoxGit deleted: (repo, [(name, tip)], unix time) — Undo brings them back.
+    /// Branches FoxLayers deleted: (repo, [(name, tip)], unix time) — Undo brings them back.
     deleted_branches: Vec<DeletedBranches>,
 
     // commit / push guard
@@ -793,7 +793,7 @@ pub struct FoxGitApp {
     term_font: f32,
     /// Stash / .gitignore / patch / custom action windows and settings (`crate::wc`).
     wc: workcopy::WcState,
-    /// Folders sent by a second `foxgit <path>` (single instance).
+    /// Folders sent by a second `foxlayers <path>` (single instance).
     incoming: Option<Receiver<Vec<String>>>,
     #[cfg(debug_assertions)]
     demo_done: bool,
@@ -962,14 +962,14 @@ impl FoxGitApp {
         // Started by the updater after installing (update.rs): come to the front and say so.
         if std::env::var_os("FOXGIT_UPDATED").is_some() {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            app.notify(format!("FoxGit updated to {}", update::VERSION), true);
+            app.notify(format!("FoxLayers updated to {}", update::VERSION), true);
         }
         if let Some(log) = crate::crash_log_path().filter(|p| p.exists()) {
             let prev = log.with_file_name("crash-previous.log");
             if std::fs::rename(&log, &prev).is_ok() {
                 app.notify(
                     format!(
-                        "FoxGit hit an internal error last time. Details: {} — please attach it when reporting the bug.",
+                        "FoxLayers hit an internal error last time. Details: {} — please attach it when reporting the bug.",
                         prev.display()
                     ),
                     false,
@@ -1048,7 +1048,7 @@ impl FoxGitApp {
                             } else {
                                 self.notify(
                                     format!(
-                                        "FoxGit {} is available — click Update in the toolbar",
+                                        "FoxLayers {} is available — click Update in the toolbar",
                                         rel.version()
                                     ),
                                     true,
@@ -1077,9 +1077,9 @@ impl FoxGitApp {
         match self.updater.poll() {
             Some(Ok(v)) => {
                 let text = format!(
-                    "FoxGit {v} is ready — it installs when you quit, or click Restart to update"
+                    "FoxLayers {v} is ready — it installs when you quit, or click Restart to update"
                 );
-                os_notify(ctx, "FoxGit update ready", &text);
+                os_notify(ctx, "FoxLayers update ready", &text);
                 self.notify(text, true);
                 // Dev only: FOXGIT_DEMO=updatenow restarts into the update right away.
                 #[cfg(debug_assertions)]
@@ -1184,9 +1184,9 @@ impl FoxGitApp {
                                 .color(p.text_strong),
                         );
                         let hint = if cfg!(target_os = "macos") {
-                            "FoxGit needs Git to commit, pull and push. Install it with  xcode-select --install  (or from git-scm.com), then click Retry."
+                            "FoxLayers needs Git to commit, pull and push. Install it with  xcode-select --install  (or from git-scm.com), then click Retry."
                         } else {
-                            "FoxGit needs Git to commit, pull and push. Install it from git-scm.com, then click Retry."
+                            "FoxLayers needs Git to commit, pull and push. Install it from git-scm.com, then click Retry."
                         };
                         ui.label(RichText::new(hint).color(p.subtext));
                         if !err.is_empty() {
@@ -1215,9 +1215,9 @@ impl FoxGitApp {
             return;
         }
         if self.logo.is_none() {
-            if let Ok(icon) =
-                eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/foxgit-512.png"))
-            {
+            if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!(
+                "../assets/icon/foxlayers-512.png"
+            )) {
                 let img = egui::ColorImage::from_rgba_unmultiplied(
                     [icon.width as usize, icon.height as usize],
                     &icon.rgba,
@@ -1227,7 +1227,7 @@ impl FoxGitApp {
         }
         let mut open = true;
         let mut check = false;
-        egui::Window::new("About FoxGit")
+        egui::Window::new("About FoxLayers")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -1240,7 +1240,7 @@ impl FoxGitApp {
                         ui.add(egui::Image::new((logo.id(), egui::vec2(112.0, 112.0))));
                     }
                     ui.label(
-                        RichText::new("FoxGit")
+                        RichText::new("FoxLayers")
                             .size(24.0)
                             .strong()
                             .color(p.text_strong),
@@ -1271,7 +1271,7 @@ impl FoxGitApp {
                     }
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("© 2026 FoxGit contributors · MIT License")
+                        RichText::new("© 2026 FoxLayers contributors · MIT License")
                             .small()
                             .color(p.faint),
                     );
@@ -1939,7 +1939,7 @@ impl FoxGitApp {
 
     /// What the GitHub view needs about tab `i`: its GitHub remote (the current branch's
     /// upstream remote, else `origin`, else any GitHub remote), the token for it and the branch.
-    /// After a push: watch the GitHub Actions runs of the pushed commit, so FoxGit can say when
+    /// After a push: watch the GitHub Actions runs of the pushed commit, so FoxLayers can say when
     /// CI passes or fails. Job titles: "Push" (current branch), "Push <local> to <remote>…",
     /// "Push <agent branch>".
     fn watch_pushed_ci(&mut self, tab_id: Option<u64>, title: &str) {
@@ -2123,7 +2123,7 @@ impl FoxGitApp {
     }
 
     /// Watch the active tab's files (a save refreshes Changes; a commit / checkout made outside
-    /// FoxGit refreshes History too). Other tabs refresh when selected.
+    /// FoxLayers refreshes History too). Other tabs refresh when selected.
     fn watch_files(&mut self, ctx: &egui::Context) {
         let active = if self.show_launcher {
             usize::MAX
@@ -2446,7 +2446,7 @@ impl FoxGitApp {
         self.wc_repo_menu(ui, actions);
         ui.separator();
         if ui
-            .button("Git console — every command FoxGit runs")
+            .button("Git console — every command FoxLayers runs")
             .clicked()
         {
             ui.close();
@@ -2520,7 +2520,7 @@ impl FoxGitApp {
             ui.close();
             self.settings.open = true;
         }
-        if ui.button("About FoxGit").clicked() {
+        if ui.button("About FoxLayers").clicked() {
             ui.close();
             self.show_about = true;
         }
@@ -2589,7 +2589,7 @@ impl FoxGitApp {
                 );
             }
             if !is_yes_no {
-                ui.checkbox(&mut self.ask_remember, "Remember until FoxGit is closed (memory only, never written to disk)");
+                ui.checkbox(&mut self.ask_remember, "Remember until FoxLayers is closed (memory only, never written to disk)");
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -3145,7 +3145,7 @@ impl FoxGitApp {
                         self.log.clear();
                     }
                     ui.label(
-                        RichText::new("Every git command FoxGit runs, with its output.")
+                        RichText::new("Every git command FoxLayers runs, with its output.")
                             .small()
                             .color(p.faint),
                     );
@@ -4354,7 +4354,7 @@ impl eframe::App for FoxGitApp {
         }
         self.poll_checks(ctx);
         self.poll_updater(ctx);
-        // FoxGit can stay open for days: look again once a day.
+        // FoxLayers can stay open for days: look again once a day.
         if chrono::Utc::now().timestamp() - self.last_update_check > 24 * 3600 {
             self.start_update_check(ctx, false);
         }
@@ -4371,7 +4371,7 @@ impl eframe::App for FoxGitApp {
             .collect();
         for (text, ok) in self.agents.poll() {
             self.usage.refresh(); // a turn ended: read the limits again
-                                  // an agent finished or stopped: tell the user even when FoxGit is in the background
+                                  // an agent finished or stopped: tell the user even when FoxLayers is in the background
             os_notify(
                 ctx,
                 if ok {
@@ -4608,7 +4608,7 @@ impl eframe::App for FoxGitApp {
         self.toast_ui(&ctx);
     }
 
-    /// A downloaded update installs once FoxGit has quit.
+    /// A downloaded update installs once FoxLayers has quit.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if matches!(self.updater.stage, update::Stage::Ready(_)) {
             let _ = self.updater.install_now(false);
@@ -4686,8 +4686,8 @@ fn update_button_text(
         Stage::Ready(_) => (
             "⬆  Restart to update".into(),
             format!(
-                "FoxGit {v} is downloaded and checked. Restart now, or it installs by itself \
-                 when you quit FoxGit."
+                "FoxLayers {v} is downloaded and checked. Restart now, or it installs by itself \
+                 when you quit FoxLayers."
             ),
         ),
         Stage::Installing => ("Updating…".into(), String::new()),
@@ -4702,7 +4702,7 @@ fn update_button_text(
             ),
             _ => (
                 format!("⬆  Update to {v}"),
-                format!("Download and install FoxGit {v}"),
+                format!("Download and install FoxLayers {v}"),
             ),
         },
     }
@@ -4710,14 +4710,14 @@ fn update_button_text(
 
 fn update_status_text(stage: &update::Stage, v: &str) -> String {
     match stage {
-        update::Stage::Downloading { .. } => format!("Downloading FoxGit {v}…"),
-        update::Stage::Ready(_) => format!("FoxGit {v} is ready — click Restart to update"),
+        update::Stage::Downloading { .. } => format!("Downloading FoxLayers {v}…"),
+        update::Stage::Ready(_) => format!("FoxLayers {v} is ready — click Restart to update"),
         update::Stage::Installing => "Installing the update…".into(),
-        _ => format!("FoxGit {v} is available"),
+        _ => format!("FoxLayers {v} is available"),
     }
 }
 
-/// A system notification + dock bounce, only while FoxGit is not the focused window.
+/// A system notification + dock bounce, only while FoxLayers is not the focused window.
 fn os_notify(ctx: &egui::Context, title: &str, body: &str) {
     if ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
         return;

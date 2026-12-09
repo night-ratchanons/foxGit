@@ -4,7 +4,7 @@
 
 1. **สร้าง repo บน GitHub แบบ public** แล้ว push โค้ดขึ้นไป
    ```bash
-   git remote add origin https://github.com/<owner>/foxgit.git
+   git remote add origin https://github.com/<owner>/foxlayers.git
    git push -u origin main
    ```
    ไม่ต้องแก้ชื่อ repo ในโค้ด ตอน build บน GitHub Actions ลิงก์ About / Report a problem / ตัวเช็กอัปเดต
@@ -44,9 +44,9 @@
    git push origin main v0.2.0
    ```
 5. GitHub Actions (workflow **Release**) จะ build ทั้ง 3 ระบบแล้วสร้าง **draft release** พร้อมไฟล์:
-   `FoxGit-0.2.0-macos.dmg`, `FoxGit-0.2.0-windows-x64-setup.exe` (ตัวติดตั้ง Inno Setup),
-   `FoxGit-0.2.0-windows-x64.zip` (portable), `foxgit_0.2.0_amd64.deb`,
-   `FoxGit-0.2.0-linux-x64.tar.gz`, `install.sh` / `install.ps1` (คำสั่งติดตั้งบรรทัดเดียว), `SHA256SUMS.txt`
+   `FoxLayers-0.2.0-macos.dmg`, `FoxLayers-0.2.0-windows-x64-setup.exe` (ตัวติดตั้ง Inno Setup),
+   `FoxLayers-0.2.0-windows-x64.zip` (portable), `foxlayers_0.2.0_amd64.deb`,
+   `FoxLayers-0.2.0-linux-x64.tar.gz`, `install.sh` / `install.ps1` (คำสั่งติดตั้งบรรทัดเดียว), `SHA256SUMS.txt`
    และ `SHA256SUMS.txt.minisig` (ถ้าตั้ง key เซ็นอัปเดตไว้)
 6. เปิดหน้า Releases บน GitHub ตรวจ draft แล้วกด **Publish release**
    หลังจากนั้นผู้ใช้เวอร์ชันเก่าจะเห็นปุ่ม Update ภายใน 1 วัน
@@ -60,7 +60,7 @@
   ปุ่มเขียวจะเปลี่ยนเป็น **Restart to update** ถ้าไม่กด จะติดตั้งให้เองตอนปิดแอป
   ปิดได้ใน Settings → Updates (ปิดแล้วจะโหลดก็ต่อเมื่อกดปุ่ม Update)
 - วิธีติดตั้งขึ้นกับว่าติดตั้งแบบไหน (`update::Install`):
-  - **macOS** สลับ `FoxGit.app` หลังแอปปิด ถ้าขั้นไหนพังจะเก็บตัวเดิมไว้ แล้วเปิดตัวใหม่
+  - **macOS** สลับ `FoxLayers.app` หลังแอปปิด ถ้าขั้นไหนพังจะเก็บตัวเดิมไว้ แล้วเปิดตัวใหม่
   - **Windows** รัน Setup แบบเงียบ (`/VERYSILENT /RELAUNCH=1`) ตัว portable zip จะเปิดหน้าดาวน์โหลดแทน
   - **Linux** แทนไฟล์ binary ที่ติดตั้งจาก tar.gz ส่วนที่ติดตั้งจาก `.deb` จะเปิดหน้าดาวน์โหลด
 - ล็อกการติดตั้ง: `<app data>/updates/update.log`
@@ -86,11 +86,11 @@
   ลิงก์ `releases/latest/download/install.sh` จึงชี้ไปเวอร์ชันล่าสุดเสมอ ทั้งสองสคริปต์เช็ก `SHA256SUMS.txt` ก่อนติดตั้ง
   - ใช้ mirror ภายในองค์กรได้ด้วย `FOXGIT_DOWNLOAD_URL=<โฟลเดอร์ที่มีไฟล์ release> FOXGIT_VERSION=0.2.0`
   - ทดสอบบนเครื่อง: `FOXGIT_DOWNLOAD_URL=http://localhost:8000 FOXGIT_VERSION=x.y.z FOXGIT_APP_DIR=/tmp/apps sh packaging/install.sh`
-- **Windows Setup** `packaging/windows/foxgit.iss` (Inno Setup 6.3+) ติดตั้งแบบ per-user โดยไม่ต้องใช้ admin
-  หน้าแรกเลือก "all users" ได้ มี Start menu, ไอคอนบน desktop (ถ้าเลือก), "Open in FoxGit" ตอนคลิกขวาที่โฟลเดอร์, และ uninstaller
+- **Windows Setup** `packaging/windows/foxlayers.iss` (Inno Setup 6.3+) ติดตั้งแบบ per-user โดยไม่ต้องใช้ admin
+  หน้าแรกเลือก "all users" ได้ มี Start menu, ไอคอนบน desktop (ถ้าเลือก), "Open in FoxLayers" ตอนคลิกขวาที่โฟลเดอร์, และ uninstaller
   ห้ามเปลี่ยน `AppId` เพราะ Windows ใช้มันหาตัวที่ติดตั้งไว้แล้วตอนอัปเดต
 
 ## Icon
 
-ต้นฉบับคือ `assets/icon/foxgit.svg` ถ้าแก้ให้สร้างไฟล์ทุกขนาดใหม่ (`.png`, `.icns`, `.ico`):
+ต้นฉบับคือ `assets/icon/foxlayers.svg` ถ้าแก้ให้สร้างไฟล์ทุกขนาดใหม่ (`.png`, `.icns`, `.ico`):
 `cargo install resvg && scripts/make-icons.sh`

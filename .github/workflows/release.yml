@@ -1,4 +1,4 @@
-# Push a tag like v0.1.0 to build FoxGit for macOS, Windows and Linux and create a draft
+# Push a tag like v0.1.0 to build FoxLayers for macOS, Windows and Linux and create a draft
 # GitHub Release with the downloads. Review the draft on GitHub, then press "Publish".
 #
 # Optional repository secrets (macOS signing + notarization, needs an Apple Developer account):
@@ -63,7 +63,7 @@ jobs:
             -A -t cert -f pkcs12 -k "$KEYCHAIN"
           security set-key-partition-list -S apple-tool:,apple: -k "$PASS" "$KEYCHAIN"
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
-      - name: Build FoxGit.app and .dmg
+      - name: Build FoxLayers.app and .dmg
         env:
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -73,7 +73,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: target/release/FoxGit-${{ needs.version.outputs.version }}-macos.dmg
+          path: target/release/FoxLayers-${{ needs.version.outputs.version }}-macos.dmg
 
   windows:
     needs: version
@@ -86,9 +86,9 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $name = "FoxGit-${{ needs.version.outputs.version }}-windows-x64"
+          $name = "FoxLayers-${{ needs.version.outputs.version }}-windows-x64"
           New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
-          Copy-Item target/release/foxgit.exe "dist/$name/FoxGit.exe"
+          Copy-Item target/release/foxlayers.exe "dist/$name/FoxLayers.exe"
           Copy-Item LICENSE, THIRD-PARTY-LICENSES.txt, README.md "dist/$name/"
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
       - uses: actions/upload-artifact@v4
@@ -112,11 +112,11 @@ jobs:
       - run: cargo build --release --locked
       - name: Package .tar.gz
         run: |
-          name=FoxGit-${{ needs.version.outputs.version }}-linux-x64
+          name=FoxLayers-${{ needs.version.outputs.version }}-linux-x64
           mkdir -p "dist/$name"
-          cp target/release/foxgit packaging/linux/foxgit.desktop packaging/linux/install.sh \
+          cp target/release/foxlayers packaging/linux/foxlayers.desktop packaging/linux/install.sh \
             LICENSE THIRD-PARTY-LICENSES.txt README.md "dist/$name/"
-          cp assets/icon/foxgit-512.png "dist/$name/foxgit.png"
+          cp assets/icon/foxlayers-512.png "dist/$name/foxlayers.png"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
       - name: Package .deb
         run: |
@@ -149,7 +149,7 @@ jobs:
           sed "s/<version>/$VERSION/g" packaging/release-notes-footer.md >> notes.md
       - uses: softprops/action-gh-release@v2
         with:
-          name: FoxGit ${{ needs.version.outputs.version }}
+          name: FoxLayers ${{ needs.version.outputs.version }}
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', needs.version.outputs.version) }}
           draft: true
           body_path: notes.md

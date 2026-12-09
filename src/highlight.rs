@@ -2,7 +2,7 @@
 //!
 //! syntect (pure-Rust `fancy-regex` engine) with bat's syntax set from `two-face`. Scopes are not
 //! coloured by a syntect theme: a small built-in theme maps TextMate scopes to a handful of token
-//! classes ([`Tok`]), and [`tok_color`] picks the colour per FoxGit theme, so tokens stay readable
+//! classes ([`Tok`]), and [`tok_color`] picks the colour per FoxLayers theme, so tokens stay readable
 //! on the diff's green / red rows in both the dark and the light palette.
 //!
 //! Everything heavy runs on worker threads: the syntax set is deserialized once ([`warm_up`] at
@@ -87,7 +87,7 @@ pub struct Span {
 /// Per line: its non-plain spans (`None` = not highlighted).
 pub type LineSpans = Option<Box<[Span]>>;
 
-/// Token colour for the dark or light FoxGit theme (GitHub's Primer code colours — made to be
+/// Token colour for the dark or light FoxLayers theme (GitHub's Primer code colours — made to be
 /// read on green / red diff rows).
 pub fn tok_color(tok: Tok, dark: bool, plain: Color32) -> Color32 {
     let c = Color32::from_rgb;

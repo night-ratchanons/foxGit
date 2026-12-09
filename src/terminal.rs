@@ -1,4 +1,4 @@
-//! A real terminal inside FoxGit: a PTY running a shell (or an agent's full-screen TUI),
+//! A real terminal inside FoxLayers: a PTY running a shell (or an agent's full-screen TUI),
 //! parsed by `vt100` and painted with egui. Used by the agent chats ("Terminal" tab).
 
 use crate::shellenv;
@@ -85,7 +85,7 @@ impl Terminal {
         cmd.cwd(cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "FoxGit");
+        cmd.env("TERM_PROGRAM", "FoxLayers");
         if let Some(p) = shellenv::path() {
             cmd.env("PATH", p);
         }

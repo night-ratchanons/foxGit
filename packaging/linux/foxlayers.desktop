@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=FoxLayers
+GenericName=AI agents and Git
+Comment=A workspace where AI agents work on your projects, with Git built in
+Exec=foxlayers %F
+Icon=foxlayers
+Terminal=false
+Categories=Development;RevisionControl;
+Keywords=git;version control;repository;commit;
+StartupWMClass=FoxLayers

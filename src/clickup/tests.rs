@@ -641,7 +641,7 @@ fn write_back_plans() {
     let body = plan.calls[2].call.body.clone().unwrap();
     assert_eq!(
         body["comment_text"],
-        "Claude Code finished work on this task in FoxGit.\nBranch: cu/DEV-12-fix\nFiles changed: 3\nChecklist items ticked: 2"
+        "Claude Code finished work on this task in FoxLayers.\nBranch: cu/DEV-12-fix\nFiles changed: 3\nChecklist items ticked: 2"
     );
     assert_eq!(body["notify_all"], false);
     assert_eq!(plan.notes.len(), 1);
@@ -681,7 +681,7 @@ fn write_back_plans() {
     );
     assert_eq!(
         comment_text("Codex", "b", Some(0), 0),
-        "Codex finished work on this task in FoxGit.\nBranch: b\nNo file changes."
+        "Codex finished work on this task in FoxLayers.\nBranch: b\nNo file changes."
     );
 }
 
@@ -1518,7 +1518,7 @@ fn pull_request_title_and_body_name_every_task() {
     );
     assert_eq!(
         body,
-        "ClickUp tasks:\n- [Task a](https://app.clickup.com/t/a) (DEV-a)\n- [Task b](https://app.clickup.com/t/b) (DEV-b)\n\n## Summary\nDone: limits per key.\nAll green.\n\n_Opened by FoxGit when Claude Code finished._"
+        "ClickUp tasks:\n- [Task a](https://app.clickup.com/t/a) (DEV-a)\n- [Task b](https://app.clickup.com/t/b) (DEV-b)\n\n## Summary\nDone: limits per key.\nAll green.\n\n_Opened by FoxLayers when Claude Code finished._"
     );
     let body = pr_body(&one, "", "Codex");
     assert!(body.starts_with("ClickUp task:\n- [Task z9ba4yucqt]"));

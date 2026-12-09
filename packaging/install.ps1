@@ -1,15 +1,15 @@
-# Install or update FoxGit on Windows 10/11 with one command (PowerShell, no admin needed):
+# Install or update FoxLayers on Windows 10/11 with one command (PowerShell, no admin needed):
 #
 #   irm https://github.com/<owner>/<repo>/releases/latest/download/install.ps1 | iex
 #
 # Downloads the Setup .exe of the latest release, checks it against SHA256SUMS.txt and installs
-# it silently for the current user (%LOCALAPPDATA%\Programs\FoxGit, Start menu entry, uninstall
+# it silently for the current user (%LOCALAPPDATA%\Programs\FoxLayers, Start menu entry, uninstall
 # from Settings > Apps).
 #
 # Options (set before running):
 #   $env:FOXGIT_VERSION = "0.2.0"     install this version instead of the latest release
 #   $env:FOXGIT_DOWNLOAD_URL = "https://..."    take the files from a mirror (a folder with the release files)
-#   $env:FOXGIT_NO_LAUNCH = "1"       don't open FoxGit afterwards
+#   $env:FOXGIT_NO_LAUNCH = "1"       don't open FoxLayers afterwards
 
 & {
     $ErrorActionPreference = 'Stop'
@@ -29,7 +29,7 @@
             $tag = 'v' + $env:FOXGIT_VERSION.TrimStart('v')
         } else {
             $latest = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" `
-                -Headers @{ 'User-Agent' = 'FoxGit-installer' }
+                -Headers @{ 'User-Agent' = 'FoxLayers-installer' }
             $tag = $latest.tag_name
             if (-not $tag) { throw "No published release found in $repo" }
         }
@@ -37,10 +37,10 @@
         $base = "https://github.com/$repo/releases/download/$tag"
     }
 
-    if (-not [Environment]::Is64BitOperatingSystem) { throw 'FoxGit needs 64-bit Windows' }
+    if (-not [Environment]::Is64BitOperatingSystem) { throw 'FoxLayers needs 64-bit Windows' }
 
-    $file = "FoxGit-$version-windows-x64-setup.exe"
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('foxgit-' + [guid]::NewGuid())
+    $file = "FoxLayers-$version-windows-x64-setup.exe"
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('foxlayers-' + [guid]::NewGuid())
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {
         $exe = Join-Path $tmp $file
@@ -58,7 +58,7 @@
         $got = (Get-FileHash $exe -Algorithm SHA256).Hash
         if ($got -ne $want) { throw "Checksum mismatch for $file - not installing it" }
 
-        Write-Host "Installing FoxGit $version"
+        Write-Host "Installing FoxLayers $version"
         $p = Start-Process $exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER' `
             -Wait -PassThru
         if ($p.ExitCode -ne 0) { throw "Setup failed (exit code $($p.ExitCode))" }
@@ -66,12 +66,12 @@
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }
 
-    $app = Join-Path $env:LOCALAPPDATA 'Programs\FoxGit\FoxGit.exe'
-    Write-Host "FoxGit $version installed. Find it in the Start menu."
+    $app = Join-Path $env:LOCALAPPDATA 'Programs\FoxLayers\FoxLayers.exe'
+    Write-Host "FoxLayers $version installed. Find it in the Start menu."
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-        Write-Host 'FoxGit needs Git: winget install --id Git.Git -e   (or https://git-scm.com/downloads)'
+        Write-Host 'FoxLayers needs Git: winget install --id Git.Git -e   (or https://git-scm.com/downloads)'
     }
-    if (-not $env:FOXGIT_NO_LAUNCH -and (Test-Path $app) -and -not (Get-Process foxgit -ErrorAction SilentlyContinue)) {
+    if (-not $env:FOXGIT_NO_LAUNCH -and (Test-Path $app) -and -not (Get-Process foxlayers -ErrorAction SilentlyContinue)) {
         Start-Process $app
     }
 }

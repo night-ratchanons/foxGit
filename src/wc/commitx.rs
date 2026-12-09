@@ -236,7 +236,7 @@ fn with_subject(msg: &str, subject: &str) -> String {
 // Template
 // ---------------------------------------------------------------------------
 
-/// The template text: the repository's own one (FoxGit, per repository) first, else git's
+/// The template text: the repository's own one (FoxLayers, per repository) first, else git's
 /// `commit.template` (`~/` expanded, relative to the repository).
 pub fn load_template(repo: &git2::Repository, workdir: &Path, own: Option<&str>) -> Option<String> {
     if let Some(t) = own.filter(|t| !t.trim().is_empty()) {

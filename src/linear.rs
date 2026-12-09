@@ -20,6 +20,7 @@ use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 const API: &str = "https://api.linear.app/graphql";
+// keeps the app's old name (FoxGit), so saved tokens still load after the rename
 const KEYCHAIN_SERVICE: &str = "FoxGit Linear";
 const KEYCHAIN_USER: &str = "api-key";
 pub const KEY_URL: &str = "https://linear.app/settings/account/security";
@@ -308,7 +309,7 @@ pub fn gql(key: &str, query: &str, variables: Value) -> Result<Value, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
         .http_status_as_error(false)
-        .user_agent("FoxGit")
+        .user_agent("FoxLayers")
         .build()
         .into();
     let mut r = agent

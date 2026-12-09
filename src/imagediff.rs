@@ -238,7 +238,7 @@ pub fn decode(bytes: &[u8], max_tex: u32) -> Result<Decoded, String> {
         image::ImageError::Limits(_) => {
             format!("Too large to show (more than {MAX_SIDE} pixels a side)")
         }
-        image::ImageError::Unsupported(_) => "Not a picture FoxGit can show".to_string(),
+        image::ImageError::Unsupported(_) => "Not a picture FoxLayers can show".to_string(),
         e => format!("Can't read this picture: {e}"),
     })?;
     let size = [img.width(), img.height()];

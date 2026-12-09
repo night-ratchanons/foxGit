@@ -3,7 +3,7 @@
 //! - [`tool`] reads one tool line (`Edit src/a.rs`, `$ cargo test` …) and [`rows`] groups the
 //!   tool lines of a turn into one [`Activity`] row ("6 actions · Read … · Edited … · Ran …");
 //! - [`TurnStats`] is the summary card after a turn ([`Meta::Turn`] on an info line; older
-//!   FoxGit versions just show its text), [`turn_files`] / [`tests_passed`] fill it;
+//!   FoxLayers versions just show its text), [`turn_files`] / [`tests_passed`] fill it;
 //! - [`primary`] picks the header's main button and [`status`] its status pill;
 //! - [`live`] is the "● editing tests/orders.rs" line while the agent works;
 //! - [`via`] / [`split_queued`] the meta line over your messages, [`trailing`] /

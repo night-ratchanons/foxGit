@@ -22,7 +22,7 @@ use std::sync::Arc;
 pub struct WcSaved {
     #[serde(default)]
     pub actions: Vec<CustomAction>,
-    /// FoxGit's own commit message template per repository.
+    /// FoxLayers's own commit message template per repository.
     #[serde(default)]
     pub templates: Vec<(PathBuf, String)>,
     /// Folder the last patches went into.
@@ -1264,7 +1264,7 @@ impl FoxGitApp {
                 );
                 if w.git_template.is_some() {
                     ui.label(
-                        RichText::new("git's commit.template is set; a template saved here is used instead in FoxGit.")
+                        RichText::new("git's commit.template is set; a template saved here is used instead in FoxLayers.")
                             .small()
                             .color(p.faint),
                     );

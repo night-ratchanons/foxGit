@@ -9,13 +9,14 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 const API: &str = "https://api.github.com";
+// keeps the app's old name (FoxGit), so saved tokens still load after the rename
 const KEYCHAIN_SERVICE: &str = "FoxGit GitHub";
 /// Where tokens were kept before the app was renamed (moved over on first read).
 const LEGACY_KEYCHAIN_SERVICE: &str = "RustTree GitHub";
-/// Classic token with the scopes FoxGit needs pre-ticked: `repo` (private repositories),
+/// Classic token with the scopes FoxLayers needs pre-ticked: `repo` (private repositories),
 /// `read:org` (organization repositories) and `workflow` (pushes that touch .github/workflows).
 pub const NEW_TOKEN_URL: &str =
-    "https://github.com/settings/tokens/new?scopes=repo,read:org,workflow&description=FoxGit";
+    "https://github.com/settings/tokens/new?scopes=repo,read:org,workflow&description=FoxLayers";
 pub const NEW_FINE_GRAINED_TOKEN_URL: &str =
     "https://github.com/settings/personal-access-tokens/new";
 
@@ -64,7 +65,7 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
         .http_status_as_error(false)
-        .user_agent("FoxGit")
+        .user_agent("FoxLayers")
         .build()
         .into()
 }
@@ -651,7 +652,7 @@ fn get_file(
     let a: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
-        .user_agent("FoxGit")
+        .user_agent("FoxLayers")
         .build()
         .into();
     let mut r = a
@@ -971,7 +972,7 @@ pub fn upload_release_asset(
     let a: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(3600)))
         .http_status_as_error(false)
-        .user_agent("FoxGit")
+        .user_agent("FoxLayers")
         .build()
         .into();
     let mut r = a
@@ -1543,7 +1544,7 @@ pub fn delete_token(login: &str) {
 static GIT_CREDENTIALS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 /// Accounts (login, token) git may use for HTTPS remotes on github.com — the active account
-/// first. An empty list stops FoxGit from answering for github.com.
+/// first. An empty list stops FoxLayers from answering for github.com.
 pub fn set_git_credentials(accounts: Vec<(String, String)>) {
     if let Ok(mut c) = GIT_CREDENTIALS.lock() {
         *c = accounts;
@@ -1554,7 +1555,7 @@ pub fn set_git_credentials(accounts: Vec<(String, String)>) {
 pub type GitCredential = (Vec<String>, Vec<(String, String)>);
 
 /// Picks the account by the user name in the remote URL (`https://alice@github.com/…`, which
-/// FoxGit writes when it clones or creates a repository for an account); a URL without a user
+/// FoxLayers writes when it clones or creates a repository for an account); a URL without a user
 /// name gets the active account (index 0). An unknown user name gets no answer, so git asks.
 const HELPER: &str = r#"!f() { test "$1" = get || exit 0; u=; while IFS= read -r l; do [ -z "$l" ] && break; case "$l" in username=*) u=${l#username=};; esac; done; i=0; while :; do eval "n=\${FOXGIT_GH_USER_$i-}"; [ -z "$n" ] && break; if [ -z "$u" ] || [ "$n" = "$u" ]; then eval "t=\$FOXGIT_GH_TOKEN_$i"; echo "username=$n"; echo "password=$t"; exit 0; fi; i=$((i+1)); done; }; f"#;
 

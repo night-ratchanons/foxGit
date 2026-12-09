@@ -672,7 +672,7 @@ pub fn pr_body(links: &[Link], summary: &str, agent: &str) -> String {
     if !summary.trim().is_empty() {
         b.push_str(&format!("\n## Summary\n{}\n", summary.trim()));
     }
-    b.push_str(&format!("\n_Opened by FoxGit when {agent} finished._"));
+    b.push_str(&format!("\n_Opened by FoxLayers when {agent} finished._"));
     b
 }
 
@@ -794,7 +794,7 @@ pub fn plan_started(l: &Link) -> Option<Planned> {
 
 /// The short "done" comment: who, which branch, how much — never the agent's own words.
 pub fn comment_text(agent: &str, branch: &str, files: Option<usize>, ticked: usize) -> String {
-    let mut c = format!("{agent} finished work on this task in FoxGit.\nBranch: {branch}");
+    let mut c = format!("{agent} finished work on this task in FoxLayers.\nBranch: {branch}");
     match files {
         Some(0) => c.push_str("\nNo file changes."),
         Some(n) => c.push_str(&format!("\nFiles changed: {n}")),

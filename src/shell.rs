@@ -106,9 +106,9 @@ impl ShellState {
     /// The small logo for the top bar (loaded once).
     pub fn logo(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
         if self.logo.is_none() {
-            if let Ok(icon) =
-                eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/foxgit-256.png"))
-            {
+            if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!(
+                "../assets/icon/foxlayers-256.png"
+            )) {
                 let img = egui::ColorImage::from_rgba_unmultiplied(
                     [icon.width as usize, icon.height as usize],
                     &icon.rgba,

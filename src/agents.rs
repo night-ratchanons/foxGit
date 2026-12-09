@@ -1,4 +1,4 @@
-//! AI coding agents (Claude Code, Codex, Hermes) driven from FoxGit.
+//! AI coding agents (Claude Code, Codex, Hermes) driven from FoxLayers.
 //!
 //! A task is a chat with one agent. Its first message creates a git worktree on an
 //! `agent/<slug>` branch (the user's own working copy is never touched) and runs the agent's
@@ -303,7 +303,7 @@ pub fn shell_quote(s: &str) -> String {
     }
 }
 
-/// Quitting FoxGit stops agent runs: nobody would read their output any more, and the next
+/// Quitting FoxLayers stops agent runs: nobody would read their output any more, and the next
 /// message resumes the same session.
 impl Drop for Agents {
     fn drop(&mut self) {
@@ -356,7 +356,7 @@ fn s(v: &Value, k: &str) -> Option<String> {
 }
 
 /// `p` relative to the worktree. `cwd` may hold two spellings separated by a NUL: the path
-/// FoxGit uses and its canonical form (agents report physical paths, e.g. /private/var on macOS).
+/// FoxLayers uses and its canonical form (agents report physical paths, e.g. /private/var on macOS).
 fn short_path(p: &str, cwd: &str) -> String {
     cwd.split('\0')
         .filter(|c| !c.is_empty())
@@ -948,7 +948,7 @@ pub enum BoardAction {
 /// How a new chat starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum StartMode {
-    /// FoxGit's chat view (the agent runs headless per message).
+    /// FoxLayers's chat view (the agent runs headless per message).
     #[default]
     Chat,
     /// The agent's own full-screen interface in the built-in terminal.
@@ -1061,7 +1061,7 @@ impl Agents {
                     Status::Running => {
                         log.push(Line::new(
                             Role::Info,
-                            "FoxGit was closed while the agent was working — send a message to carry on.".into(),
+                            "FoxLayers was closed while the agent was working — send a message to carry on.".into(),
                         ));
                         Status::Stopped
                     }
@@ -1148,7 +1148,7 @@ impl Agents {
             auto: Default::default(),
             branch_hint: None,
             link_events: Vec::new(),
-            worktree_root: eframe::storage_dir(crate::APP_NAME)
+            worktree_root: eframe::storage_dir(crate::DATA_DIR)
                 .unwrap_or_else(std::env::temp_dir)
                 .join("worktrees"),
         }
@@ -1802,7 +1802,7 @@ impl Agents {
                 });
             });
             ui.add_space(10.0);
-            // how to work with it: FoxGit's chat, or the agent's own interface in a terminal
+            // how to work with it: FoxLayers's chat, or the agent's own interface in a terminal
             let mut idx = usize::from(f.mode == StartMode::Terminal);
             if theme::segmented(ui, &["💬  Chat", "⌨  Terminal"], &mut idx) {
                 f.mode = if idx == 1 { StartMode::Terminal } else { StartMode::Chat };
@@ -1810,7 +1810,7 @@ impl Agents {
             }
             ui.label(
                 RichText::new(match f.mode {
-                    StartMode::Chat => "Chat here: FoxGit shows what it says, the files it edits and the commands it runs.",
+                    StartMode::Chat => "Chat here: FoxLayers shows what it says, the files it edits and the commands it runs.",
                     StartMode::Terminal => "Open the agent's own full-screen interface in a terminal (slash commands, approvals, everything it can do).",
                 })
                 .small()
@@ -3252,7 +3252,7 @@ impl Task {
         let base = self.x.pr_base.clone().unwrap_or_else(|| self.base.clone());
         let draft = !self.x.pr_ready;
         let message = format!(
-            "{}\n\nDone with {} in FoxGit.\n",
+            "{}\n\nDone with {} in FoxLayers.\n",
             self.title,
             self.kind.name()
         );
@@ -3293,7 +3293,7 @@ impl Task {
             body.push_str(&format!("\n\nCloses #{n}"));
         }
         body.push_str(&format!(
-            "\n\n_Opened by FoxGit when {} finished._",
+            "\n\n_Opened by FoxLayers when {} finished._",
             self.kind.name()
         ));
         Some(TaskAction::AutoPr {
@@ -3481,7 +3481,7 @@ impl Task {
             branch: self.branch.clone(),
             remote,
             message: format!(
-                "{}\n\nDone with {} in FoxGit.\n",
+                "{}\n\nDone with {} in FoxLayers.\n",
                 self.title,
                 self.kind.name()
             ),
@@ -3516,7 +3516,7 @@ impl Task {
             worktree: self.worktree.clone(),
             branch: self.branch.clone(),
             message: format!(
-                "{}\n\nDone with {} in FoxGit.\n",
+                "{}\n\nDone with {} in FoxLayers.\n",
                 self.title,
                 self.kind.name()
             ),

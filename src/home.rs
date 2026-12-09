@@ -1,4 +1,4 @@
-//! Home: the first page when FoxGit opens, in the FoxTrace look. A page header (greeting, what
+//! Home: the first page when FoxLayers opens, in the FoxTrace look. A page header (greeting, what
 //! the agents are doing, New chat / Open project), the "Start a task" card (task, project, base
 //! branch, agent + model, Chat | Terminal, Plan first → a new workspace; idea chips), four number
 //! tiles (Working · Needs you · Ready for review · AI usage), the agent chats with a filter next

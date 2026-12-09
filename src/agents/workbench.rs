@@ -69,7 +69,7 @@ pub enum Tab {
     Info,
 }
 
-/// The layout, the same for every chat — kept in egui's memory, which FoxGit saves.
+/// The layout, the same for every chat — kept in egui's memory, which FoxLayers saves.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Prefs {
@@ -673,7 +673,7 @@ impl Task {
             worktree: self.worktree.clone(),
             branch: self.branch.clone(),
             message: format!(
-                "{}\n\nDone with {} in FoxGit.\n",
+                "{}\n\nDone with {} in FoxLayers.\n",
                 self.title,
                 self.kind.name()
             ),

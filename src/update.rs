@@ -1,5 +1,5 @@
 //! Updates: the "a new version is available" check against the project's GitHub Releases, and
-//! installing it — downloaded and checked in the background, swapped in when FoxGit quits or
+//! installing it — downloaded and checked in the background, swapped in when FoxLayers quits or
 //! restarts.
 //!
 //! The repository is taken from `FOXGIT_REPO` or, in GitHub Actions release builds, from the
@@ -10,7 +10,7 @@
 //! Trust: every download must match the release's `SHA256SUMS.txt`. A build with an update key
 //! (`packaging/update-key.pub`, embedded by build.rs) also needs `SHA256SUMS.txt.minisig`, a
 //! minisign signature of that file by the key. On macOS the new app's code signature must be
-//! intact, and once FoxGit is signed with a Developer ID the new app must come from the same
+//! intact, and once FoxLayers is signed with a Developer ID the new app must come from the same
 //! team (Apple-anchored), so an ad-hoc or foreign-signed app is never swapped in.
 
 use serde::Deserialize;
@@ -101,7 +101,7 @@ pub fn enabled() -> bool {
 fn agent(download: bool) -> ureq::Agent {
     let cfg = ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .user_agent(format!("FoxGit/{VERSION}"))
+        .user_agent(format!("FoxLayers/{VERSION}"))
         .timeout_connect(Some(Duration::from_secs(20)));
     let cfg = if download {
         cfg.timeout_recv_response(Some(Duration::from_secs(60)))
@@ -154,14 +154,14 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// How FoxGit was installed
+// How FoxLayers was installed
 // ---------------------------------------------------------------------------
 
-/// How this copy of FoxGit was installed, i.e. whether it can replace itself.
+/// How this copy of FoxLayers was installed, i.e. whether it can replace itself.
 #[derive(Clone, Debug, PartialEq)]
 #[allow(dead_code)] // each OS detects only its own kind
 pub enum Install {
-    /// macOS: the FoxGit.app we run from.
+    /// macOS: the FoxLayers.app we run from.
     MacApp(PathBuf),
     /// Windows: installed by the Setup .exe (`all_users` = under Program Files).
     WinSetup { all_users: bool },
@@ -178,7 +178,7 @@ impl Install {
         let exe = exe.and_then(|p| p.canonicalize());
         match exe {
             Ok(exe) => detect_from(&exe),
-            Err(e) => Install::Manual(format!("can't find FoxGit's own program file ({e})")),
+            Err(e) => Install::Manual(format!("can't find FoxLayers's own program file ({e})")),
         }
     }
 
@@ -200,9 +200,9 @@ impl Install {
     /// The release file this kind of install updates from.
     fn asset_name(&self, version: &str) -> Option<String> {
         match self {
-            Install::MacApp(_) => Some(format!("FoxGit-{version}-macos.dmg")),
-            Install::WinSetup { .. } => Some(format!("FoxGit-{version}-windows-x64-setup.exe")),
-            Install::LinuxBin(_) => Some(format!("FoxGit-{version}-linux-x64.tar.gz")),
+            Install::MacApp(_) => Some(format!("FoxLayers-{version}-macos.dmg")),
+            Install::WinSetup { .. } => Some(format!("FoxLayers-{version}-windows-x64-setup.exe")),
+            Install::LinuxBin(_) => Some(format!("FoxLayers-{version}-linux-x64.tar.gz")),
             Install::Manual(_) => None,
         }
     }
@@ -217,11 +217,11 @@ fn detect_from(exe: &Path) -> Install {
             .and_then(|p| p.parent()?.parent())
             .filter(|b| b.extension().is_some_and(|e| e == "app"));
         let Some(bundle) = bundle else {
-            return Install::Manual("FoxGit isn't running from FoxGit.app".into());
+            return Install::Manual("FoxLayers isn't running from FoxLayers.app".into());
         };
         if bundle.to_string_lossy().contains("/AppTranslocation/") {
             return Install::Manual(
-                "macOS runs this FoxGit from a temporary copy — move FoxGit.app to the \
+                "macOS runs this FoxLayers from a temporary copy — move FoxLayers.app to the \
                  Applications folder, then update"
                     .into(),
             );
@@ -229,7 +229,7 @@ fn detect_from(exe: &Path) -> Install {
         let dir = bundle.parent().unwrap_or(Path::new("/"));
         if !writable(dir) {
             return Install::Manual(format!(
-                "no permission to replace FoxGit in {}",
+                "no permission to replace FoxLayers in {}",
                 dir.display()
             ));
         }
@@ -294,7 +294,7 @@ enum StagedFile {
 
 /// Folder for update downloads: `<app data>/updates`.
 pub fn work_dir() -> Option<PathBuf> {
-    eframe::storage_dir(crate::APP_NAME).map(|d| d.join("updates"))
+    eframe::storage_dir(crate::DATA_DIR).map(|d| d.join("updates"))
 }
 
 /// Download the release's file for `install`, check it and get it ready to install.
@@ -473,7 +473,7 @@ fn run(cmd: &mut Command) -> Result<String, String> {
     }
 }
 
-/// Copy FoxGit.app out of the .dmg into `dir`.
+/// Copy FoxLayers.app out of the .dmg into `dir`.
 fn mac_extract(dmg: &Path, dir: &Path) -> Result<PathBuf, String> {
     let mnt = dir.join("mnt");
     std::fs::create_dir_all(&mnt).map_err(|e| e.to_string())?;
@@ -487,8 +487,10 @@ fn mac_extract(dmg: &Path, dir: &Path) -> Result<PathBuf, String> {
         ])
         .arg(&mnt)
         .arg(dmg))?;
-    let app = dir.join("FoxGit.app");
-    let copied = run(Command::new("ditto").arg(mnt.join("FoxGit.app")).arg(&app));
+    let app = dir.join("FoxLayers.app");
+    let copied = run(Command::new("ditto")
+        .arg(mnt.join("FoxLayers.app"))
+        .arg(&app));
     if run(Command::new("hdiutil").arg("detach").arg(&mnt)).is_err() {
         let _ = run(Command::new("hdiutil").args(["detach", "-force"]).arg(&mnt));
     }
@@ -504,7 +506,9 @@ fn mac_check_signature(current: &Path, new: &Path) -> Result<(), String> {
     run(Command::new("codesign")
         .args(["--verify", "--deep", "--strict"])
         .arg(new))
-    .map_err(|e| format!("the new FoxGit.app's signature is broken — not installing it ({e})"))?;
+    .map_err(|e| {
+        format!("the new FoxLayers.app's signature is broken — not installing it ({e})")
+    })?;
     let bundle_id = |app: &Path| {
         run(Command::new("plutil")
             .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
@@ -512,7 +516,9 @@ fn mac_check_signature(current: &Path, new: &Path) -> Result<(), String> {
         .map(|s| s.trim().to_string())
     };
     if bundle_id(new)? != bundle_id(current)? {
-        return Err("the download isn't FoxGit (different bundle id) — not installing it".into());
+        return Err(
+            "the download isn't FoxLayers (different bundle id) — not installing it".into(),
+        );
     }
     if let Some(team) = mac_team(current) {
         run(Command::new("codesign")
@@ -520,7 +526,7 @@ fn mac_check_signature(current: &Path, new: &Path) -> Result<(), String> {
             .arg(team_requirement(&team))
             .arg(new))
         .map_err(|_| {
-            format!("the new FoxGit.app isn't signed by the same developer ({team}) — not installing it")
+            format!("the new FoxLayers.app isn't signed by the same developer ({team}) — not installing it")
         })?;
     }
     Ok(())
@@ -549,17 +555,17 @@ fn team_requirement(team: &str) -> String {
     format!("-R=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"")
 }
 
-/// Unpack the .tar.gz and return the new `foxgit` binary.
+/// Unpack the .tar.gz and return the new `foxlayers` binary.
 fn linux_extract(tar: &Path, dir: &Path, version: &str) -> Result<PathBuf, String> {
     run(Command::new("tar").arg("-xzf").arg(tar).arg("-C").arg(dir))?;
     let _ = std::fs::remove_file(tar);
     let bin = dir
-        .join(format!("FoxGit-{version}-linux-x64"))
-        .join("foxgit");
+        .join(format!("FoxLayers-{version}-linux-x64"))
+        .join("foxlayers");
     if bin.is_file() {
         Ok(bin)
     } else {
-        Err("foxgit is missing from the download".into())
+        Err("foxlayers is missing from the download".into())
     }
 }
 
@@ -567,10 +573,10 @@ fn linux_extract(tar: &Path, dir: &Path, version: &str) -> Result<PathBuf, Strin
 // Install
 // ---------------------------------------------------------------------------
 
-/// `sh -c` script, args: pid new target relaunch. Waits for FoxGit to quit, swaps the app in
+/// `sh -c` script, args: pid new target relaunch. Waits for FoxLayers to quit, swaps the app in
 /// (the old one stays if any step fails), then optionally starts the new version with
 /// `FOXGIT_UPDATED=1` (it comes to the front and says it was updated). Started directly, not
-/// with `open`, so it keeps FoxGit's environment.
+/// with `open`, so it keeps FoxLayers's environment.
 const MAC_SWAP: &str = r#"
 pid=$1 new=$2 target=$3 relaunch=$4
 n=0
@@ -578,16 +584,16 @@ while kill -0 "$pid" 2>/dev/null; do
   sleep 0.2; n=$((n + 1)); [ $n -lt 1500 ] || exit 1
 done
 dir=$(dirname "$target")
-tmp="$dir/.FoxGit-update.app" old="$dir/.FoxGit-old.app"
+tmp="$dir/.FoxLayers-update.app" old="$dir/.FoxLayers-old.app"
 rm -rf "$tmp" "$old"
 ok=0
 if ditto "$new" "$tmp" && mv "$target" "$old"; then
   if mv "$tmp" "$target"; then ok=1; else mv "$old" "$target"; fi
 fi
 rm -rf "$tmp" "$old" "$new"
-[ $ok = 1 ] && echo "updated $target" || echo "update failed, kept the old FoxGit"
+[ $ok = 1 ] && echo "updated $target" || echo "update failed, kept the old FoxLayers"
 xattr -dr com.apple.quarantine "$target" 2>/dev/null
-[ "$relaunch" = 1 ] && FOXGIT_UPDATED=1 exec "$target/Contents/MacOS/foxgit" >/dev/null 2>&1
+[ "$relaunch" = 1 ] && FOXGIT_UPDATED=1 exec "$target/Contents/MacOS/foxlayers" >/dev/null 2>&1
 exit 0
 "#;
 
@@ -601,7 +607,7 @@ done
 if cp "$new" "$target.new" && chmod 755 "$target.new" && mv -f "$target.new" "$target"; then
   echo "updated $target"
 else
-  rm -f "$target.new"; echo "update failed, kept the old FoxGit"
+  rm -f "$target.new"; echo "update failed, kept the old FoxLayers"
 fi
 rm -f "$new"
 [ "$relaunch" = 1 ] && FOXGIT_UPDATED=1 exec "$target" >/dev/null 2>&1
@@ -636,8 +642,8 @@ impl Staged {
                 &self.log,
             ),
             StagedFile::WinSetup { exe, all_users } => {
-                // Inno Setup closes FoxGit if it is still running, installs over it, and
-                // starts it again with /RELAUNCH=1 (see packaging/windows/foxgit.iss).
+                // Inno Setup closes FoxLayers if it is still running, installs over it, and
+                // starts it again with /RELAUNCH=1 (see packaging/windows/foxlayers.iss).
                 let mut c = Command::new(exe);
                 c.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
                     .arg(if *all_users {
@@ -667,7 +673,7 @@ impl Staged {
     }
 }
 
-/// Run an install script detached from FoxGit (own process group, output to the log).
+/// Run an install script detached from FoxLayers (own process group, output to the log).
 fn helper(script: &str, args: &[&OsStr], log: &Path) -> Result<(), String> {
     let out = std::fs::OpenOptions::new()
         .create(true)
@@ -705,7 +711,7 @@ pub enum Stage {
     },
     Ready(Staged),
     Failed(String),
-    /// Install started (FoxGit is quitting).
+    /// Install started (FoxLayers is quitting).
     Installing,
 }
 
@@ -792,7 +798,7 @@ impl Updater {
         })
     }
 
-    /// Start installing the downloaded update (FoxGit must quit right after).
+    /// Start installing the downloaded update (FoxLayers must quit right after).
     pub fn install_now(&mut self, relaunch: bool) -> Result<(), String> {
         let Stage::Ready(st) = &self.stage else {
             return Err("no update is ready".into());
@@ -810,7 +816,7 @@ impl Updater {
                 done: 5_400_000,
                 total: 8_000_000,
             },
-            "failed" => Stage::Failed("the release has no FoxGit-9.9.9-macos.dmg".into()),
+            "failed" => Stage::Failed("the release has no FoxLayers-9.9.9-macos.dmg".into()),
             "ready" => Stage::Ready(Staged {
                 version: "9.9.9".into(),
                 what: StagedFile::LinuxBin {
@@ -851,22 +857,23 @@ mod tests {
 
     #[test]
     fn reads_checksums() {
-        let sums = "ab12  FoxGit-1.0.0-macos.dmg\nCD34 *foxgit_1.0.0_amd64.deb\n\nee  install.sh\n";
+        let sums =
+            "ab12  FoxLayers-1.0.0-macos.dmg\nCD34 *foxlayers_1.0.0_amd64.deb\n\nee  install.sh\n";
         assert_eq!(
-            expected_hash(sums, "FoxGit-1.0.0-macos.dmg").as_deref(),
+            expected_hash(sums, "FoxLayers-1.0.0-macos.dmg").as_deref(),
             Some("ab12")
         );
         assert_eq!(
-            expected_hash(sums, "foxgit_1.0.0_amd64.deb").as_deref(),
+            expected_hash(sums, "foxlayers_1.0.0_amd64.deb").as_deref(),
             Some("cd34")
         );
-        assert_eq!(expected_hash(sums, "FoxGit-1.0.0"), None);
+        assert_eq!(expected_hash(sums, "FoxLayers-1.0.0"), None);
         assert_eq!(expected_hash(sums, "missing"), None);
     }
 
     #[test]
     fn reads_team_id() {
-        let signed = "Executable=/Applications/FoxGit.app/Contents/MacOS/foxgit\n\
+        let signed = "Executable=/Applications/FoxLayers.app/Contents/MacOS/foxlayers\n\
                       Authority=Developer ID Application: Fox (AB12CD34EF)\n\
                       TeamIdentifier=AB12CD34EF\n";
         assert_eq!(team_from_codesign(signed).as_deref(), Some("AB12CD34EF"));
@@ -893,7 +900,7 @@ mod tests {
             Install::LinuxBin("/x".into())
                 .asset_name("1.2.3")
                 .as_deref(),
-            Some("FoxGit-1.2.3-linux-x64.tar.gz")
+            Some("FoxLayers-1.2.3-linux-x64.tar.gz")
         );
         assert_eq!(Install::Manual("no".into()).asset_name("1"), None);
     }
@@ -942,11 +949,11 @@ mod tests {
 
     #[test]
     fn checks_minisign_signatures() {
-        let sums = b"ab12  FoxGit-1.0.0-macos.dmg\n";
+        let sums = b"ab12  FoxLayers-1.0.0-macos.dmg\n";
         let (key, sig) = sign(7, [1; 8], sums);
         verify_signature(&key, sums, &sig).unwrap();
         // tampered file
-        assert!(verify_signature(&key, b"ff00  FoxGit-1.0.0-macos.dmg\n", &sig).is_err());
+        assert!(verify_signature(&key, b"ff00  FoxLayers-1.0.0-macos.dmg\n", &sig).is_err());
         // someone else's key (also a different key id)
         let (other, _) = sign(8, [2; 8], sums);
         assert!(verify_signature(&other, sums, &sig).is_err());
@@ -963,15 +970,15 @@ mod tests {
     #[test]
     fn detects_mac_bundle() {
         let t = tempfile::tempdir().unwrap();
-        let exe = t.path().join("FoxGit.app/Contents/MacOS/foxgit");
+        let exe = t.path().join("FoxLayers.app/Contents/MacOS/foxlayers");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         assert_eq!(
             detect_from(&exe),
-            Install::MacApp(t.path().join("FoxGit.app"))
+            Install::MacApp(t.path().join("FoxLayers.app"))
         );
-        assert!(!detect_from(&t.path().join("target/release/foxgit")).automatic());
+        assert!(!detect_from(&t.path().join("target/release/foxlayers")).automatic());
         let moved = Path::new(
-            "/private/var/folders/x/AppTranslocation/1/d/FoxGit.app/Contents/MacOS/foxgit",
+            "/private/var/folders/x/AppTranslocation/1/d/FoxLayers.app/Contents/MacOS/foxlayers",
         );
         assert!(matches!(detect_from(moved), Install::Manual(m) if m.contains("Applications")));
     }
@@ -980,7 +987,7 @@ mod tests {
     #[test]
     fn detects_linux_install() {
         let t = tempfile::tempdir().unwrap();
-        let exe = t.path().join("foxgit");
+        let exe = t.path().join("foxlayers");
         assert_eq!(detect_from(&exe), Install::LinuxBin(exe.clone()));
         assert!(!detect_from(Path::new("/usr/bin/foxgit")).automatic());
     }
@@ -1053,22 +1060,22 @@ mod tests {
     #[test]
     fn downloads_checks_and_swaps_a_binary() {
         let t = tempfile::tempdir().unwrap();
-        // the "release": a .tar.gz with FoxGit-9.9.9-linux-x64/foxgit
-        let src = t.path().join("src/FoxGit-9.9.9-linux-x64");
+        // the "release": a .tar.gz with FoxLayers-9.9.9-linux-x64/foxgit
+        let src = t.path().join("src/FoxLayers-9.9.9-linux-x64");
         std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("foxgit"), "#!/bin/sh\necho new\n").unwrap();
+        std::fs::write(src.join("foxlayers"), "#!/bin/sh\necho new\n").unwrap();
         let tgz = t.path().join("rel.tar.gz");
         assert!(Command::new("tar")
             .arg("-czf")
             .arg(&tgz)
             .arg("-C")
             .arg(t.path().join("src"))
-            .arg("FoxGit-9.9.9-linux-x64")
+            .arg("FoxLayers-9.9.9-linux-x64")
             .status()
             .unwrap()
             .success());
         let tar_bytes = std::fs::read(&tgz).unwrap();
-        let name = "FoxGit-9.9.9-linux-x64.tar.gz";
+        let name = "FoxLayers-9.9.9-linux-x64.tar.gz";
         let sums = format!("{}  {name}\n", sha_hex(&tar_bytes));
         let base = serve(vec![
             (name.into(), tar_bytes.clone()),
@@ -1115,7 +1122,7 @@ mod tests {
             Some(&(tar_bytes.len() as u64, tar_bytes.len() as u64))
         );
 
-        // the swap waits for "FoxGit" (here: a short sleep) to quit
+        // the swap waits for "FoxLayers" (here: a short sleep) to quit
         let mut fake = Command::new("sleep").arg("0.5").spawn().unwrap();
         let StagedFile::LinuxBin {
             new_bin,
@@ -1151,19 +1158,19 @@ mod tests {
         assert!(log.contains("updated"), "{log}");
     }
 
-    /// macOS flow end to end: a real .dmg with an ad-hoc signed FoxGit.app.
+    /// macOS flow end to end: a real .dmg with an ad-hoc signed FoxLayers.app.
     #[cfg(target_os = "macos")]
     #[test]
     fn stages_and_swaps_a_mac_app() {
         let t = tempfile::tempdir().unwrap();
         let make_app = |dir: &Path, version: &str| {
-            let app = dir.join("FoxGit.app");
+            let app = dir.join("FoxLayers.app");
             std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
             std::fs::write(
                 app.join("Contents/Info.plist"),
                 format!(
                     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
-                     <key>CFBundleIdentifier</key><string>dev.foxgit.FoxGit</string>\
+                     <key>CFBundleIdentifier</key><string>dev.foxgit.FoxLayers</string>\
                      <key>CFBundleExecutable</key><string>foxgit</string>\
                      <key>CFBundleShortVersionString</key><string>{version}</string>\
                      </dict></plist>\n"
@@ -1187,13 +1194,13 @@ mod tests {
         let installed = make_app(&t.path().join("Applications"), "1.0.0");
         let stage = t.path().join("stage");
         make_app(&stage, "9.9.9");
-        let dmg = t.path().join("FoxGit-9.9.9-macos.dmg");
+        let dmg = t.path().join("FoxLayers-9.9.9-macos.dmg");
         run(Command::new("hdiutil")
             .args([
                 "create",
                 "-quiet",
                 "-volname",
-                "FoxGit test",
+                "FoxLayers test",
                 "-format",
                 "UDZO",
                 "-srcfolder",
@@ -1202,7 +1209,7 @@ mod tests {
             .arg(&dmg))
         .unwrap();
         let bytes = std::fs::read(&dmg).unwrap();
-        let name = "FoxGit-9.9.9-macos.dmg";
+        let name = "FoxLayers-9.9.9-macos.dmg";
         let base = serve(vec![
             (name.into(), bytes.clone()),
             (
@@ -1231,7 +1238,7 @@ mod tests {
         let o = make_app(&other, "9.9.9");
         let plist = o.join("Contents/Info.plist");
         let text = std::fs::read_to_string(&plist).unwrap();
-        std::fs::write(&plist, text.replace("dev.foxgit.FoxGit", "com.evil.App")).unwrap();
+        std::fs::write(&plist, text.replace("dev.foxgit.FoxLayers", "com.evil.App")).unwrap();
         run(Command::new("codesign")
             .args(["--force", "--sign", "-"])
             .arg(&o))
@@ -1276,7 +1283,7 @@ mod tests {
             .flatten()
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
-        assert_eq!(left, ["FoxGit.app"]);
+        assert_eq!(left, ["FoxLayers.app"]);
         run(Command::new("codesign")
             .args(["--verify", "--strict"])
             .arg(&installed))

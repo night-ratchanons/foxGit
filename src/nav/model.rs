@@ -504,7 +504,7 @@ pub fn distinct_initials(names: &[String]) -> Vec<String> {
 }
 
 /// Two letters for a project's square: the first letters of its first two words ("shop-api" →
-/// "SA", "FoxGit" → "FG"), else its first two letters.
+/// "SA", "FoxLayers" → "FL"), else its first two letters.
 pub fn initials(name: &str) -> String {
     let mut words: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -796,7 +796,7 @@ mod tests {
     #[test]
     fn initials_of_project_names() {
         assert_eq!(initials("shop-web"), "SW");
-        assert_eq!(initials("FoxGit"), "FG");
+        assert_eq!(initials("FoxLayers"), "FL");
         assert_eq!(initials("mobile_app"), "MA");
         assert_eq!(initials("landing page"), "LP");
         assert_eq!(initials("api"), "AP");

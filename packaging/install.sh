@@ -1,18 +1,18 @@
 #!/bin/sh
-# Install or update FoxGit on macOS or Linux with one command:
+# Install or update FoxLayers on macOS or Linux with one command:
 #
 #   curl -fsSL https://github.com/<owner>/<repo>/releases/latest/download/install.sh | sh
 #
-# macOS: FoxGit.app goes to /Applications (or ~/Applications if that isn't writable). Files
+# macOS: FoxLayers.app goes to /Applications (or ~/Applications if that isn't writable). Files
 # downloaded this way aren't quarantined, so there is no "unidentified developer" prompt.
 # Linux (x86-64): ~/.local/bin + an app menu entry, no root needed.
 # The download is checked against the release's SHA256SUMS.txt.
 #
 # Options (environment variables):
 #   FOXGIT_VERSION=0.2.0       install this version instead of the latest release
-#   FOXGIT_APP_DIR=~/Apps      macOS: put FoxGit.app here
+#   FOXGIT_APP_DIR=~/Apps      macOS: put FoxLayers.app here
 #   FOXGIT_DOWNLOAD_URL=…      take the files from a mirror (a folder with the release files)
-#   FOXGIT_NO_LAUNCH=1         don't open FoxGit afterwards
+#   FOXGIT_NO_LAUNCH=1         don't open FoxLayers afterwards
 set -eu
 
 # The release workflow fills this in; FOXGIT_REPO=owner/name overrides it.
@@ -20,7 +20,7 @@ REPO=${FOXGIT_REPO:-__FOXGIT_REPO__}
 
 say() { printf '%s\n' "$*"; }
 die() {
-  printf 'FoxGit install: %s\n' "$*" >&2
+  printf 'FoxLayers install: %s\n' "$*" >&2
   exit 1
 }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -56,7 +56,7 @@ else
   BASE=https://github.com/$REPO/releases/download/$TAG
 fi
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/foxgit.XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/foxlayers.XXXXXX")
 MNT=
 cleanup() {
   if [ -n "$MNT" ]; then hdiutil detach "$MNT" -quiet 2>/dev/null || true; fi
@@ -83,12 +83,12 @@ fetch() {
 
 case $(uname -s) in
   Darwin)
-    fetch "FoxGit-$VERSION-macos.dmg"
+    fetch "FoxLayers-$VERSION-macos.dmg"
     MNT=$TMP/mnt
     mkdir "$MNT"
     hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$MNT" \
-      "$TMP/FoxGit-$VERSION-macos.dmg" >/dev/null || die "can't open the .dmg"
-    [ -d "$MNT/FoxGit.app" ] || die "FoxGit.app is missing from the .dmg"
+      "$TMP/FoxLayers-$VERSION-macos.dmg" >/dev/null || die "can't open the .dmg"
+    [ -d "$MNT/FoxLayers.app" ] || die "FoxLayers.app is missing from the .dmg"
 
     if [ -n "${FOXGIT_APP_DIR:-}" ]; then
       DEST=$FOXGIT_APP_DIR
@@ -99,22 +99,22 @@ case $(uname -s) in
     fi
     mkdir -p "$DEST"
     RUNNING=0
-    if pgrep -x foxgit >/dev/null 2>&1; then RUNNING=1; fi
+    if pgrep -x foxlayers >/dev/null 2>&1; then RUNNING=1; fi
     # Copy next to the old app first, then swap, so a failed copy leaves the old one intact.
-    rm -rf "$DEST/.FoxGit.app.new"
-    ditto "$MNT/FoxGit.app" "$DEST/.FoxGit.app.new"
-    rm -rf "$DEST/FoxGit.app"
-    mv "$DEST/.FoxGit.app.new" "$DEST/FoxGit.app"
-    xattr -dr com.apple.quarantine "$DEST/FoxGit.app" 2>/dev/null || true
-    say "FoxGit $VERSION installed in $DEST/FoxGit.app"
+    rm -rf "$DEST/.FoxLayers.app.new"
+    ditto "$MNT/FoxLayers.app" "$DEST/.FoxLayers.app.new"
+    rm -rf "$DEST/FoxLayers.app"
+    mv "$DEST/.FoxLayers.app.new" "$DEST/FoxLayers.app"
+    xattr -dr com.apple.quarantine "$DEST/FoxLayers.app" 2>/dev/null || true
+    say "FoxLayers $VERSION installed in $DEST/FoxLayers.app"
 
     if ! xcode-select -p >/dev/null 2>&1 && [ "$(command -v git || true)" = /usr/bin/git ]; then
-      say "FoxGit needs Git: run  xcode-select --install  (or  brew install git)"
+      say "FoxLayers needs Git: run  xcode-select --install  (or  brew install git)"
     fi
     if [ $RUNNING = 1 ]; then
-      say "FoxGit is open — quit it and open it again to use $VERSION."
+      say "FoxLayers is open — quit it and open it again to use $VERSION."
     elif [ -z "${FOXGIT_NO_LAUNCH:-}" ]; then
-      open "$DEST/FoxGit.app" 2>/dev/null || true
+      open "$DEST/FoxLayers.app" 2>/dev/null || true
     fi
     ;;
   Linux)
@@ -122,11 +122,11 @@ case $(uname -s) in
       x86_64 | amd64) ;;
       *) die "only x86-64 Linux builds are published (this is $(uname -m))" ;;
     esac
-    NAME=FoxGit-$VERSION-linux-x64
+    NAME=FoxLayers-$VERSION-linux-x64
     fetch "$NAME.tar.gz"
     tar -xzf "$TMP/$NAME.tar.gz" -C "$TMP"
     sh "$TMP/$NAME/install.sh"
-    have git || say "FoxGit needs Git: install it with your package manager (e.g. sudo apt install git)"
+    have git || say "FoxLayers needs Git: install it with your package manager (e.g. sudo apt install git)"
     ;;
   *)
     die "this script is for macOS and Linux — on Windows use install.ps1 or the Setup .exe"

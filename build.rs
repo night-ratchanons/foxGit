@@ -1,10 +1,10 @@
-//! - Windows: embed the FoxGit icon and version info into foxgit.exe (Explorer, taskbar, Alt+Tab).
+//! - Windows: embed the FoxLayers icon and version info into foxlayers.exe (Explorer, taskbar, Alt+Tab).
 //! - Update key: when `packaging/update-key.pub` (a minisign public key, made by
 //!   `scripts/update-key.sh`) exists, its key is compiled in as `FOXGIT_UPDATE_PUBKEY` and
 //!   automatic updates then require releases signed by it.
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/icon/foxgit.ico");
+    println!("cargo:rerun-if-changed=assets/icon/foxlayers.ico");
     println!("cargo:rerun-if-changed=packaging/update-key.pub");
     if let Ok(text) = std::fs::read_to_string("packaging/update-key.pub") {
         // minisign .pub: "untrusted comment: …" then the base64 key
@@ -20,10 +20,13 @@ fn main() {
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
-        res.set_icon("assets/icon/foxgit.ico")
-            .set("ProductName", "FoxGit")
-            .set("FileDescription", "FoxGit — Git client")
-            .set("LegalCopyright", "© 2026 FoxGit contributors (MIT License)");
+        res.set_icon("assets/icon/foxlayers.ico")
+            .set("ProductName", "FoxLayers")
+            .set("FileDescription", "FoxLayers — AI agents and Git")
+            .set(
+                "LegalCopyright",
+                "© 2026 FoxLayers contributors (MIT License)",
+            );
         if let Err(e) = res.compile() {
             println!("cargo:warning=could not embed the Windows icon: {e}");
         }

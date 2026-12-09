@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Write THIRD-PARTY-LICENSES.txt: every crate (and bundled C library / font) shipped in the
-FoxGit binary, with the license texts found in its source. Identical texts are printed once.
+FoxLayers binary, with the license texts found in its source. Identical texts are printed once.
 
     python3 scripts/third-party-licenses.py > THIRD-PARTY-LICENSES.txt
 """
@@ -54,7 +54,7 @@ for pid in sorted(seen, key=lambda i: (pkgs[i]["name"].lower(), pkgs[i]["version
         h = hashlib.sha256(re.sub(r"\s+", " ", t).encode()).hexdigest()
         texts.setdefault(h, (t, []))[1].append(f'{label} ({os.path.relpath(f, pkg_dir)})')
 
-# Fonts FoxGit bundles itself (assets/fonts, compiled in by theme::install_fonts).
+# Fonts FoxLayers bundles itself (assets/fonts, compiled in by theme::install_fonts).
 FONT_DIR = os.path.join(os.path.dirname(__file__), "..", "assets", "fonts")
 for label, repo, f in [
     ("Inter (font)", "https://github.com/rsms/inter", "OFL-Inter.txt"),
@@ -67,10 +67,10 @@ for label, repo, f in [
     texts.setdefault(h, (t, []))[1].append(f"{label} (assets/fonts/{f})")
 
 w = sys.stdout.write
-w("FoxGit — third-party software\n")
+w("FoxLayers — third-party software\n")
 w("=" * 72 + "\n\n")
-w("FoxGit is MIT licensed (see LICENSE). It includes the open-source components below,\n")
-w("including libgit2 (GPLv2 with linking exception), the fonts bundled by egui and FoxGit's own\n"
+w("FoxLayers is MIT licensed (see LICENSE). It includes the open-source components below,\n")
+w("including libgit2 (GPLv2 with linking exception), the fonts bundled by egui and FoxLayers's own\n"
   "fonts (Inter, Noto Sans Thai, JetBrains Mono).\n\n")
 w(f"Components ({len(entries)}):\n\n")
 for label, lic, repo in entries:

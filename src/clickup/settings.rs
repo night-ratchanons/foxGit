@@ -93,9 +93,11 @@ impl ClickUp {
         let spaces = self.cfg.spaces.clone();
         if lists.is_empty() && spaces.is_empty() {
             ui.label(
-                RichText::new("None yet — FoxGit asks the first time you start a task of a list.")
-                    .small()
-                    .color(p.faint),
+                RichText::new(
+                    "None yet — FoxLayers asks the first time you start a task of a list.",
+                )
+                .small()
+                .color(p.faint),
             );
         }
         let mut remove_list: Option<String> = None;

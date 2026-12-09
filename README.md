@@ -1,6 +1,6 @@
-<p align="center"><img src="assets/icon/foxgit-1024.png" width="140" alt="FoxGit"></p>
+<p align="center"><img src="assets/icon/foxlayers-1024.png" width="140" alt="FoxLayers"></p>
 
-<h1 align="center">FoxGit</h1>
+<h1 align="center">FoxLayers</h1>
 
 <p align="center">ที่ทำงานกับ AI ที่มี Git ในตัว — สั่งงาน agent, รีวิว, merge และจัดการ repo ได้ในหน้าต่างเดียว · เร็ว เบา — macOS · Windows · Linux</p>
 
@@ -27,30 +27,30 @@ irm https://github.com/night-ratchanons/foxGit/releases/latest/download/install.
 ```
 
 - macOS: ติดตั้งลง `/Applications` และไม่ขึ้นเตือน "unidentified developer"
-- Windows: ติดตั้งลง `%LOCALAPPDATA%\Programs\FoxGit` มีไอคอนใน Start menu และลบได้จาก Settings → Apps
+- Windows: ติดตั้งลง `%LOCALAPPDATA%\Programs\FoxLayers` มีไอคอนใน Start menu และลบได้จาก Settings → Apps
 - Linux: ติดตั้งลง `~/.local/bin` และเพิ่มเข้าเมนูแอป ไม่ต้องใช้ root
 
 **หรือโหลดไฟล์เอง** จากหน้า [**Releases**](../../releases/latest)
 
 | เครื่อง | ไฟล์ | วิธีติดตั้ง |
 |---|---|---|
-| **macOS** 11 ขึ้นไป (Apple Silicon และ Intel) | `FoxGit-x.y.z-macos.dmg` | เปิดไฟล์ แล้วลาก FoxGit ไปไว้ใน Applications |
-| **Windows** 10/11 (64-bit) | `FoxGit-x.y.z-windows-x64-setup.exe` | ดับเบิลคลิกแล้วกด Install ได้ไอคอนใน Start menu เลือกเพิ่ม "Open in FoxGit" ตอนคลิกขวาที่โฟลเดอร์ได้ |
-| Windows แบบ portable | `FoxGit-x.y.z-windows-x64.zip` | แตกไฟล์ แล้วเปิด `FoxGit.exe` (วางไว้โฟลเดอร์ไหนก็ได้) |
-| **Ubuntu / Debian** | `foxgit_x.y.z_amd64.deb` | `sudo apt install ./foxgit_*.deb` |
-| **Linux อื่น ๆ** (x86-64) | `FoxGit-x.y.z-linux-x64.tar.gz` | แตกไฟล์ แล้วรัน `./install.sh` (ไม่ต้องใช้ root) |
+| **macOS** 11 ขึ้นไป (Apple Silicon และ Intel) | `FoxLayers-x.y.z-macos.dmg` | เปิดไฟล์ แล้วลาก FoxLayers ไปไว้ใน Applications |
+| **Windows** 10/11 (64-bit) | `FoxLayers-x.y.z-windows-x64-setup.exe` | ดับเบิลคลิกแล้วกด Install ได้ไอคอนใน Start menu เลือกเพิ่ม "Open in FoxLayers" ตอนคลิกขวาที่โฟลเดอร์ได้ |
+| Windows แบบ portable | `FoxLayers-x.y.z-windows-x64.zip` | แตกไฟล์ แล้วเปิด `FoxLayers.exe` (วางไว้โฟลเดอร์ไหนก็ได้) |
+| **Ubuntu / Debian** | `foxlayers_x.y.z_amd64.deb` | `sudo apt install ./foxlayers_*.deb` |
+| **Linux อื่น ๆ** (x86-64) | `FoxLayers-x.y.z-linux-x64.tar.gz` | แตกไฟล์ แล้วรัน `./install.sh` (ไม่ต้องใช้ root) |
 
-**ต้องมี Git ในเครื่อง** ถ้ายังไม่มี FoxGit จะขึ้นแถบเตือนพร้อมปุ่มดาวน์โหลด
+**ต้องมี Git ในเครื่อง** ถ้ายังไม่มี FoxLayers จะขึ้นแถบเตือนพร้อมปุ่มดาวน์โหลด
 - macOS: `xcode-select --install` (หรือ `brew install git`)
 - Windows: `winget install --id Git.Git -e` (หรือ https://git-scm.com/downloads)
 - Linux: ติดตั้งผ่าน package manager เช่น `sudo apt install git`
 
 **เปิดครั้งแรก** (ถ้าโหลดไฟล์เองจากหน้า Releases ถ้าติดตั้งด้วยคำสั่งข้างบน macOS จะไม่ถามข้อนี้)
-- **macOS** ถ้าขึ้นว่า "cannot be opened / developer cannot be verified" ให้คลิกขวาที่ FoxGit แล้วเลือก **Open** หรือไปที่ System Settings → Privacy & Security → **Open Anyway** (ทำครั้งเดียว)
+- **macOS** ถ้าขึ้นว่า "cannot be opened / developer cannot be verified" ให้คลิกขวาที่ FoxLayers แล้วเลือก **Open** หรือไปที่ System Settings → Privacy & Security → **Open Anyway** (ทำครั้งเดียว)
 - **Windows** ถ้า SmartScreen ขึ้นว่า "Windows protected your PC" ให้กด **More info** → **Run anyway**
 - ถ้าล็อกอิน GitHub ไว้ macOS อาจถามสิทธิ์เข้า Keychain ให้กด **Always Allow**
 
-**อัปเดตอัตโนมัติ** FoxGit เช็กเวอร์ชันใหม่วันละครั้ง ถ้าเจอจะโหลดเก็บไว้ใน background และตรวจไฟล์ก่อน
+**อัปเดตอัตโนมัติ** FoxLayers เช็กเวอร์ชันใหม่วันละครั้ง ถ้าเจอจะโหลดเก็บไว้ใน background และตรวจไฟล์ก่อน
 แล้วติดตั้งให้ตอนปิดโปรแกรม หรือกด **Restart to update** สีเขียวที่ toolbar เพื่ออัปเดตทันที
 ปิดได้ใน Settings → Updates (ใช้ได้กับ macOS, Windows ที่ติดตั้งด้วย Setup และ Linux ที่ติดตั้งจาก tar.gz
 ถ้าติดตั้งแบบอื่น ปุ่ม Update จะเปิดหน้าดาวน์โหลด)
@@ -61,7 +61,7 @@ irm https://github.com/night-ratchanons/foxGit/releases/latest/download/install.
 
 | ส่วน | ทำอะไรได้ |
 |---|---|
-| **Home (หน้าแรก)** | เปิดโปรแกรมมาเริ่มงานได้ทันที: กล่องสั่งงานใหญ่ พิมพ์งาน เลือก **โปรเจกต์ / branch ตั้งต้น / agent + model / Chat หรือ Terminal / Plan first** แล้วกด **Start ⌘↩** FoxGit เปิด workspace ใหม่ (branch + สำเนาโค้ด) ให้ AI ทำทันที หรือ **Open empty chat** · ปุ่มไอเดียลัด · 3 คอลัมน์ **Needs you / Working / Ready for review** จากทุกโปรเจกต์ (บอก step n/m หรือเวลา มีปุ่ม View diff / Merge / PR) · **Tasks** จาก GitHub / Linear / ClickUp ติ๊กหลายงานแล้ว **▶ One by one** (แชตเดียวทำทีละงานเป็น Steps) หรือ **⚡ Side by side** (แยกแชตละงาน) · การ์ดโปรเจกต์ (branch, ไฟล์ที่แก้, CI, จำนวน agent) · ด้านขวา: **โควตา AI** Claude / Codex, Automations ที่จะรัน, CI ล่าสุด, PR ที่รอคุณรีวิว |
+| **Home (หน้าแรก)** | เปิดโปรแกรมมาเริ่มงานได้ทันที: กล่องสั่งงานใหญ่ พิมพ์งาน เลือก **โปรเจกต์ / branch ตั้งต้น / agent + model / Chat หรือ Terminal / Plan first** แล้วกด **Start ⌘↩** FoxLayers เปิด workspace ใหม่ (branch + สำเนาโค้ด) ให้ AI ทำทันที หรือ **Open empty chat** · ปุ่มไอเดียลัด · 3 คอลัมน์ **Needs you / Working / Ready for review** จากทุกโปรเจกต์ (บอก step n/m หรือเวลา มีปุ่ม View diff / Merge / PR) · **Tasks** จาก GitHub / Linear / ClickUp ติ๊กหลายงานแล้ว **▶ One by one** (แชตเดียวทำทีละงานเป็น Steps) หรือ **⚡ Side by side** (แยกแชตละงาน) · การ์ดโปรเจกต์ (branch, ไฟล์ที่แก้, CI, จำนวน agent) · ด้านขวา: **โควตา AI** Claude / Codex, Automations ที่จะรัน, CI ล่าสุด, PR ที่รอคุณรีวิว |
 | **เมนูซ้ายแบบ "Project มาก่อน" (3 ระดับ)** | **ระดับ 1 — แถบโปรเจกต์** ซ้ายสุด: ⌂ Home แล้วตามด้วยโปรเจกต์ที่เปิดเป็นไอคอนสี่เหลี่ยมสี (อักษรย่อ, แถบขาว = โปรเจกต์ที่อยู่, ตัวเลขเหลือง = มีแชตรอคุณ, จุดเขียว = dev server รันอยู่) ลากเรียงได้ คลิกขวา ปิด / เปิดใน Finder / editor / Terminal / คัดลอก path · `+` เปิดโฟลเดอร์หรือ clone · ด้านล่าง 🔔 แจ้งเตือน, ⚙ Settings, บัญชี · **ระดับ 2 — เมนูของโปรเจกต์**: ชื่อโปรเจกต์ (▾), **ชิป branch** กดสลับ branch (ค้นได้ + New branch…), **↓ Pull** / **↑ Push** แล้วตามด้วยกลุ่ม **✦ AI** (+ New chat `⌘N`, แชตของโปรเจกต์นี้พร้อมสถานะ, Board, Automations) · **⎇ Git** (Changes, History, branch แบบโฟลเดอร์, stash, tag, remote, worktree) · **◎ GitHub** (Pull requests, Issues, Actions, Releases, CI ของ branch) · **⟨⟩ Code** (Files, Search, Run, Terminal) · **☑ Tasks** (ClickUp / GitHub / Linear ของโปรเจกต์นี้) — ยุบ–ขยายได้ ตอนยุบเหลือบรรทัดสรุป (`● 1 · ! 1`, `± 3`, `PR 2 · CI ●`, `● dev`, `CU 6`) จำแยกตามโปรเจกต์ · เลือก ⌂ Home จะเป็นเมนู Overview, รอคุณ / กำลังทำ / พร้อมรีวิว (ทุกโปรเจกต์), Tasks ทุกโปรเจกต์, AI usage, Automations, Board ทุกโปรเจกต์ · **ระดับ 3 — เนื้อหา** ตามที่เลือก · แถบบนบาง ๆ: `โปรเจกต์ › กลุ่ม › รายการ`, ช่อง Jump `⌘K`, โควตา AI · หน้าต่างแคบเมนูยุบเหลือไอคอน |
 | **แท็บโปรเจกต์** | เปิดหลาย repo ในหน้าต่างเดียว สลับด้วย `⌘1…9` / `Ctrl+Tab` หรือเมนูชื่อโปรเจกต์ที่แถบบน · อยากได้แท็บแบบเบราว์เซอร์เหมือนเดิม (จุดสีประจำโปรเจกต์, branch, ↑↓, ลากเรียง) เปิดได้ที่ Settings → Appearance → **Show project tabs** · เปิดโปรแกรมใหม่ได้โปรเจกต์เดิมกลับมาครบ |
 | **History** | กราฟ commit สีตาม branch, ป้าย branch/remote/tag, ค้นหาจากข้อความ/ผู้เขียน/SHA, **ลากปรับความกว้างคอลัมน์ได้** (ดับเบิลคลิกเส้นแบ่งเพื่อคืนค่าเดิม) · **กรอง** เฉพาะ branch ปัจจุบัน, First-parent, ตามผู้เขียน / ช่วงวันที่ / path · ซ่อน branch จากกราฟด้วย 👁, **Solo** หรือ **Pin** ไว้เลนซ้ายสุด · ตรา **ลายเซ็น commit** (✔ Verified / key ไม่น่าเชื่อถือ / ลายเซ็นเสีย) และตั้งค่าเซ็น GPG / SSH ใน Settings → Commit signing |
@@ -86,7 +86,7 @@ irm https://github.com/night-ratchanons/foxGit/releases/latest/download/install.
 | **Jump bar / Command palette** | ช่อง Jump กลางแถบบน หรือ `⌘K` (macOS) / `Ctrl + Shift + P`: ค้นทุกคำสั่ง, **workspace** (แชต agent และโฟลเดอร์ของทุกโปรเจกต์), **task** จาก GitHub, **ไฟล์** ของโปรเจกต์ (เปิดแก้เร็ว ๆ), branch, script, โปรเจกต์ และการตั้งค่าในช่องเดียว |
 | **Dashboard** | **Projects → Dashboard**: ทุกโปรเจกต์ที่เปิดอยู่ในหน้าเดียว (branch, ↑↓, ไฟล์ที่แก้, conflict, script ที่รันอยู่, แชต agent) |
 | **Settings** | `Ctrl + ,`: ธีม, ขนาดตัวอักษร terminal, editor ที่ใช้, agent เริ่มต้น, auto-fetch, ชื่อ/อีเมลผู้เขียนของ repo นี้ |
-| **แก้ไฟล์เร็ว ๆ / หน้าต่างเดียว** | ปุ่ม **Edit** ที่หัว diff แก้ไฟล์ได้ในโปรแกรม (`⌘S` บันทึก) หรือ ↗ เปิดใน editor ที่บรรทัดที่แก้ · สั่ง `foxgit <โฟลเดอร์>` ตอนที่เปิดโปรแกรมอยู่แล้วจะเปิดเป็นแท็บในหน้าต่างเดิม ลากโฟลเดอร์มาวางที่หน้าต่างก็ได้ · แจ้งเตือนของระบบเมื่อ agent ทำงานเสร็จหรือ push/pull เสร็จตอนที่อยู่หน้าต่างอื่น |
+| **แก้ไฟล์เร็ว ๆ / หน้าต่างเดียว** | ปุ่ม **Edit** ที่หัว diff แก้ไฟล์ได้ในโปรแกรม (`⌘S` บันทึก) หรือ ↗ เปิดใน editor ที่บรรทัดที่แก้ · สั่ง `foxlayers <โฟลเดอร์>` ตอนที่เปิดโปรแกรมอยู่แล้วจะเปิดเป็นแท็บในหน้าต่างเดิม ลากโฟลเดอร์มาวางที่หน้าต่างก็ได้ · แจ้งเตือนของระบบเมื่อ agent ทำงานเสร็จหรือ push/pull เสร็จตอนที่อยู่หน้าต่างอื่น |
 | **AI agents (แชตสั่งงาน)** | แถบซ้ายสุด ✨ **Agents → New chat** พิมพ์งานแล้วเลือก **Claude Code / Codex / Hermes** (ตัวที่ลงไว้ในเครื่อง) agent ทำงานในสำเนาแยก (git worktree, branch `agent/…`) ไม่แตะโฟลเดอร์ของคุณ เห็นความคืบหน้าสด พิมพ์คุยต่อได้ตลอด (ระหว่างทำงานข้อความจะเข้าคิว) เสร็จแล้วกด **Review changes** เพื่อคัดเก็บทีละ hunk/บรรทัด แล้ว **Merge** หรือ **Discard** แต่ละแชตมีแท็บ **Terminal** (terminal จริงในสำเนาของ agent กด "Continue in Claude Code" เพื่อเปิด agent แบบเต็มจอต่อ session เดิม), ปุ่ม **Open in Cursor / VS Code / Zed**, **Open in Terminal app** และ **Push & PR** |
 | **หน้าแชตแบบ workbench** | หน้าแชตแต่ละอันจัดแบบ IDE: **หัวแชต** มีชื่องานกับ pill (`⎇ branch`, from base, สถานะ + เวลา เช่น ● Working 2:13 / Needs you / Ready for review, model, ClickUp, ค่าใช้จ่าย) และ **ปุ่มหลักที่เปลี่ยนตามสถานะ** — ■ Stop (Esc) ตอนทำงาน · **Review & merge ▾** เมื่อเสร็จและมีของให้ดู · **Answer** เมื่อรอคุณ · ⋯ รวมคำสั่งอื่น · **บทสนทนา**: ข้อความของคุณเป็นบับเบิลขวา (บอกด้วยว่า "step 2 of 4 · sent automatically" / from ClickUp / auto-test), **tool call ทั้งเทิร์นยุบเป็นแถวเดียว** ("6 actions · Read … · Edited a.rs +32 −4 · Ran cargo test" กดชิปไฟล์แล้วเปิดด้านขวา), **การ์ดสรุปทุกเทิร์น** (ไฟล์, ผลเทสต์, เวลา, ค่าใช้จ่าย, checkpoint ↶) และ **บรรทัดสถานะสด** ("● editing tests/orders.rs · 0:42 · Esc to stop") · **กล่องพิมพ์ใบเดียว**: ถาด Steps ติดด้านบน (⏸ Pause, edit ▾), ชิปไฟล์/รูปที่แนบ, `@` เลือกไฟล์, `/` คำสั่งสำเร็จรูป, model, Chat \| Plan, ⚙ (รันคำสั่ง, Auto-test, Auto PR), 📎, 📷, **Send ⌘↩** (ระหว่างทำงานเป็น Queue) · **Inspector ขวา** (`⌘B` ซ่อน/แสดง, `⌘⌥1–4` สลับแท็บ, ลากขยายได้): **Changes** (diff สีตามภาษา ไฟล์ที่กำลังแก้มี ● editing เลือกบรรทัดแล้วคอมเมนต์ส่งให้ agent), **Files**, **Steps**, **Info** (branch, สำเนา, agent/model, token, ClickUp, checkpoint ทั้งหมดกดย้อนได้) · ใต้แท็บเป็น **Terminal** ของแชต (▶ Run app, ลิงก์ localhost, Continue in Claude Code, ⤢ ขยายแทนแชต) · ท้าย inspector: "2 files · ahead 1" **Push & PR** และ **Merge into main ▾** (Squash, Open as tab, Discard) |
 | **Agents แบบ workspace** | New chat เลือกโหมด Chat/Terminal (แชตแบบ Terminal ใช้หน้าจอเต็มของ agent เป็นพื้นที่หลัก สลับ Chat \| Terminal ที่หัวแชต), **model**, **profile**, **Plan first** และสั่ง **หลาย agent / หลายรอบพร้อมกัน** แล้วเทียบผลบน **Board** · คำสั่งสำเร็จรูป (Write tests, Review yourself, Explain … เพิ่มเองได้ใน Settings) พิมพ์ `/` ในกล่องพิมพ์ · เมนู ⋯: Rename, Fork, Review with…, Retry with another agent, Update from base, Run tests, Continue in Claude Code, เปิดใน editor / Terminal app, Workspace setup, CLAUDE.md · **Profiles** แยกบัญชี/ค่าตั้งของ Claude Code / Codex / Hermes |
@@ -94,7 +94,7 @@ irm https://github.com/night-ratchanons/foxGit/releases/latest/download/install.
 | **Agent เพิ่มเติม** | เพิ่ม **Gemini CLI, Cursor CLI, OpenCode, Copilot CLI, Amp, Aider** และ **Custom agents** (CLI ตัวไหนก็ได้) · ดู **token / ค่าใช้จ่าย** ต่อแชต และ % การใช้ plan ของ Claude / Codex ที่ toolbar (เตือนเมื่อเกิน 90%) · แนบ **รูป** ในข้อความ (วางด้วย ⌘V, ลากไฟล์, 📷 Screenshot) · **Needs you** ขึ้นจริงเมื่อ agent รออนุญาตหรือรอคำตอบ · แท็บ **Files** ดูไฟล์ในสำเนาของ agent · **Automations** ตั้งเวลาให้ agent ทำงานเอง (เช่นอัปเดต dependency ทุกสัปดาห์) พร้อมประวัติการรัน |
 | **Linear** | ใส่ API key ใน Settings → Integrations (เก็บใน Keychain) แล้วดู issue ของคุณ / cycle ของทีมใน **Projects → Inbox → Linear** กด **✨ Ask an agent** ให้ agent ทำ issue นั้นบน branch ชื่อเดียวกับใน Linear · รหัส issue อย่าง `ENG-123` ใน commit message กดเปิดได้จาก History |
 | **ClickUp** | ใส่ API token ใน Settings → Integrations → ClickUp (เก็บใน Keychain) แล้วดูงานที่ assign ให้คุณใน **Projects → Inbox → ClickUp** (หรือ ⌘K → "ClickUp tasks") กรองตาม space / list / status / คำค้นได้ · **หน้าตาแบบ List view ของ ClickUp**: จัดกลุ่มตามสถานะ (pill สีของสถานะ + จำนวน, ยุบ–ขยายได้ กลุ่ม done/closed ยุบไว้ก่อน) หรือ **Group by** Priority / List / Assignee / None · คอลัมน์ Name · Assignee · Due date · Priority · List เรียงตรงกัน · แต่ละแถวมีวงสถานะ, รหัสงาน, ชื่อ + **tag สี**, จำนวน subtask (subtask เยื้องอยู่ใต้งานแม่), **avatar** ซ้อนกัน, วันครบกำหนดแบบ today / tomorrow / Dec 11 (เลยกำหนดเป็นสีแดง), **ธงความสำคัญ** · คำนำหน้า "[ชื่อโปรเจกต์]" ที่ทุกงานในกลุ่มมีเหมือนกันจะแสดงครั้งเดียวที่หัวกลุ่ม · หน้างานแสดง Space › Folder › List, สถานะ, ผู้รับผิดชอบ, tag, checklist พร้อม progress, subtask, คอมเมนต์ · **ติ๊กงานแล้วส่งให้ AI ทำ**: **Do them one by one** (แชตเดียวทำทีละงานตามลำดับที่ติ๊ก งานที่เหลือรอเป็น Steps ถ้างานไหนพังจะหยุดรอคุณ) หรือ **Start them side by side** (แยกแชต สำเนา และ branch `cu/<id>-<ชื่องาน>` ให้ทุกงานพร้อมกัน) · ครั้งแรกจะถามว่า List นี้อยู่โปรเจกต์ไหนแล้วจำไว้ (ทั้ง space ก็ได้ แก้ได้ใน Settings) · ติ๊กเลือกได้ว่าจะให้ **ย้ายสถานะเป็น "in progress"**, **ติ๊ก checklist ข้อที่ agent บอกว่าทำเสร็จ** และ **คอมเมนต์สรุป** (agent, branch, จำนวนไฟล์ และลิงก์ PR เมื่อเปิด) กลับไปที่ ClickUp · แถบเริ่มงานแบ่งเป็น 2 แถว **When it starts:** เลือก branch ตั้งต้น (ค่าเริ่มต้น `develop` ถ้ามี) + สถานะตอนเริ่ม · **When it's done:** ติ๊ก checklist, **ย้ายไปสถานะ "ready to test"** (เลือกได้ต่อ List ไม่ย้ายถอยหลัง), คอมเมนต์ และ **เปิด Pull Request เข้า [develop ▾]** (Draft หรือพร้อมให้เทสเตอร์) — One by one เปิด PR เดียวหลัง step สุดท้ายผ่าน, Side by side เปิดแชตละ PR, เมื่อเปิด PR แล้วงานทุกงานจึงย้ายสถานะ + คอมเมนต์ลิงก์ PR · งานที่ล้มเหลว/ถูกหยุดจะไม่ถูกย้ายเป็น done · ทุกตัวเลือกจำไว้ (branch/PR ต่อโปรเจกต์ สถานะ done ต่อ List) · หน้างานมี **✨ Ask an agent** · รหัสงาน `CU-…` ใน commit message กดเปิดได้จาก History |
-| **Command line** | `foxgit status / diff / log / agent new / agent list / pr new` สั่ง FoxGit ที่เปิดอยู่จาก script หรือ AI agent ได้ (`--json`) และ `foxgit mcp` เป็น MCP server · ติดตั้งคำสั่งลง PATH ได้ใน Settings → Command-line tool |
+| **Command line** | `foxlayers status / diff / log / agent new / agent list / pr new` สั่ง FoxLayers ที่เปิดอยู่จาก script หรือ AI agent ได้ (`--json`) และ `foxlayers mcp` เป็น MCP server · ติดตั้งคำสั่งลง PATH ได้ใน Settings → Command-line tool |
 | **ตั้ง remote ทีหลัง** | repo ที่สร้างในเครื่อง (`git init`) กด **Add remote…** ใน sidebar แล้วใส่ URL หรือเลือก **Create on GitHub** ให้สร้าง repo บน GitHub แล้วผูก + push ให้ในขั้นตอนเดียว คลิกขวาที่ remote เพื่อแก้ชื่อ/URL หรือลบ |
 | **คลิกขวาที่ commit** | checkout, สร้าง branch/tag, merge, cherry-pick, revert, reset (soft/mixed/hard), คัดลอก SHA, Create patch…, Bisect |
 | **Compare / Browse** | เทียบ branch / tag / commit สองตัว (แบบ PR หรือดูทุกอย่างที่ต่างกัน) เห็นไฟล์ที่เปลี่ยนพร้อม diff และ commit ที่มีแค่ฝั่งเดียว · **Browse files** ดูไฟล์ทั้ง repo ตามที่เป็นใน commit นั้น · คลิกขวาไฟล์ใน commit: **Restore** กลับมาที่ working copy, **Save as…**, **Open** · File history / Blame เริ่มจาก commit ไหนก็ได้ |
@@ -145,7 +145,7 @@ irm https://github.com/night-ratchanons/foxGit/releases/latest/download/install.
 cargo run --release                    # เปิดโปรแกรม
 cargo run --release -- ~/work/api ~/work/web   # เปิดหลาย repo เป็นแท็บ
 cargo test                             # เทสต์ (สร้าง repo ชั่วคราวด้วย git จริง)
-scripts/bundle-macos.sh --universal --dmg      # FoxGit.app + .dmg (macOS)
+scripts/bundle-macos.sh --universal --dmg      # FoxLayers.app + .dmg (macOS)
 scripts/demo-repos.sh                  # repo ตัวอย่างใน /tmp สำหรับลองเล่น / ถ่ายภาพหน้าจอ
 ```
 
@@ -194,7 +194,7 @@ src/
 - ✨ Write message ต้องมี Claude Code (`claude`) ในเครื่อง
 - ไฟล์ที่ conflict, symlink และไฟล์ binary ยัง stage ได้ทั้งไฟล์เท่านั้น (ไฟล์ที่แก้ ไฟล์ใหม่ และไฟล์ที่ลบ stage ทีละบรรทัดได้แล้ว)
 - Gemini CLI, Cursor CLI, OpenCode, Copilot CLI, Amp และ Aider เขียนตามเอกสาร ยังไม่ได้ทดสอบกับตัวจริง
-- Automations ทำงานเฉพาะตอนที่เปิด FoxGit อยู่
+- Automations ทำงานเฉพาะตอนที่เปิด FoxLayers อยู่
 - ไม่รองรับ bare repository
 - repo ของ org จะขึ้นในหน้า Remote เฉพาะเมื่อ token มีสิทธิ์เข้าถึง (fine-grained token: เลือก org เป็น resource owner, classic token ของ org ที่ใช้ SSO: กด Configure SSO → Authorize ที่ token นั้น)
 

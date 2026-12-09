@@ -21,9 +21,9 @@ fn git(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String, String
     c.args(args)
         .current_dir(dir)
         .stdin(Stdio::null())
-        .env("GIT_AUTHOR_NAME", "FoxGit")
+        .env("GIT_AUTHOR_NAME", "FoxLayers")
         .env("GIT_AUTHOR_EMAIL", "foxgit@localhost")
-        .env("GIT_COMMITTER_NAME", "FoxGit")
+        .env("GIT_COMMITTER_NAME", "FoxLayers")
         .env("GIT_COMMITTER_EMAIL", "foxgit@localhost");
     if let Some(i) = index {
         c.env("GIT_INDEX_FILE", i);
@@ -66,7 +66,14 @@ pub fn take(
         let tree = git(worktree, &["write-tree"], Some(&idx))?;
         git(
             worktree,
-            &["commit-tree", &tree, "-p", &head, "-m", "FoxGit checkpoint"],
+            &[
+                "commit-tree",
+                &tree,
+                "-p",
+                &head,
+                "-m",
+                "FoxLayers checkpoint",
+            ],
             None,
         )
     })();

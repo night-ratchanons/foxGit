@@ -3,7 +3,7 @@
 //! `../<repo>-<branch>` by default), open as a tab / in the editor / Terminal app / file manager,
 //! lock / unlock, remove (a dirty one only after a second, explicit "with uncommitted changes"
 //! confirmation → `--force`) and prune. Reading is libgit2; every change is a `git worktree`
-//! command (`BranchOp`). Agent chats' worktrees (`agent/*` branches, FoxGit's own worktrees
+//! command (`BranchOp`). Agent chats' worktrees (`agent/*` branches, FoxLayers's own worktrees
 //! folder) are listed dimmed in a collapsed group, without destructive actions — agents own them.
 
 use crate::app::{Action, RepoTab};
@@ -61,7 +61,7 @@ impl Wt {
 
 /// Where agent chats put their worktrees (same as `agents`).
 pub fn agent_root() -> Option<PathBuf> {
-    eframe::storage_dir(crate::APP_NAME).map(|d| d.join("worktrees"))
+    eframe::storage_dir(crate::DATA_DIR).map(|d| d.join("worktrees"))
 }
 
 fn canon(p: &Path) -> PathBuf {

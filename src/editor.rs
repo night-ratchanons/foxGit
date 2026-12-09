@@ -1,4 +1,4 @@
-//! Quick edit: fix a line or two of a working-copy file without leaving FoxGit (a monospace
+//! Quick edit: fix a line or two of a working-copy file without leaving FoxLayers (a monospace
 //! text editor window; ⌘S saves). Bigger edits go to the real editor.
 
 use crate::app::RepoTab;

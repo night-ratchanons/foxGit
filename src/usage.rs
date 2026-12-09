@@ -6,7 +6,7 @@
 //!   repository, agent and model.
 //! - **Plan limits**, read-only from local files (no network, no credentials):
 //!   - Claude Code: exact percentages from the `rate_limit_event` lines its stream-json prints
-//!     during FoxGit's own chats (remembered until the window resets), and an *estimate* from
+//!     during FoxLayers's own chats (remembered until the window resets), and an *estimate* from
 //!     its session logs `<config>/projects/**/*.jsonl`: tokens, messages and API-equivalent
 //!     cost in the current 5-hour block (ccusage-style blocks) and the last 7 days.
 //!   - Codex: exact percentages from the `token_count` events of
@@ -127,7 +127,7 @@ fn ledger_path() -> Option<PathBuf> {
     if cfg!(test) {
         return None; // tests never touch the real file
     }
-    eframe::storage_dir(crate::APP_NAME).map(|d| d.join("usage.jsonl"))
+    eframe::storage_dir(crate::DATA_DIR).map(|d| d.join("usage.jsonl"))
 }
 
 fn with_ledger<R>(f: impl FnOnce(&mut Ledger) -> R) -> R {
@@ -757,7 +757,7 @@ fn last_in_file<T>(path: &Path, f: impl Fn(&str) -> Option<T>) -> Option<T> {
 }
 
 // ---------------------------------------------------------------------------
-// Sources, exact Claude limits from FoxGit's chats
+// Sources, exact Claude limits from FoxLayers's chats
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -804,7 +804,7 @@ pub fn sources(profiles: &[crate::prompts::Profile]) -> Vec<Source> {
         profile: None,
         dir: claude,
     });
-    // other places Claude Code keeps logs (FoxGit started with CLAUDE_CONFIG_DIR set, or
+    // other places Claude Code keeps logs (FoxLayers started with CLAUDE_CONFIG_DIR set, or
     // the XDG folder), unless they're the same folder
     let same = |a: &Path, b: &Path| {
         let c = |p: &Path| p.join("projects").canonicalize().ok();
@@ -848,14 +848,14 @@ pub fn sources(profiles: &[crate::prompts::Profile]) -> Vec<Source> {
     v
 }
 
-/// Limits Claude Code reported in FoxGit's chats, per profile (None = default).
+/// Limits Claude Code reported in FoxLayers's chats, per profile (None = default).
 static CLAUDE_SEEN: Mutex<Option<HashMap<Option<String>, Vec<Window>>>> = Mutex::new(None);
 
 fn seen_path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    eframe::storage_dir(crate::APP_NAME).map(|d| d.join("usage-limits.json"))
+    eframe::storage_dir(crate::DATA_DIR).map(|d| d.join("usage-limits.json"))
 }
 
 fn with_seen<R>(f: impl FnOnce(&mut HashMap<Option<String>, Vec<Window>>) -> R) -> R {
@@ -1327,7 +1327,7 @@ impl Usage {
                 }
                 if st.windows.is_empty() && !compact {
                     ui.label(
-                        RichText::new("Exact percentages appear after a Claude Code chat runs in FoxGit (Claude reports them while it works).")
+                        RichText::new("Exact percentages appear after a Claude Code chat runs in FoxLayers (Claude reports them while it works).")
                             .small()
                             .color(p.faint),
                     );
@@ -1351,7 +1351,7 @@ impl Usage {
         }
     }
 
-    /// The Usage window: plan limits, then what FoxGit's chats used.
+    /// The Usage window: plan limits, then what FoxLayers's chats used.
     pub fn window(&mut self, ctx: &egui::Context) {
         if !self.open {
             return;
@@ -1370,7 +1370,7 @@ impl Usage {
                 let p = pal(ui);
                 ui.label(RichText::new("PLAN LIMITS").small().strong().color(p.faint));
                 ui.label(
-                    RichText::new("Read from the agents' local files only — Codex session logs (exact), Claude Code's own reports during FoxGit chats (exact) and its session logs (estimate).")
+                    RichText::new("Read from the agents' local files only — Codex session logs (exact), Claude Code's own reports during FoxLayers chats (exact) and its session logs (estimate).")
                         .small()
                         .color(p.faint),
                 );
@@ -1606,7 +1606,7 @@ fn summary_ui(ui: &mut egui::Ui, s: &Summary) {
     if s.total.turns == 0 {
         ui.label(
             RichText::new(
-                "No agent turns in this period yet. Usage is recorded for chats run in FoxGit.",
+                "No agent turns in this period yet. Usage is recorded for chats run in FoxLayers.",
             )
             .color(p.faint),
         );

@@ -1,4 +1,4 @@
-//! GitHub Actions inside FoxGit (GitHub mode → Actions): the repository's workflow runs (filter
+//! GitHub Actions inside FoxLayers (GitHub mode → Actions): the repository's workflow runs (filter
 //! by workflow, branch, text), a run's jobs and their steps with the job log split by step
 //! (groups folded like on github.com, ANSI colours, find), re-run (all / failed / one job),
 //! cancel, **Run workflow** (`workflow_dispatch` with the inputs read from the workflow file),

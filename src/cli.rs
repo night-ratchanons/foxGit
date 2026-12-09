@@ -1,12 +1,12 @@
-//! `foxgit` on the command line — so scripts and AI agents can drive FoxGit (like Orca's CLI
-//! or Tower's): `foxgit status`, `foxgit diff --file f`, `foxgit agent new --prompt …` and so
-//! on. Commands go to the running FoxGit over the single-instance localhost connection
+//! `foxlayers` on the command line — so scripts and AI agents can drive FoxLayers (like Orca's CLI
+//! or Tower's): `foxlayers status`, `foxlayers diff --file f`, `foxlayers agent new --prompt …` and so
+//! on. Commands go to the running FoxLayers over the single-instance localhost connection
 //! (`instance.rs`): one line `@{json request}`, answered with one JSON line. A plain
-//! `foxgit <path>…` still sends a list of paths, the old way, and old clients keep working.
+//! `foxlayers <path>…` still sends a list of paths, the old way, and old clients keep working.
 //!
 //! [`main`] runs before any window opens: it either handles a command and says how to exit, or
 //! hands the paths to open over to the GUI start-up. The parsing and the protocol are pure and
-//! unit-tested; the app answers in `app/remote.rs`. `foxgit mcp` serves the same operations as
+//! unit-tested; the app answers in `app/remote.rs`. `foxlayers mcp` serves the same operations as
 //! MCP tools on stdio (`mcp.rs`-style, serde_json only).
 
 use serde::{Deserialize, Serialize};
@@ -18,20 +18,20 @@ use std::time::Duration;
 
 pub const USAGE: &str = "\
 Usage:
-  foxgit [<path>…]                     open folders as tabs (in the running FoxGit if any)
-  foxgit open <path>…                  the same
-  foxgit status [--json]               open projects: branch, ahead / behind, changes
-  foxgit diff [<repo>] [--file <f>]    show Changes (focused on a file)
-  foxgit log [<repo>] [--file <f>]     show History (or the history of a file)
-  foxgit agent new [<repo>] --prompt <text|-> [--agent <name>] [--model <m>] [--base <branch>]
+  foxlayers [<path>…]                     open folders as tabs (in the running FoxLayers if any)
+  foxlayers open <path>…                  the same
+  foxlayers status [--json]               open projects: branch, ahead / behind, changes
+  foxlayers diff [<repo>] [--file <f>]    show Changes (focused on a file)
+  foxlayers log [<repo>] [--file <f>]     show History (or the history of a file)
+  foxlayers agent new [<repo>] --prompt <text|-> [--agent <name>] [--model <m>] [--base <branch>]
                                        start an agent chat (- reads the prompt from stdin)
-  foxgit agent list [--json]           agent chats of every repository
-  foxgit pr new [<repo>]               the New pull request form for the current branch
-  foxgit mcp                           an MCP server on stdio: these commands as tools
-  foxgit --help | --version
+  foxlayers agent list [--json]           agent chats of every repository
+  foxlayers pr new [<repo>]               the New pull request form for the current branch
+  foxlayers mcp                           an MCP server on stdio: these commands as tools
+  foxlayers --help | --version
 
 <repo> is the repository of the current folder unless given. Commands that show something
-start FoxGit when it isn't running; `status` and `agent list` need it running.";
+start FoxLayers when it isn't running; `status` and `agent list` need it running.";
 
 /// What the running app is asked to do.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -69,12 +69,12 @@ pub enum Request {
 }
 
 impl Request {
-    /// Shows something in the window (so it's worth starting FoxGit for it).
+    /// Shows something in the window (so it's worth starting FoxLayers for it).
     pub fn is_gui(&self) -> bool {
         !matches!(self, Request::Status | Request::AgentList | Request::Ping)
     }
 
-    /// The repository the command is about (to open when FoxGit has to be started).
+    /// The repository the command is about (to open when FoxLayers has to be started).
     fn repo(&self) -> Option<&str> {
         match self {
             Request::Diff { repo, .. }
@@ -120,7 +120,7 @@ impl Reply {
 pub enum Cli {
     Help,
     Version,
-    /// `foxgit open …` (the old way: a list of paths).
+    /// `foxlayers open …` (the old way: a list of paths).
     Open(Vec<String>),
     Send {
         req: Request,
@@ -270,8 +270,8 @@ impl Args {
 }
 
 /// Parse a command line (without the program name). `Ok(None)` = not a command: start the GUI
-/// with these arguments as folders, as `foxgit <path>…` always did (also for options other
-/// parts of FoxGit handle themselves).
+/// with these arguments as folders, as `foxlayers <path>…` always did (also for options other
+/// parts of FoxLayers handle themselves).
 pub fn parse(args: &[String], cwd: &Path) -> Result<Option<Cli>, String> {
     let Some(first) = args.first() else {
         return Ok(None);
@@ -390,7 +390,7 @@ pub fn main() -> Outcome {
         Ok(None) => Outcome::Gui(args),
         Ok(Some(cli)) => run(cli),
         Err(e) => {
-            eprintln!("foxgit: {e}\nRun `foxgit --help` for usage.");
+            eprintln!("foxlayers: {e}\nRun `foxlayers --help` for usage.");
             Outcome::Exit(2)
         }
     }
@@ -400,16 +400,16 @@ fn run(cli: Cli) -> Outcome {
     match cli {
         Cli::Help => {
             println!(
-                "FoxGit {} — a fast Git client\n\n{USAGE}",
+                "FoxLayers {} — a fast Git client\n\n{USAGE}",
                 crate::update::VERSION
             );
             Outcome::Exit(0)
         }
         Cli::Version => {
-            println!("FoxGit {}", crate::update::VERSION);
+            println!("FoxLayers {}", crate::update::VERSION);
             Outcome::Exit(0)
         }
-        // the old way: the running FoxGit takes the folders, else this process becomes it
+        // the old way: the running FoxLayers takes the folders, else this process becomes it
         Cli::Open(paths) => Outcome::Gui(paths),
         Cli::Mcp => Outcome::Exit(crate::cli::mcp::serve()),
         Cli::Send { mut req, json } => {
@@ -429,12 +429,15 @@ fn run(cli: Cli) -> Outcome {
                     if json {
                         println!("{}", serde_json::to_string(&reply).unwrap_or_default());
                     } else {
-                        eprintln!("foxgit: {}", reply.error.unwrap_or_else(|| "failed".into()));
+                        eprintln!(
+                            "foxlayers: {}",
+                            reply.error.unwrap_or_else(|| "failed".into())
+                        );
                     }
                     Outcome::Exit(1)
                 }
                 Err(e) => {
-                    eprintln!("foxgit: {e}");
+                    eprintln!("foxlayers: {e}");
                     Outcome::Exit(1)
                 }
             }
@@ -442,7 +445,7 @@ fn run(cli: Cli) -> Outcome {
     }
 }
 
-/// Send a request to the running FoxGit, starting it first for commands that show something.
+/// Send a request to the running FoxLayers, starting it first for commands that show something.
 pub fn send(req: &Request) -> Result<Reply, String> {
     let lock = crate::instance::lock_path().ok_or("no app data folder")?;
     match crate::instance::request(&lock, &encode(req)) {
@@ -460,7 +463,7 @@ pub fn send(req: &Request) -> Result<Reply, String> {
                     }
                 }
             }
-            Err("FoxGit was started but didn't answer in 20 s".into())
+            Err("FoxLayers was started but didn't answer in 20 s".into())
         }
         Err(e) => Err(e.to_string()),
     }
@@ -470,15 +473,16 @@ pub fn send(req: &Request) -> Result<Reply, String> {
 pub fn parse_reply(line: &str) -> Result<Reply, String> {
     let line = line.trim();
     if line == "ok" {
-        // an older FoxGit took the line as a folder to open
+        // an older FoxLayers took the line as a folder to open
         return Err(
-            "the running FoxGit is too old for this command — quit and start it again".into(),
+            "the running FoxLayers is too old for this command — quit and start it again".into(),
         );
     }
-    serde_json::from_str(line).map_err(|e| format!("unexpected answer from FoxGit ({e}): {line}"))
+    serde_json::from_str(line)
+        .map_err(|e| format!("unexpected answer from FoxLayers ({e}): {line}"))
 }
 
-/// Start FoxGit in the background (detached from this terminal), opening `repo`.
+/// Start FoxLayers in the background (detached from this terminal), opening `repo`.
 fn start_app(repo: Option<&str>) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut c = std::process::Command::new(exe);
@@ -501,7 +505,7 @@ fn start_app(repo: Option<&str>) -> Result<(), String> {
     }
     c.spawn()
         .map(|_| ())
-        .map_err(|e| format!("could not start FoxGit: {e}"))
+        .map_err(|e| format!("could not start FoxLayers: {e}"))
 }
 
 fn print_reply(req: &Request, reply: &Reply, json: bool) {
@@ -647,7 +651,7 @@ pub fn answer(body: Result<Request, String>) -> String {
                 ctx.request_repaint();
             }
             rx.recv_timeout(Duration::from_secs(20))
-                .unwrap_or_else(|_| Reply::err("FoxGit didn't answer in time"))
+                .unwrap_or_else(|_| Reply::err("FoxLayers didn't answer in time"))
         }
     };
     serde_json::to_string(&reply).unwrap_or_else(|_| r#"{"ok":false,"error":"encoding"}"#.into())
@@ -667,9 +671,17 @@ pub fn install_dirs() -> Vec<PathBuf> {
     v
 }
 
-/// Link `exe` as `<dir>/foxgit`. An old link is replaced; anything else in the way is not.
+/// Link `exe` as `<dir>/foxlayers`, and as `<dir>/foxgit` (the name before the rename, so older
+/// scripts keep working). An old link is replaced; anything else in the way is not.
 pub fn install_link(exe: &Path, dir: &Path) -> Result<PathBuf, String> {
-    let target = dir.join("foxgit");
+    let target = link_one(exe, dir, "foxlayers")?;
+    // the alias is best effort: a real file called foxgit stays where it is
+    let _ = link_one(exe, dir, "foxgit");
+    Ok(target)
+}
+
+fn link_one(exe: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let target = dir.join(name);
     if let Ok(meta) = std::fs::symlink_metadata(&target) {
         if !meta.file_type().is_symlink() {
             return Err(format!(
@@ -700,7 +712,7 @@ fn not_writable(dir: &Path, e: std::io::Error) -> String {
             "{} isn't writable for you — pick ~/.local/bin, or run: sudo ln -sf '{}' '{}'",
             dir.display(),
             std::env::current_exe().unwrap_or_default().display(),
-            dir.join("foxgit").display()
+            dir.join("foxlayers").display()
         )
     } else {
         format!("{}: {e}", dir.display())
@@ -734,7 +746,7 @@ pub fn settings_ui(ui: &mut eframe::egui::Ui) {
     let id = egui::Id::unique("cli_install_note");
     let mut note: Option<(String, bool)> = ui.data(|d| d.get_temp(id)).flatten();
     let exe = std::env::current_exe().unwrap_or_default();
-    let found = crate::desktop::which("foxgit");
+    let found = crate::desktop::which("foxlayers");
     let ours = found
         .as_ref()
         .and_then(|f| std::fs::canonicalize(f).ok())
@@ -742,9 +754,9 @@ pub fn settings_ui(ui: &mut eframe::egui::Ui) {
         .is_some_and(|(a, b)| a == b);
     ui.label(
         RichText::new(match (&found, ours) {
-            (Some(f), true) => format!("✔ `foxgit` is installed ({})", f.display()),
-            (Some(f), false) => format!("`foxgit` on your PATH is another copy: {}", f.display()),
-            (None, _) => "Drive FoxGit from a terminal or a script: foxgit status · foxgit diff · foxgit agent new --prompt … (see foxgit --help)".into(),
+            (Some(f), true) => format!("✔ `foxlayers` is installed ({})", f.display()),
+            (Some(f), false) => format!("`foxlayers` on your PATH is another copy: {}", f.display()),
+            (None, _) => "Drive FoxLayers from a terminal or a script: foxlayers status · foxlayers diff · foxlayers agent new --prompt … (see foxlayers --help)".into(),
         })
         .small()
         .color(if ours { p.green } else { p.subtext }),
@@ -767,7 +779,7 @@ pub fn settings_ui(ui: &mut eframe::egui::Ui) {
                 let label = format!("Install in {}", tilde(&dir));
                 if ui.button(label).clicked() {
                     note = Some(match install_link(&exe, &dir) {
-                        Ok(t) if on_path(&dir) => (format!("Linked {} — try `foxgit --help` in a new terminal", t.display()), true),
+                        Ok(t) if on_path(&dir) => (format!("Linked {} — try `foxlayers --help` in a new terminal", t.display()), true),
                         Ok(t) => (
                             format!(
                                 "Linked {} — but {} isn't on your PATH: add `export PATH=\"{}:$PATH\"` to your shell profile",
@@ -794,8 +806,8 @@ pub fn settings_ui(ui: &mut eframe::egui::Ui) {
 }
 
 pub mod mcp {
-    //! `foxgit mcp`: a minimal Model Context Protocol server on stdio (JSON-RPC 2.0, one message
-    //! per line) exposing the CLI's operations as tools, so an AI agent can drive FoxGit.
+    //! `foxlayers mcp`: a minimal Model Context Protocol server on stdio (JSON-RPC 2.0, one message
+    //! per line) exposing the CLI's operations as tools, so an AI agent can drive FoxLayers.
 
     use super::{send, Request};
     use serde_json::{json, Value};
@@ -806,15 +818,15 @@ pub mod mcp {
         let repo = json!({"type": "string", "description": "Repository folder (absolute path)"});
         let file = json!({"type": "string", "description": "File path inside the repository"});
         json!([
-            {"name": "status", "description": "Open projects in FoxGit: branch, ahead/behind, number of changes", "inputSchema": {"type": "object", "properties": {}}},
-            {"name": "agent_list", "description": "FoxGit's agent chats of every repository (status, branch, changes, cost)", "inputSchema": {"type": "object", "properties": {}}},
-            {"name": "agent_new", "description": "Start an agent chat in FoxGit on a repository (its own worktree and branch)", "inputSchema": {"type": "object", "properties": {
+            {"name": "status", "description": "Open projects in FoxLayers: branch, ahead/behind, number of changes", "inputSchema": {"type": "object", "properties": {}}},
+            {"name": "agent_list", "description": "FoxLayers's agent chats of every repository (status, branch, changes, cost)", "inputSchema": {"type": "object", "properties": {}}},
+            {"name": "agent_new", "description": "Start an agent chat in FoxLayers on a repository (its own worktree and branch)", "inputSchema": {"type": "object", "properties": {
                 "repo": repo, "prompt": {"type": "string"}, "agent": {"type": "string", "description": "claude, codex or hermes"},
                 "model": {"type": "string"}, "base": {"type": "string", "description": "Branch to start from"}}, "required": ["repo", "prompt"]}},
-            {"name": "show_diff", "description": "Show the Changes view of a repository in FoxGit, optionally focused on a file", "inputSchema": {"type": "object", "properties": {"repo": repo, "file": file}, "required": ["repo"]}},
-            {"name": "show_log", "description": "Show the History of a repository in FoxGit, or the history of one file", "inputSchema": {"type": "object", "properties": {"repo": repo, "file": file}, "required": ["repo"]}},
-            {"name": "new_pr", "description": "Open FoxGit's New pull request form for the repository's current branch", "inputSchema": {"type": "object", "properties": {"repo": repo}, "required": ["repo"]}},
-            {"name": "open", "description": "Open folders as tabs in FoxGit", "inputSchema": {"type": "object", "properties": {"paths": {"type": "array", "items": {"type": "string"}}}, "required": ["paths"]}}
+            {"name": "show_diff", "description": "Show the Changes view of a repository in FoxLayers, optionally focused on a file", "inputSchema": {"type": "object", "properties": {"repo": repo, "file": file}, "required": ["repo"]}},
+            {"name": "show_log", "description": "Show the History of a repository in FoxLayers, or the history of one file", "inputSchema": {"type": "object", "properties": {"repo": repo, "file": file}, "required": ["repo"]}},
+            {"name": "new_pr", "description": "Open FoxLayers's New pull request form for the repository's current branch", "inputSchema": {"type": "object", "properties": {"repo": repo}, "required": ["repo"]}},
+            {"name": "open", "description": "Open folders as tabs in FoxLayers", "inputSchema": {"type": "object", "properties": {"paths": {"type": "array", "items": {"type": "string"}}}, "required": ["paths"]}}
         ])
     }
 
@@ -869,7 +881,7 @@ pub mod mcp {
             "initialize" => json!({
                 "protocolVersion": msg.pointer("/params/protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18"),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "foxgit", "version": crate::update::VERSION}
+                "serverInfo": {"name": "foxlayers", "version": crate::update::VERSION}
             }),
             "ping" => json!({}),
             "tools/list" => json!({ "tools": tools() }),
@@ -1159,7 +1171,7 @@ mod tests {
     #[cfg(unix)]
     fn installs_a_link_and_never_overwrites_a_real_file() {
         let t = tempfile::tempdir().unwrap();
-        let exe = t.path().join("FoxGit");
+        let exe = t.path().join("FoxLayers");
         std::fs::write(&exe, "bin").unwrap();
         let dir = t.path().join("bin");
         let link = install_link(&exe, &dir).unwrap();
@@ -1185,7 +1197,7 @@ mod tests {
             }
         };
         let r = mcp::handle(&init, &call).unwrap();
-        assert_eq!(r["result"]["serverInfo"]["name"], "foxgit");
+        assert_eq!(r["result"]["serverInfo"]["name"], "foxlayers");
         assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
         assert!(mcp::handle(
             &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),

@@ -1,4 +1,4 @@
-//! GitHub inside FoxGit: pull requests (list, conversation, files, checks, review, merge, close,
+//! GitHub inside FoxLayers: pull requests (list, conversation, files, checks, review, merge, close,
 //! checkout, create) and issues (list, conversation, comment, close, hand to an AI agent), GitHub
 //! Actions (`actions.rs`), plus the CI checks of the commit selected in History.
 
@@ -325,7 +325,7 @@ pub struct Hub {
     ctx: egui::Context,
     notes: Vec<(String, bool)>,
     created: Option<PathBuf>,
-    /// Pull requests created from FoxGit: (repository, head branch, URL) — for ClickUp's
+    /// Pull requests created from FoxLayers: (repository, head branch, URL) — for ClickUp's
     /// comment on the tasks of that branch.
     opened_prs: Vec<(PathBuf, String, String)>,
     actions: actions::Actions,
@@ -1072,7 +1072,7 @@ impl Hub {
                     });
                 if let Some((k, _)) = f.stacked.as_ref().filter(|(_, b)| *b == f.base) {
                     ui.label(RichText::new(format!("stacked on #{k}")).small().color(p.accent_hover))
-                        .on_hover_text("This branch was built on that pull request's branch — merge it first; FoxGit can restack this one after");
+                        .on_hover_text("This branch was built on that pull request's branch — merge it first; FoxLayers can restack this one after");
                 }
                 ui.label(RichText::new("←").size(16.0).color(p.faint));
                 ui.label(RichText::new("compare:").color(p.subtext));
@@ -1778,7 +1778,7 @@ impl Hub {
                     ui.add_space((ui.available_height() * 0.2).max(20.0));
                     ui.label(RichText::new(egui::special_emojis::GITHUB.to_string()).size(40.0).color(p.text_strong));
                     ui.label(RichText::new("Pull requests & issues").size(20.0).strong().color(p.text_strong));
-                    ui.label(RichText::new("Pick one on the left — review, comment, check CI and merge without leaving FoxGit.").color(p.subtext));
+                    ui.label(RichText::new("Pick one on the left — review, comment, check CI and merge without leaving FoxLayers.").color(p.subtext));
                 });
             });
             return out;
@@ -2847,7 +2847,7 @@ pub fn checks_summary(ui: &mut egui::Ui, checks: &[Check]) -> Option<(u64, Optio
     open
 }
 
-/// Every check; a GitHub Actions one has **Open** (in FoxGit → its run is returned).
+/// Every check; a GitHub Actions one has **Open** (in FoxLayers → its run is returned).
 fn checks_list(ui: &mut egui::Ui, checks: &[Check]) -> Option<(u64, Option<u64>)> {
     let p = pal(ui);
     if checks.is_empty() {
@@ -2867,7 +2867,7 @@ fn checks_list(ui: &mut egui::Ui, checks: &[Check]) -> Option<(u64, Option<u64>)
                         if let Some(run) = actions::parse_run_url(u) {
                             if ui
                                 .link(RichText::new("Open").small())
-                                .on_hover_text("Jobs, steps and the log, in FoxGit")
+                                .on_hover_text("Jobs, steps and the log, in FoxLayers")
                                 .clicked()
                             {
                                 open = Some(run);

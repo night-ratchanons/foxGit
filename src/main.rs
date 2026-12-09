@@ -77,10 +77,14 @@ mod worktree;
 
 use eframe::egui;
 
-pub const APP_NAME: &str = "FoxGit";
+/// The product's name (window title, menus, messages).
+pub const APP_NAME: &str = "FoxLayers";
+/// The folder FoxLayers keeps its data in (saved state, agent worktrees, usage, hooks): still
+/// "FoxGit", the app's name before the rename, so chats, worktrees and settings carry on.
+pub const DATA_DIR: &str = "FoxGit";
 
 fn main() -> eframe::Result {
-    // Started by an agent's hook (`foxgit --agent-hook`)? Tell the running app and exit.
+    // Started by an agent's hook (`foxlayers --agent-hook`)? Tell the running app and exit.
     if let Some(code) = agents::hooks::client_main() {
         std::process::exit(code);
     }
@@ -88,7 +92,7 @@ fn main() -> eframe::Result {
     if let Some(code) = askpass::client_main() {
         std::process::exit(code);
     }
-    // `foxgit status`, `foxgit agent new …` … (cli.rs); otherwise the folders to open
+    // `foxlayers status`, `foxlayers agent new …` … (cli.rs); otherwise the folders to open
     let initial_repos = match cli::main() {
         cli::Outcome::Exit(code) => std::process::exit(code),
         cli::Outcome::Gui(paths) => paths,
@@ -114,7 +118,7 @@ fn main() -> eframe::Result {
         .with_min_inner_size([800.0, 500.0]);
     // Window / Dock / taskbar icon (eframe also sets the Dock icon on macOS).
     if let Ok(icon) =
-        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/foxgit-512.png"))
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/foxlayers-512.png"))
     {
         viewport = viewport.with_icon(icon);
     }
@@ -134,7 +138,8 @@ fn main() -> eframe::Result {
     };
 
     eframe::run_native(
-        APP_NAME,
+        // eframe keeps the saved state under this name: the data folder, not the display name
+        DATA_DIR,
         options,
         Box::new(move |cc| {
             let _ = instance::CTX.set(cc.egui_ctx.clone());
@@ -145,7 +150,7 @@ fn main() -> eframe::Result {
 
 /// Where a panic report is written (shown to the user on the next start).
 pub fn crash_log_path() -> Option<std::path::PathBuf> {
-    eframe::storage_dir(APP_NAME).map(|d| d.join("crash.log"))
+    eframe::storage_dir(DATA_DIR).map(|d| d.join("crash.log"))
 }
 
 fn install_crash_log() {
@@ -156,7 +161,7 @@ fn install_crash_log() {
                 let _ = std::fs::create_dir_all(dir);
             }
             let report = format!(
-                "FoxGit {} ({} {}) — {}\n{info}\n\n{}\n",
+                "FoxLayers {} ({} {}) — {}\n{info}\n\n{}\n",
                 update::VERSION,
                 std::env::consts::OS,
                 std::env::consts::ARCH,
@@ -174,7 +179,7 @@ fn install_crash_log() {
 fn migrate_storage() {
     let (Some(old), Some(new)) = (
         eframe::storage_dir("RustTree"),
-        eframe::storage_dir(APP_NAME),
+        eframe::storage_dir(DATA_DIR),
     ) else {
         return;
     };

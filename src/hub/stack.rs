@@ -341,7 +341,7 @@ pub(super) fn card(
                     Some(b.number),
                     retarget,
                     format!(
-                        "{}FoxGit drops the commits of #{} and replays {} onto {remote}/{default} \
+                        "{}FoxLayers drops the commits of #{} and replays {} onto {remote}/{default} \
                          (git rebase --update-refs), then force-pushes with --force-with-lease.",
                         if this.base.ref_name != default {
                             format!("#{} is pointed at {default}. ", this.number)
@@ -365,7 +365,7 @@ pub(super) fn card(
                     None,
                     None,
                     format!(
-                        "FoxGit replays {} onto {onto} (git rebase --update-refs), then \
+                        "FoxLayers replays {} onto {onto} (git rebase --update-refs), then \
                          force-pushes with --force-with-lease.",
                         "{members}"
                     ),

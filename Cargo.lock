@@ -1280,7 +1280,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "foxgit"
+name = "foxlayers"
 version = "0.2.0"
 dependencies = [
  "chrono",

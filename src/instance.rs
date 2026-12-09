@@ -1,4 +1,4 @@
-//! Single instance: a second `foxgit <path>` hands its folders to the running window (as new
+//! Single instance: a second `foxlayers <path>` hands its folders to the running window (as new
 //! tabs) and exits. The running app listens on a localhost port written, with a random token, to
 //! `<app data>/instance` (readable by the user only).
 
@@ -17,7 +17,7 @@ const MAGIC: &str = "FOXGIT1";
 pub static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
 
 pub fn lock_path() -> Option<PathBuf> {
-    eframe::storage_dir(crate::APP_NAME).map(|d| d.join("instance"))
+    eframe::storage_dir(crate::DATA_DIR).map(|d| d.join("instance"))
 }
 
 fn token() -> String {
@@ -37,7 +37,7 @@ fn token() -> String {
     s
 }
 
-/// Give `paths` to the FoxGit that is already running. `true` = it took them (exit now).
+/// Give `paths` to the FoxLayers that is already running. `true` = it took them (exit now).
 pub fn forward(lock: &Path, paths: &[String]) -> bool {
     let Ok(text) = std::fs::read_to_string(lock) else {
         return false;
@@ -68,7 +68,7 @@ pub fn forward(lock: &Path, paths: &[String]) -> bool {
 /// Why a CLI command couldn't be delivered.
 #[derive(Debug, PartialEq)]
 pub enum RequestError {
-    /// No FoxGit is listening (not started, or quit).
+    /// No FoxLayers is listening (not started, or quit).
     NotRunning,
     Failed(String),
 }
@@ -78,14 +78,14 @@ impl std::fmt::Display for RequestError {
         match self {
             RequestError::NotRunning => write!(
                 f,
-                "FoxGit isn't running — start it with `foxgit open <folder>`"
+                "FoxLayers isn't running — start it with `foxlayers open <folder>`"
             ),
             RequestError::Failed(e) => write!(f, "{e}"),
         }
     }
 }
 
-/// Send one command line (`cli::encode`) to the running FoxGit and return its answer line.
+/// Send one command line (`cli::encode`) to the running FoxLayers and return its answer line.
 pub fn request(lock: &Path, line: &str) -> Result<String, RequestError> {
     let text = std::fs::read_to_string(lock).map_err(|_| RequestError::NotRunning)?;
     let mut it = text.split_whitespace();
@@ -103,9 +103,11 @@ pub fn request(lock: &Path, line: &str) -> Result<String, RequestError> {
     let mut reply = String::new();
     match BufReader::new(s).read_line(&mut reply) {
         Ok(n) if n > 0 => Ok(reply.trim_end().to_string()),
-        // a wrong token (an old lock file of a FoxGit that's gone) closes the connection
+        // a wrong token (an old lock file of a FoxLayers that's gone) closes the connection
         Ok(_) => Err(RequestError::NotRunning),
-        Err(e) => Err(RequestError::Failed(format!("no answer from FoxGit: {e}"))),
+        Err(e) => Err(RequestError::Failed(format!(
+            "no answer from FoxLayers: {e}"
+        ))),
     }
 }
 
@@ -140,7 +142,7 @@ pub fn listen(lock: &Path) -> Option<Receiver<Vec<String>>> {
                 }
             }
             let mut conn = conn;
-            // a command from the `foxgit` CLI (`@{json}`, cli.rs): answered with one JSON line
+            // a command from the `foxlayers` CLI (`@{json}`, cli.rs): answered with one JSON line
             if let Some(req) = paths.first().and_then(|l| crate::cli::decode(l)) {
                 std::thread::spawn(move || {
                     let reply = crate::cli::answer(req);

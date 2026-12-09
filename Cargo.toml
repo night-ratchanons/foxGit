@@ -1,9 +1,9 @@
 [package]
-name = "foxgit"
+name = "foxlayers"
 version = "0.2.0"
 edition = "2021"
 rust-version = "1.95"
-description = "FoxGit — a fast, friendly Git client (Sourcetree-style) written in Rust"
+description = "FoxLayers — a workspace for AI agents with Git built in (Sourcetree-style), written in Rust"
 license = "MIT"
 readme = "README.md"
 keywords = ["git", "gui", "sourcetree", "version-control", "egui"]
@@ -51,20 +51,20 @@ winresource = "0.1"
 
 # `cargo deb` (used by the release workflow) — Debian / Ubuntu package
 [package.metadata.deb]
-name = "foxgit"
-maintainer = "FoxGit contributors"
-copyright = "2026, FoxGit contributors"
+name = "foxlayers"
+maintainer = "FoxLayers contributors"
+copyright = "2026, FoxLayers contributors"
 license-file = ["LICENSE", "0"]
-extended-description = "A fast, friendly Git client with a commit graph, hunk and line staging, branch folders, project tabs and GitHub sign-in."
+extended-description = "A workspace where AI agents work on your projects, each in its own branch, with a fast Git client built in: commit graph, hunk and line staging, GitHub pull requests, issues and CI."
 section = "devel"
 revision = ""
 priority = "optional"
 depends = "$auto, git"
 assets = [
-    ["target/release/foxgit", "usr/bin/", "755"],
-    ["packaging/linux/foxgit.desktop", "usr/share/applications/", "644"],
-    ["assets/icon/foxgit-256.png", "usr/share/icons/hicolor/256x256/apps/foxgit.png", "644"],
-    ["assets/icon/foxgit-512.png", "usr/share/icons/hicolor/512x512/apps/foxgit.png", "644"],
-    ["README.md", "usr/share/doc/foxgit/README.md", "644"],
-    ["THIRD-PARTY-LICENSES.txt", "usr/share/doc/foxgit/THIRD-PARTY-LICENSES.txt", "644"],
+    ["target/release/foxlayers", "usr/bin/", "755"],
+    ["packaging/linux/foxlayers.desktop", "usr/share/applications/", "644"],
+    ["assets/icon/foxlayers-256.png", "usr/share/icons/hicolor/256x256/apps/foxlayers.png", "644"],
+    ["assets/icon/foxlayers-512.png", "usr/share/icons/hicolor/512x512/apps/foxlayers.png", "644"],
+    ["README.md", "usr/share/doc/foxlayers/README.md", "644"],
+    ["THIRD-PARTY-LICENSES.txt", "usr/share/doc/foxlayers/THIRD-PARTY-LICENSES.txt", "644"],
 ]

@@ -6,6 +6,13 @@ into the GitHub Release notes.
 ## [Unreleased]
 
 ### New
+- **FoxGit is now FoxLayers.** A new name and a new icon — the fox resting on stacked layers,
+  on the deep green of the new look. The app is `FoxLayers.app` (Windows: FoxLayers, Linux:
+  `foxlayers`), the command-line tool is `foxlayers` (Settings → Command-line tool links `foxgit`
+  too, so scripts keep working), and every screen says FoxLayers. Nothing moves: your projects,
+  agent chats and their copies, settings, usage history and signed-in accounts carry on as they
+  were (the data folder and keychain entries keep their old names on purpose), and `.foxgit.yml`
+  team files and `FOXGIT_*` variables work as before.
 - **A new look (the FoxTrace look).** FoxGit is light by default now — white pages, a pale
   green-grey sidebar, deep green accents, cards with thin borders, coloured status chips — with
   the same navigation as before. The fonts are Inter, Noto Sans Thai (Thai text looks much

@@ -869,7 +869,7 @@ impl ClickUp {
             used.clone()
         };
         let remembered = if keys.is_empty() {
-            "Remembered until FoxGit quits".to_string()
+            "Remembered until FoxLayers quits".to_string()
         } else {
             format!(
                 "Remembered for {}",
@@ -1097,7 +1097,7 @@ impl ClickUp {
                                     .on_hover_text("Remember the project for the whole space (a list can still have its own)");
                             });
                             ui.label(
-                                RichText::new("FoxGit remembers it — change it in Settings → Integrations → ClickUp.")
+                                RichText::new("FoxLayers remembers it — change it in Settings → Integrations → ClickUp.")
                                     .small()
                                     .color(p.faint),
                             );
@@ -1164,7 +1164,7 @@ impl ClickUp {
                     if ui
                         .checkbox(&mut w.tick, "Tick finished checklist items")
                         .on_hover_text(format!(
-                            "The agent lists the checklist items it finished; FoxGit ticks those (exact matches only) · {remembered}"
+                            "The agent lists the checklist items it finished; FoxLayers ticks those (exact matches only) · {remembered}"
                         ))
                         .changed()
                     {
@@ -2229,7 +2229,7 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
         "detail" => c.selected = Some(first.id),
         "start" => {
             c.ticked = vec!["86c1a2b3e".into(), "86c1a2b3d".into(), "86c1a2b3f".into()];
-            // Sprint 12 → the first project; Bugs isn't mapped yet: FoxGit asks
+            // Sprint 12 → the first project; Bugs isn't mapped yet: FoxLayers asks
             if let Some((path, _)) = repos.first() {
                 c.cfg.set_list_repo(ListRepo {
                     list_id: "l1".into(),

@@ -24,7 +24,7 @@ pub fn staging_dir() -> PathBuf {
     if cfg!(test) {
         return std::env::temp_dir().join("foxgit-test-attachments");
     }
-    eframe::storage_dir(crate::APP_NAME)
+    eframe::storage_dir(crate::DATA_DIR)
         .unwrap_or_else(std::env::temp_dir)
         .join("attachments")
 }
@@ -107,7 +107,7 @@ pub fn exclude(worktree: &Path, patterns: &[&str]) {
     if !new.is_empty() && !new.ends_with('\n') {
         new.push('\n');
     }
-    new.push_str("# FoxGit agent files\n");
+    new.push_str("# FoxLayers agent files\n");
     for p in missing {
         new.push_str(p);
         new.push('\n');

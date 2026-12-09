@@ -2,7 +2,7 @@
 //! `GET /user`; Projects → Inbox → ClickUp lists the tasks assigned to you (workspace, space /
 //! list, status and text filters), with a checkbox per row. Ticked tasks go to an AI agent —
 //! **one by one** in one chat (the others become its Steps) or **side by side** (a chat each) —
-//! in the repository their ClickUp List is mapped to. FoxGit writes back what you allowed when
+//! in the repository their ClickUp List is mapped to. FoxLayers writes back what you allowed when
 //! starting: the status (e.g. "in progress"), the checklist items the agent says it finished
 //! (its ```` ```clickup-done ```` block), a short comment when done and the PR link.
 //!
@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 pub use work::{Call, Link, Prepared};
 
 pub const API: &str = "https://api.clickup.com/api/v2";
+// keeps the app's old name (FoxGit), so saved tokens still load after the rename
 const KEYCHAIN_SERVICE: &str = "FoxGit ClickUp";
 const KEYCHAIN_USER: &str = "api-token";
 /// ClickUp → avatar → Settings → Apps → API Token.
@@ -962,7 +963,7 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
         .http_status_as_error(false)
-        .user_agent("FoxGit")
+        .user_agent("FoxLayers")
         .build()
         .into()
 }
@@ -1185,7 +1186,7 @@ pub struct Mention {
 }
 
 /// ClickUp references in `text`: `CU-<id>` (ClickUp's GitHub style, any task), custom ids with
-/// a known prefix (`DEV-12`), and `#<id>` only for task ids FoxGit has seen (so `#12` issue
+/// a known prefix (`DEV-12`), and `#<id>` only for task ids FoxLayers has seen (so `#12` issue
 /// numbers and colours stay alone). Each once, in order.
 pub fn find_ids(
     text: &str,

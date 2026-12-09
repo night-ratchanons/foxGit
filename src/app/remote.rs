@@ -1,4 +1,4 @@
-//! Work that comes from outside the window: answers to the `foxgit` command-line tool
+//! Work that comes from outside the window: answers to the `foxlayers` command-line tool
 //! (`cli.rs` — requests arrive from the single-instance listener and are answered between
 //! frames, from `logic()`), Linear's "Ask an agent" (`linear.rs`), and ClickUp's Ask an agent /
 //! Start plus its write-back plumbing (`clickup.rs`).
@@ -81,7 +81,10 @@ impl FoxGitApp {
             None if self.open_repo_quiet(repo) => self.active,
             None => {
                 self.notify(
-                    format!("{} isn't a git repository FoxGit can open", repo.display()),
+                    format!(
+                        "{} isn't a git repository FoxLayers can open",
+                        repo.display()
+                    ),
                     false,
                 );
                 return None;
@@ -223,7 +226,7 @@ impl FoxGitApp {
     /// Open (or switch to) the repository's tab and bring the window forward.
     fn cli_tab(&mut self, repo: &str, ctx: &egui::Context) -> Result<usize, String> {
         if !self.open_repo_quiet(Path::new(repo)) {
-            return Err(format!("{repo} isn't a git repository FoxGit can open"));
+            return Err(format!("{repo} isn't a git repository FoxLayers can open"));
         }
         let i = self.active;
         self.select_tab(i);

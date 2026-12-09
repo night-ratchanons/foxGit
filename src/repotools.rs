@@ -51,7 +51,7 @@ pub fn snapshot(path: &Path) -> Snapshot {
 
 /// Things the views ask for that need the app (open a tab) or this module's windows.
 pub enum ToolAction {
-    /// Open a folder as a FoxGit tab (a submodule).
+    /// Open a folder as a FoxLayers tab (a submodule).
     OpenRepo(PathBuf),
     Show(ToolWindow),
 }

@@ -119,7 +119,7 @@ impl Profile {
                 }
             })
             .collect();
-        eframe::storage_dir(crate::APP_NAME)
+        eframe::storage_dir(crate::DATA_DIR)
             .unwrap_or_else(std::env::temp_dir)
             .join("profiles")
             .join(format!(

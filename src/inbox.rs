@@ -43,7 +43,7 @@ pub struct Item {
 }
 
 pub enum Event {
-    /// Show it in FoxGit (the repository is a saved project).
+    /// Show it in FoxLayers (the repository is a saved project).
     Open {
         repo: String,
         number: u64,
@@ -481,7 +481,7 @@ fn row(ui: &mut egui::Ui, i: &Item, local: bool) -> Option<Event> {
     let resp = match tip {
         Some(t) => resp.on_hover_text(t),
         None => resp.on_hover_text(if local {
-            "Open in FoxGit"
+            "Open in FoxLayers"
         } else {
             "Open on GitHub (right-click to clone)"
         }),
@@ -498,7 +498,7 @@ fn row(ui: &mut egui::Ui, i: &Item, local: bool) -> Option<Event> {
         }
     }
     resp.context_menu(|ui| {
-        if local && ui.button("Open in FoxGit").clicked() {
+        if local && ui.button("Open in FoxLayers").clicked() {
             out = Some(Event::Open {
                 repo: i.repo.clone(),
                 number: i.number,

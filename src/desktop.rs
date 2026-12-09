@@ -186,7 +186,7 @@ pub fn notify(title: &str, body: &str) {
                 "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
                  $t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
                  $x = $t.GetElementsByTagName('text'); $x.Item(0).AppendChild($t.CreateTextNode('{}')) > $null; $x.Item(1).AppendChild($t.CreateTextNode('{}')) > $null; \
-                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('FoxGit').Show([Windows.UI.Notifications.ToastNotification]::new($t))",
+                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('FoxLayers').Show([Windows.UI.Notifications.ToastNotification]::new($t))",
                 q(&title),
                 q(&body)
             );
@@ -200,7 +200,7 @@ pub fn notify(title: &str, body: &str) {
             c.stdout(Stdio::null()).stderr(Stdio::null()).status()
         } else {
             Command::new("notify-send")
-                .args(["-a", "FoxGit", &title, &body])
+                .args(["-a", "FoxLayers", &title, &body])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()

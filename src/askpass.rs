@@ -2,7 +2,7 @@
 //!
 //! When git or ssh needs a username, password, token or key passphrase, it runs the program in
 //! `GIT_ASKPASS` / `SSH_ASKPASS` with the prompt as its argument and reads the answer from stdout.
-//! We point both at our own executable. Started that way, FoxGit does not open a window: it
+//! We point both at our own executable. Started that way, FoxLayers does not open a window: it
 //! connects to the running app over a localhost socket (protected by a random token), the app
 //! shows a dialog, and the answer is printed back to git.
 

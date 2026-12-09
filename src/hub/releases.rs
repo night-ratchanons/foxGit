@@ -448,7 +448,7 @@ impl Releases {
                     );
                     ui.label(
                         RichText::new(
-                            "Pick a release on the left, or ✚ New release — FoxGit suggests the \
+                            "Pick a release on the left, or ✚ New release — FoxLayers suggests the \
                              version and writes the notes.",
                         )
                         .color(p.subtext),

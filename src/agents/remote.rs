@@ -1,4 +1,4 @@
-//! Agent chats for the `foxgit` CLI (`cli.rs`, answered in `app/remote.rs`): start one without
+//! Agent chats for the `foxlayers` CLI (`cli.rs`, answered in `app/remote.rs`): start one without
 //! the New chat dialog, list them as JSON.
 
 use super::{AgentKind, Agents, NewTask, StartMode, Status};

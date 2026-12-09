@@ -146,7 +146,7 @@ impl FoxGitApp {
             v.extend(file_items(&path, self.shell.files(&path)));
         }
         v.push(Item::new(
-            "FoxGit",
+            "FoxLayers",
             "Dashboard — all projects and agents",
             Cmd::Dashboard,
         ));
@@ -154,10 +154,10 @@ impl FoxGitApp {
             Item::new("ClickUp", "ClickUp tasks", Cmd::ClickUp)
                 .hint("tick tasks and hand them to an agent"),
         );
-        v.push(Item::new("FoxGit", "Projects…", Cmd::Projects));
-        v.push(Item::new("FoxGit", "Settings…", Cmd::Settings));
+        v.push(Item::new("FoxLayers", "Projects…", Cmd::Projects));
+        v.push(Item::new("FoxLayers", "Settings…", Cmd::Settings));
         v.push(Item::new(
-            "FoxGit",
+            "FoxLayers",
             if self.dark {
                 "Light theme"
             } else {

@@ -198,7 +198,7 @@ pub fn diff_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>
                         }
                         if ui
                             .button("Edit")
-                            .on_hover_text("Quick edit inside FoxGit")
+                            .on_hover_text("Quick edit inside FoxLayers")
                             .clicked()
                         {
                             match crate::editor::EditState::open(&tab.path, path) {

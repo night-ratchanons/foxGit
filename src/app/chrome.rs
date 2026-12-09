@@ -725,7 +725,7 @@ impl FoxGitApp {
         let ctx = ui.ctx().clone();
         let mut events = Vec::new();
         let full = ui.max_rect();
-        // the app's logo at the top: the FoxGit menu (open, clone, projects, theme, updates)
+        // the app's logo at the top: the FoxLayers menu (open, clone, projects, theme, updates)
         const LOGO_H: f32 = 60.0;
         let logo_slot = egui::Rect::from_min_size(
             pos2(full.left() + nav::RAIL_W / 2.0 - 20.0, full.top() + 12.0),
@@ -751,12 +751,12 @@ impl FoxGitApp {
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand)
             })
             .inner
-            .on_hover_text("FoxGit menu — open, clone, projects, theme, updates");
+            .on_hover_text("FoxLayers menu — open, clone, projects, theme, updates");
         egui::Popup::menu(&fox).show(|ui| self.repo_menu(ui, actions));
         if self.nav.rail_wide {
             let p = theme::pal(ui);
             let g = ui.painter().layout_job(theme::weighted_job(
-                "FoxGit",
+                "FoxLayers",
                 16.0,
                 theme::BOLD,
                 p.text_strong,
@@ -1798,7 +1798,7 @@ impl FoxGitApp {
                 "fetched {}",
                 model::ago(now - at.elapsed().as_secs() as i64, now)
             ),
-            None => "not fetched since FoxGit started".into(),
+            None => "not fetched since FoxLayers started".into(),
         };
         let commits = |n: usize| {
             if n == 1 {
@@ -2117,7 +2117,7 @@ impl FoxGitApp {
             self.bw_toolbar(ui, actions);
             ui.add_space(6.0);
             if look::button(ui, "term", "", Kind::Secondary, false, true)
-                .on_hover_text("Git console: every command FoxGit runs, and your own")
+                .on_hover_text("Git console: every command FoxLayers runs, and your own")
                 .clicked()
             {
                 self.show_log = !self.show_log;

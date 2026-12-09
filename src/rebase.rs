@@ -1,6 +1,6 @@
 //! Interactive rebase (History → right-click a commit → Interactive rebase…): the commits after
 //! it, oldest first, each picked / reworded / squashed / fixed up / dropped and reordered, then
-//! `Op::RebaseInteractive` runs a real `git rebase -i` with FoxGit's todo (`sequence.editor`
+//! `Op::RebaseInteractive` runs a real `git rebase -i` with FoxLayers's todo (`sequence.editor`
 //! copies it in). A new message is set with an `exec git commit --amend -F` after the commit's
 //! group, so it is exactly what was typed. Conflicts stop like any rebase (Continue / Abort).
 

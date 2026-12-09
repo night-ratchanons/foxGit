@@ -1,13 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- FoxGit app icon. A fox face whose eyes are commit nodes joined by a merge line. -->
+  <!-- FoxLayers app icon. A fox (its eyes are commit nodes joined by a merge line) resting on
+       stacked layers, on the deep green of the FoxTrace look. -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2B3366"/>
-      <stop offset="1" stop-color="#11152A"/>
+      <stop offset="0" stop-color="#2F7F63"/>
+      <stop offset="1" stop-color="#123A2D"/>
     </linearGradient>
-    <radialGradient id="glow" cx="512" cy="470" r="420" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#5A6CFF" stop-opacity="0.32"/>
-      <stop offset="1" stop-color="#5A6CFF" stop-opacity="0"/>
+    <radialGradient id="glow" cx="512" cy="420" r="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#9BE7C4" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#9BE7C4" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="fur" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#FFB054"/>
@@ -19,11 +20,26 @@
       <stop offset="1" stop-color="#F2DECB"/>
     </linearGradient>
     <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.24"/>
       <stop offset="0.35" stop-color="#FFFFFF" stop-opacity="0"/>
     </linearGradient>
+    <linearGradient id="l1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E9FFF5"/>
+      <stop offset="1" stop-color="#B6EBD3"/>
+    </linearGradient>
+    <linearGradient id="l2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8FDDBB"/>
+      <stop offset="1" stop-color="#5FC09A"/>
+    </linearGradient>
+    <linearGradient id="l3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4FA985"/>
+      <stop offset="1" stop-color="#3A8A6B"/>
+    </linearGradient>
     <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
-      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000" flood-opacity="0.38"/>
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#06180F" flood-opacity="0.40"/>
+    </filter>
+    <filter id="soft" x="-20%" y="-30%" width="140%" height="180%">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#06180F" flood-opacity="0.30"/>
     </filter>
     <filter id="blur" x="-10%" y="-10%" width="120%" height="125%">
       <feGaussianBlur stdDeviation="12"/>
@@ -36,7 +52,16 @@
   <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#glow)"/>
   <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
 
-  <g filter="url(#shadow)">
+  <!-- layers: three stacked plates, the fox rests on the top one -->
+  <g filter="url(#soft)">
+    <path fill="url(#l3)" d="M 512 694 L 796 790 Q 812 796 796 802 L 512 898 L 228 802 Q 212 796 228 790 Z"/>
+    <path fill="url(#l2)" d="M 512 650 L 796 746 Q 812 752 796 758 L 512 854 L 228 758 Q 212 752 228 746 Z"/>
+    <path fill="url(#l1)" d="M 512 606 L 796 702 Q 812 708 796 714 L 512 810 L 228 714 Q 212 708 228 702 Z"/>
+  </g>
+
+  <!-- the fox -->
+  <g transform="translate(512 168) scale(0.74) translate(-512 -236)">
+    <g filter="url(#shadow)">
     <!-- head -->
     <path fill="url(#fur)" d="
       M 292 236
@@ -76,5 +101,6 @@
     <circle cx="620" cy="532" r="40" fill="#FFF7EE"/>
     <circle cx="620" cy="532" r="25" fill="#1D1B2F"/>
     <circle cx="629" cy="523" r="7" fill="#FFFFFF"/>
+  </g>
   </g>
 </svg>

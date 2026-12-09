@@ -101,7 +101,7 @@ pub struct SubInfo {
 }
 
 impl SubInfo {
-    /// The folder exists and holds a repository FoxGit can open.
+    /// The folder exists and holds a repository FoxLayers can open.
     pub fn initialized(&self) -> bool {
         !matches!(
             self.state,
@@ -711,7 +711,7 @@ fn sub_diff_ui(
                         let folder = tab.path.join(&d.path);
                         if ui
                             .add_enabled(d.initialized, egui::Button::new("Open submodule"))
-                            .on_hover_text("Open the submodule as a FoxGit tab")
+                            .on_hover_text("Open the submodule as a FoxLayers tab")
                             .on_disabled_hover_text("Not checked out — Update first")
                             .clicked()
                         {

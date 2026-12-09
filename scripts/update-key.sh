@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Create the key that signs FoxGit releases for automatic updates. Run it once, ever.
+# Create the key that signs FoxLayers releases for automatic updates. Run it once, ever.
 #
 #   scripts/update-key.sh [secret-key-file]     (default ~/.foxgit-release/update.key)
 #
 # Needs minisign (macOS: brew install minisign · Ubuntu: sudo apt install minisign).
-# - packaging/update-key.pub  public key: commit it. build.rs compiles it into FoxGit, which then
+# - packaging/update-key.pub  public key: commit it. build.rs compiles it into FoxLayers, which then
 #                             installs only updates whose SHA256SUMS.txt is signed by this key.
 # - the secret key            keep it private and backed up; never commit it. The release
 #                             workflow signs with the copy in the UPDATE_SIGNING_KEY secret.

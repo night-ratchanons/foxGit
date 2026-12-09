@@ -552,7 +552,7 @@ impl GitHub {
                     );
                     ui.label(
                         RichText::new(
-                            "Paste a personal access token. FoxGit uses it for push · pull · fetch \
+                            "Paste a personal access token. FoxLayers uses it for push · pull · fetch \
                              over HTTPS and to list the repositories you can clone.",
                         )
                         .weak(),

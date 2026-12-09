@@ -5,7 +5,7 @@
 //!
 //! No OS daemon: `Agents::poll` (called from the app's `logic()`) calls [`tick`], which starts
 //! what is due and follows the runs (max runtime, "discard when nothing changed", history).
-//! A run missed while FoxGit was closed starts once at the next start (if the automation says
+//! A run missed while FoxLayers was closed starts once at the next start (if the automation says
 //! so). The schedule parser and the next-run calculator are pure and DST-safe (local time via
 //! chrono), unit-tested with a made-up time zone that has a DST switch.
 
@@ -326,7 +326,7 @@ pub struct Automation {
     pub discard_unchanged: bool,
     /// Plan mode: the agent reads and reports, it doesn't edit files.
     pub read_only: bool,
-    /// A run missed while FoxGit was closed starts once at the next start.
+    /// A run missed while FoxLayers was closed starts once at the next start.
     pub catch_up: bool,
     /// Stop a run after this many minutes (0 = no limit).
     pub max_minutes: u32,
@@ -457,7 +457,7 @@ pub struct Automations {
     pub list: Vec<Automation>,
     /// Open projects (path, name) for the repository picker (set by the app).
     pub repos: Vec<(PathBuf, String)>,
-    /// The first scheduler pass since FoxGit started (missed runs are decided there).
+    /// The first scheduler pass since FoxLayers started (missed runs are decided there).
     ticked: bool,
     /// Discarding runs that changed nothing: (chat, result of `git worktree remove`).
     cleaning: Vec<(u64, Receiver<Result<(), String>>)>,
@@ -519,7 +519,7 @@ pub(super) fn tick_at(
         }
         au.anchor = now_s;
         if first && !au.catch_up {
-            continue; // missed while FoxGit was closed, and it shouldn't catch up
+            continue; // missed while FoxLayers was closed, and it shouldn't catch up
         }
         if au.running() {
             continue; // the last run is still going: skip this one
@@ -892,7 +892,7 @@ pub(super) fn page(a: &mut Agents, ui: &mut egui::Ui, repo: &Path) {
                 });
             });
             ui.label(
-                RichText::new("Agent runs on a schedule. Each run is a normal chat in its own copy of the repository — review, merge or discard it like any other. FoxGit has to be running (a run missed while it was closed starts at the next start).")
+                RichText::new("Agent runs on a schedule. Each run is a normal chat in its own copy of the repository — review, merge or discard it like any other. FoxLayers has to be running (a run missed while it was closed starts at the next start).")
                     .small()
                     .color(p.subtext),
             );
@@ -1378,7 +1378,7 @@ fn editor_ui(
                 ui.add_enabled(!a.read_only, egui::Checkbox::new(&mut a.auto_test, "Auto-test: run the workspace's test command after each turn"));
                 ui.add_enabled(!a.read_only, egui::Checkbox::new(&mut a.auto_pr, "Open a draft pull request when it's done (GitHub)"));
                 ui.checkbox(&mut a.discard_unchanged, "Discard the run when it changed nothing (its answer stays in the history)");
-                ui.checkbox(&mut a.catch_up, "Run once at start when a run was missed while FoxGit was closed");
+                ui.checkbox(&mut a.catch_up, "Run once at start when a run was missed while FoxLayers was closed");
                 ui.horizontal(|ui| {
                     ui.label("Stop a run after");
                     ui.add(egui::DragValue::new(&mut a.max_minutes).range(0..=1440).suffix(" min"));
@@ -1923,7 +1923,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Done."}'"#
         let wt_root = tempfile::tempdir().unwrap();
         let mut a = agents_in(wt_root.path());
         let now = Local::now();
-        let old = now.timestamp() - 3 * 86400; // FoxGit was closed for three days
+        let old = now.timestamp() - 3 * 86400; // FoxLayers was closed for three days
         for (id, catch_up) in [(1, false), (2, true)] {
             a.auto.list.push(Automation {
                 id,

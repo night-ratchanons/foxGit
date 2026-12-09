@@ -1,7 +1,7 @@
 //! Undo: the HEAD reflog read as what happened ("Commit “Fix login”", "Switch from main to
 //! feature", "Rebase", "Reset" …), **Undo** for the newest one and **Move here** for any point
 //! (`reset --keep`, which refuses to overwrite uncommitted changes; a commit is undone with
-//! `reset --soft`, so its changes stay staged), and branches FoxGit deleted (`git branch <name>
+//! `reset --soft`, so its changes stay staged), and branches FoxLayers deleted (`git branch <name>
 //! <tip>`). libgit2 reads only; `describe` / `plan` are pure and unit-tested.
 
 use crate::git::Op;
@@ -145,7 +145,7 @@ pub fn plan(entries: &[Entry], head: Oid, pushed: impl Fn(Oid) -> bool) -> Optio
             .iter()
             .take_while(|x| rebasing(&x.message) || x.message.starts_with("commit"))
             .position(|x| rebasing(&x.message) && x.message.contains("(start)"))?;
-        // FoxGit's Absorb: fixup commits (`absorb:` entry), then this rebase → back to before
+        // FoxLayers's Absorb: fixup commits (`absorb:` entry), then this rebase → back to before
         // both, the absorbed changes staged again
         if let Some(a) = entries
             .get(start + 1)

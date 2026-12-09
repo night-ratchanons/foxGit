@@ -1,4 +1,4 @@
-//! A real "Needs you": the agents tell FoxGit themselves when they wait for you.
+//! A real "Needs you": the agents tell FoxLayers themselves when they wait for you.
 //!
 //! - Claude Code gets an extra settings file (`claude --settings <file>`, which *adds* to the
 //!   user's own settings — hooks from all sources run) with hooks for `UserPromptSubmit`
@@ -6,7 +6,7 @@
 //! - Codex's interface gets `-c notify=[…]` (its turn-complete program); a `notify` the user
 //!   already has in `config.toml` is chained, not lost.
 //!
-//! Each hook runs our own executable as `foxgit --agent-hook` (handled in `main` before any
+//! Each hook runs our own executable as `foxlayers --agent-hook` (handled in `main` before any
 //! window opens, like the askpass helper): it reads the hook JSON (stdin for Claude, the last
 //! argument for Codex) and hands it to the running app over a localhost socket guarded by a
 //! random token. Port, token and chat id come from the agent's environment (`FOXGIT_HOOK_*`,
@@ -120,7 +120,7 @@ pub fn claude_settings(exe: &Path) -> String {
 }
 
 /// `notify = [...]` of a Codex config.toml (top level only). `Err` = there is one but it
-/// couldn't be read (then FoxGit leaves Codex's notify alone).
+/// couldn't be read (then FoxLayers leaves Codex's notify alone).
 pub fn parse_notify(toml: &str) -> Result<Option<Vec<String>>, ()> {
     for line in toml.lines() {
         let l = line.trim();
@@ -248,7 +248,7 @@ pub fn start(ctx: &eframe::egui::Context) {
         return;
     };
     let tok = token();
-    let settings = eframe::storage_dir(crate::APP_NAME).and_then(|d| {
+    let settings = eframe::storage_dir(crate::DATA_DIR).and_then(|d| {
         let dir = d.join("hooks");
         std::fs::create_dir_all(&dir).ok()?;
         let path = dir.join("claude-settings.json");
@@ -360,7 +360,7 @@ fn take_events() -> Vec<Event> {
 // The helper process
 // ---------------------------------------------------------------------------
 
-/// Started as `foxgit --agent-hook [task] [-- user notify argv…] [json]`? Forward the event to
+/// Started as `foxlayers --agent-hook [task] [-- user notify argv…] [json]`? Forward the event to
 /// the app and return the exit code (always 0: a hook must never break the agent). `None` for
 /// a normal start.
 pub fn client_main() -> Option<i32> {

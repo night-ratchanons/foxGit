@@ -164,7 +164,7 @@ pub const MEDIUM: f32 = 500.0;
 pub const SEMIBOLD: f32 = 600.0;
 pub const BOLD: f32 = 700.0;
 
-/// Put FoxGit's fonts in front of egui's (which stay as fallbacks for symbols / emoji, then the
+/// Put FoxLayers's fonts in front of egui's (which stay as fallbacks for symbols / emoji, then the
 /// system's for other scripts).
 pub fn install_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontFamily, FontInsert, FontPriority, InsertFontFamily};
