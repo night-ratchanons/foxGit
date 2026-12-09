@@ -248,6 +248,20 @@ impl Jump {
     }
 }
 
+/// Where a shortcut goes in the current project, given the last place shown there: Git →
+/// Changes, Search → Search, AI / GitHub / Tasks → the last place of that group, else its first
+/// item. `None` = Home.
+pub fn jump_target(j: Jump, last: Option<Item>) -> Option<Item> {
+    Some(match j {
+        Jump::Home => return None,
+        Jump::Search => Item::Search,
+        Jump::Group(Group::Git) => Item::Changes,
+        Jump::Group(g) => last
+            .filter(|x| x.group() == g)
+            .unwrap_or_else(|| Item::first_of(g)),
+    })
+}
+
 /// Ctrl+Shift shortcuts belong to a focused text field or terminal on Linux / Windows (copy and
 /// paste in a terminal, for one); ⌘⇧ on macOS never does.
 pub fn shell_keys_allowed(mac: bool, focused: bool) -> bool {
@@ -783,6 +797,35 @@ mod tests {
         assert!(shell_keys_allowed(false, false));
         let keys: Vec<char> = Jump::ALL.iter().map(|j| j.key()).collect();
         assert_eq!(keys, ['H', 'A', 'G', 'U', 'F', 'I']);
+    }
+
+    #[test]
+    fn shortcuts_route_to_a_place() {
+        assert_eq!(jump_target(Jump::Home, Some(Item::Changes)), None);
+        assert_eq!(
+            jump_target(Jump::Group(Group::Git), Some(Item::History)),
+            Some(Item::Changes),
+            "Git always opens on Changes"
+        );
+        assert_eq!(
+            jump_target(Jump::Group(Group::Ai), Some(Item::Chat(4))),
+            Some(Item::Chat(4)),
+            "back to the chat you were in"
+        );
+        assert_eq!(
+            jump_target(Jump::Group(Group::Ai), Some(Item::Pulls)),
+            Some(Item::Board),
+            "another group's place: the group's first item"
+        );
+        assert_eq!(
+            jump_target(Jump::Group(Group::GitHub), Some(Item::Ci)),
+            Some(Item::Ci)
+        );
+        assert_eq!(jump_target(Jump::Search, None), Some(Item::Search));
+        assert_eq!(
+            jump_target(Jump::Group(Group::Tasks), None),
+            Some(Item::Tasks)
+        );
     }
 
     #[test]

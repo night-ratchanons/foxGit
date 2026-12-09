@@ -208,16 +208,10 @@ impl FoxGitApp {
         }
         let i = self.active;
         let key = self.tabs[i].path.display().to_string();
-        let item = match j {
-            Jump::Search => Item::Search,
-            Jump::Group(Group::Git) => Item::Changes,
-            Jump::Group(g) => match self.nav.get(&key).last.filter(|x| x.group() == g) {
-                Some(x) => x,
-                None => Item::first_of(g),
-            },
-            Jump::Home => unreachable!(),
-        };
-        self.go(Place::Project(i, item), ctx);
+        match nm::jump_target(j, self.nav.get(&key).last) {
+            Some(item) => self.go(Place::Project(i, item), ctx),
+            None => self.go(Place::Home(HomeItem::Overview), ctx),
+        }
     }
 
     /// A project just opened: back where it was last time.
@@ -1022,8 +1016,9 @@ impl FoxGitApp {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(4.0);
                 for g in Group::ALL {
-                    // the selected place's group is always open
-                    let open = state.is_open(g) || item.group() == g;
+                    // going somewhere opens its group (`NavSaved::visit`); folding it by hand
+                    // keeps the place and shows the group's summary
+                    let open = state.is_open(g);
                     self.menu_group(ui, ws, i, item, g, open, actions, ev);
                 }
                 ui.add_space(10.0);
@@ -1091,12 +1086,7 @@ impl FoxGitApp {
         let r = nav::group_header(ui, g.icon(), g.label(), open, &summary);
         let r = r.on_hover_text(if open { "Fold" } else { "Unfold" });
         if r.clicked() {
-            if open && item.group() == g {
-                // the selected place's group can't fold away under it: fold the others
-                ev.push(MenuEv::Toggle(g));
-            } else {
-                ev.push(MenuEv::Toggle(g));
-            }
+            ev.push(MenuEv::Toggle(g));
         }
         if !open {
             return;
@@ -1528,9 +1518,27 @@ impl FoxGitApp {
             ui.close();
         }
         ui.separator();
+        if ui
+            .button(format!(
+                "New chat here   ({})",
+                shell::new_workspace_shortcut()
+            ))
+            .clicked()
+        {
+            let p = path.clone();
+            self.new_workspace(Some(p));
+            ui.close();
+        }
         ui.menu_button("Repository", |ui| self.repo_menu(ui, actions));
         if ui.button("Refresh   (F5)").clicked() {
             actions.push(Action::Refresh);
+            ui.close();
+        }
+        if ui
+            .button(format!("Settings…   ({})", theme::shortcut(",")))
+            .clicked()
+        {
+            self.settings.open = true;
             ui.close();
         }
         if ui.button("Fold the menu to icons").clicked() {
@@ -1552,12 +1560,13 @@ impl FoxGitApp {
     fn branch_popup(&mut self, ui: &mut egui::Ui, i: usize, actions: &mut Vec<Action>) {
         let p = theme::pal(ui);
         ui.set_min_width(260.0);
+        ui.set_max_width(300.0);
         let id = egui::Id::unique("nav_branch_filter");
         let r = ui.add(
             egui::TextEdit::singleline(&mut self.navui.branch_filter)
                 .id(id)
                 .hint_text("⌕  Filter branches")
-                .desired_width(f32::INFINITY),
+                .desired_width(280.0),
         );
         if !r.has_focus() && ui.input(|i| i.pointer.any_pressed()).eq(&false) {
             r.request_focus();
@@ -1567,6 +1576,7 @@ impl FoxGitApp {
         let mut pick = None;
         egui::ScrollArea::vertical()
             .max_height(320.0)
+            .max_width(300.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for b in t
@@ -2141,6 +2151,15 @@ impl FoxGitApp {
             }
             "home" => self.go(Place::Home(HomeItem::Overview), ctx),
             "board" => self.go(Place::Home(HomeItem::Board), ctx),
+            "branch" | "menu" => {
+                self.go(Place::Project(i, Item::Changes), ctx);
+                let id = if arg == "branch" {
+                    "nav_header_branch"
+                } else {
+                    "nav_header_name"
+                };
+                egui::Popup::open_id(ctx, egui::Id::unique(id).with("popup"));
+            }
             "needs" => self.go(Place::Home(HomeItem::NeedsYou), ctx),
             _ => {
                 if let Some(id) = mine.first() {
