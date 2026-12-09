@@ -1132,6 +1132,8 @@ struct Bar {
     model: Option<String>,
     /// Remember the repository for the whole space (the "which project?" question).
     whole_space: bool,
+    /// Its height last frame (the list leaves room for it).
+    height: f32,
 }
 
 pub struct ClickUp {

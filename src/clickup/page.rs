@@ -120,7 +120,12 @@ impl ClickUp {
         ui.add_space(6.0);
         let visible = self.visible();
         let ticked = self.ticked_tasks();
-        let bar_h = if ticked.is_empty() { 0.0 } else { 178.0 };
+        // room for the start bar (its height last frame: the project question makes it taller)
+        let bar_h = if ticked.is_empty() {
+            0.0
+        } else {
+            self.bar.height.max(150.0) + 8.0
+        };
         self.list_ui(ui, &visible, bar_h);
         if !ticked.is_empty() {
             ui.add_space(8.0);
@@ -509,7 +514,7 @@ impl ClickUp {
         };
         let (mapped, unmapped) = self.repos_of(ticked, repos);
         let mut start: Option<bool> = None;
-        egui::Frame::new()
+        let frame = egui::Frame::new()
             .fill(p.raised)
             .stroke(egui::Stroke::new(1.0, p.border))
             .corner_radius(8.0)
@@ -762,6 +767,7 @@ impl ClickUp {
                     }
                 });
             });
+        self.bar.height = frame.response.rect.height();
         if let (Some(one_by_one), Some(kind)) = (start, self.bar.kind) {
             let model = self.bar.model.clone().unwrap_or_default();
             self.start(one_by_one, kind, model, mapped);
