@@ -177,41 +177,58 @@ impl ShellState {
 /// The jump bar in the middle of the top bar: looks like a search field, opens the palette.
 pub fn jump_bar(ui: &mut egui::Ui, width: f32) -> egui::Response {
     let p = pal(ui);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 27.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
     let painter = ui.painter();
     let hover = resp.hovered();
     painter.rect(
         rect,
-        8.0,
-        if hover { p.surface0 } else { p.mantle },
+        10.0,
+        if hover { p.raised } else { p.stripe },
         Stroke::new(1.0, if hover { p.border_strong } else { p.border }),
         egui::StrokeKind::Inside,
     );
-    let font = FontId::proportional(12.5);
-    let key = jump_shortcut();
-    let kg = painter.layout_no_wrap(key, FontId::monospace(11.0), p.faint);
-    let kw = kg.size().x;
-    painter.galley(
-        pos2(
-            rect.right() - 10.0 - kw,
-            rect.center().y - kg.size().y / 2.0,
-        ),
-        kg,
+    crate::icons::paint(
+        painter,
+        "search",
+        pos2(rect.left() + 18.0, rect.center().y),
+        15.0,
         p.faint,
     );
-    let text = if width > 380.0 {
-        "⌕  Search files, chats, tasks and commands in every project"
-    } else if width > 240.0 {
-        "⌕  Files, chats, tasks, commands…"
+    // the shortcut in a small key cap
+    let key = jump_shortcut();
+    let kg = painter.layout_no_wrap(key, FontId::proportional(11.0), p.subtext);
+    let kr = Rect::from_min_size(
+        pos2(
+            rect.right() - 10.0 - kg.size().x - 10.0,
+            rect.center().y - 10.0,
+        ),
+        vec2(kg.size().x + 10.0, 20.0),
+    );
+    painter.rect(
+        kr,
+        5.0,
+        p.raised,
+        Stroke::new(1.0, p.border),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(
+        pos2(kr.left() + 5.0, kr.center().y - kg.size().y / 2.0),
+        kg,
+        p.subtext,
+    );
+    let text = if width > 340.0 {
+        "Search files, chats, tasks and commands"
+    } else if width > 230.0 {
+        "Files, chats, tasks, commands…"
     } else {
-        "⌕  Go to…"
+        "Go to…"
     };
-    let clip = Rect::from_min_max(rect.min, pos2(rect.right() - kw - 16.0, rect.bottom()));
+    let clip = Rect::from_min_max(rect.min, pos2(kr.left() - 6.0, rect.bottom()));
     painter.with_clip_rect(clip).text(
-        pos2(rect.left() + 10.0, rect.center().y),
+        pos2(rect.left() + 34.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         text,
-        font,
+        FontId::proportional(13.0),
         if hover { p.subtext } else { p.faint },
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)

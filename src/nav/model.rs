@@ -37,14 +37,14 @@ impl Group {
         }
     }
 
-    /// Icon before the label ("✦" is painted — the font has no glyph for it).
+    /// Icon before the label (a line icon of `icons.rs`).
     pub fn icon(self) -> &'static str {
         match self {
-            Group::Ai => "✦",
-            Group::Git => crate::theme::BRANCH,
-            Group::GitHub => "◎",
-            Group::Code => "⟨⟩",
-            Group::Tasks => "☑",
+            Group::Ai => "spark",
+            Group::Git => "branch",
+            Group::GitHub => "pr",
+            Group::Code => "code",
+            Group::Tasks => "tasks",
         }
     }
 }
@@ -100,19 +100,19 @@ impl Item {
 
     pub fn icon(self) -> &'static str {
         match self {
-            Item::Chat(_) => "✦",
-            Item::Board => "▦",
-            Item::Automations => "⏱",
-            Item::Changes => "±",
-            Item::History => "◷",
-            Item::Pulls => "⇄",
-            Item::Issues => "◉",
-            Item::Actions => "▶",
-            Item::Releases => "🏷",
-            Item::Ci => "✓",
-            Item::Files => "🗂",
-            Item::Search => "⌕",
-            Item::Tasks => "☑",
+            Item::Chat(_) => "spark",
+            Item::Board => "board",
+            Item::Automations => "timer",
+            Item::Changes => "changes",
+            Item::History => "history",
+            Item::Pulls => "pr",
+            Item::Issues => "gh",
+            Item::Actions => "play",
+            Item::Releases => "tag",
+            Item::Ci => "ccheck",
+            Item::Files => "folder",
+            Item::Search => "search",
+            Item::Tasks => "tasks",
         }
     }
 
@@ -160,15 +160,15 @@ impl HomeItem {
 
     pub fn icon(self) -> &'static str {
         match self {
-            HomeItem::Overview => "⌂",
-            HomeItem::NeedsYou => "!",
-            HomeItem::Working => "●",
-            HomeItem::Ready => "✓",
-            HomeItem::ClickUp => "☑",
-            HomeItem::Linear => "◇",
-            HomeItem::GitHubInbox => "◎",
-            HomeItem::Automations => "⏱",
-            HomeItem::Board => "▦",
+            HomeItem::Overview => "pulse",
+            HomeItem::NeedsYou => "alert",
+            HomeItem::Working => "spark",
+            HomeItem::Ready => "ccheck",
+            HomeItem::ClickUp => "tasks",
+            HomeItem::Linear => "linear",
+            HomeItem::GitHubInbox => "inbox",
+            HomeItem::Automations => "timer",
+            HomeItem::Board => "board",
         }
     }
 

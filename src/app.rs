@@ -583,6 +583,10 @@ struct Saved {
     #[serde(default)]
     projects: Vec<Project>,
     dark: Option<bool>,
+    /// The look the saved theme was picked in (1 = the FoxTrace look: light by default — older
+    /// saves switch to it once).
+    #[serde(default)]
+    look: u32,
     #[serde(default)]
     auto_fetch_min: Option<u32>,
     /// Commit / push guard (secrets, big files); on unless turned off.
@@ -677,6 +681,8 @@ enum FetchMsg {
 }
 
 // Kept from the RustTree days so saved state carries over after the rename.
+/// See `Saved::look`.
+const LOOK: u32 = 1;
 const STORAGE_KEY: &str = "rusttree_state";
 
 // ---------------------------------------------------------------------------
@@ -810,7 +816,12 @@ impl FoxGitApp {
             .and_then(|s| eframe::get_value(s, STORAGE_KEY))
             .unwrap_or_default();
         let (job_tx, job_rx) = channel();
-        let dark = saved.dark.unwrap_or(true);
+        let dark = if saved.look < LOOK {
+            false
+        } else {
+            saved.dark.unwrap_or(false)
+        };
+        crate::theme::install_fonts(&cc.egui_ctx);
         agents::custom::set(saved.custom_agents.clone());
         agents::hooks::start(&cc.egui_ctx); // before the chats get their environment
         std::thread::spawn(agents::attach::prune_staging);
@@ -4459,21 +4470,13 @@ impl eframe::App for FoxGitApp {
                 .show(ui, |ui| self.tab_strip_ui(ui, &ctx));
         }
 
-        // title bar: 🦊 · project › group › item · ⌘K jump bar · usage
+        // level 1: the project rail (full height, the logo on top)
         let place = self.place(&ctx);
-        egui::Panel::top("topbar")
-            .exact_size(38.0)
-            .frame(egui::Frame::new().fill(p.crust))
-            .show(ui, |ui| self.title_bar(ui, &ws, place, &mut actions));
-
-        self.git_missing_banner(ui);
-
-        // level 1: the project rail
         egui::Panel::left("nav_rail")
             .resizable(false)
             .exact_size(crate::nav::rail_width(self.nav.rail_wide))
             .frame(egui::Frame::new().fill(p.rail))
-            .show(ui, |ui| self.rail_ui(ui, &ws, place));
+            .show(ui, |ui| self.rail_ui(ui, &ws, place, &mut actions));
 
         // connected GitHub logins, for the "GitHub account" menu on remotes in the menu
         let logins = self.github.logins();
@@ -4496,6 +4499,14 @@ impl eframe::App for FoxGitApp {
                 .frame(egui::Frame::new().fill(p.mantle))
                 .show(ui, |ui| self.menu_ui(ui, &ws, place, &mut actions));
         }
+
+        // the top bar over the page: project › group › item · ⌘K jump bar · what's going on
+        let place = self.place(&ctx);
+        egui::Panel::top("topbar")
+            .exact_size(54.0)
+            .frame(egui::Frame::new().fill(p.base))
+            .show(ui, |ui| self.title_bar(ui, &ws, place, &mut actions));
+        self.git_missing_banner(ui);
 
         // level 3: what the menu picked
         let place = self.place(&ctx);
@@ -4593,6 +4604,7 @@ impl eframe::App for FoxGitApp {
             recent: Vec::new(),
             projects: self.projects.clone(),
             dark: Some(self.dark),
+            look: LOOK,
             auto_fetch_min: Some(self.auto_fetch_min),
             guard: Some(self.guard_on),
             protected_branches: Some(self.protected_branches.clone()),

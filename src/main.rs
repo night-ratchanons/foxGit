@@ -34,6 +34,7 @@ mod highlight;
 mod histfilter;
 mod home;
 mod hub;
+mod icons;
 mod imagediff;
 mod inbox;
 mod instance;

@@ -63,76 +63,78 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 
 pub const DARK: Palette = Palette {
     dark: true,
-    crust: rgb(12, 14, 19),
-    rail: rgb(8, 10, 14),
-    mantle: rgb(17, 20, 27),
-    base: rgb(22, 26, 34),
-    raised: rgb(28, 33, 43),
-    surface0: rgb(32, 37, 48),
-    surface1: rgb(40, 47, 61),
-    surface2: rgb(51, 59, 77),
-    border: rgb(35, 41, 53),
-    border_strong: rgb(55, 64, 82),
-    input: rgb(14, 17, 23),
+    crust: rgb(12, 15, 14),
+    rail: rgb(8, 11, 10),
+    mantle: rgb(16, 20, 19),
+    base: rgb(21, 26, 24),
+    raised: rgb(27, 33, 31),
+    surface0: rgb(31, 38, 35),
+    surface1: rgb(39, 47, 44),
+    surface2: rgb(50, 60, 56),
+    border: rgb(35, 43, 40),
+    border_strong: rgb(55, 66, 62),
+    input: rgb(13, 17, 16),
 
-    text_strong: rgb(240, 243, 248),
-    text: rgb(206, 212, 224),
-    subtext: rgb(143, 152, 170),
-    faint: rgb(98, 107, 125),
+    text_strong: rgb(238, 244, 241),
+    text: rgb(206, 215, 211),
+    subtext: rgb(142, 155, 149),
+    faint: rgb(98, 111, 105),
 
-    accent: rgb(86, 136, 255),
-    accent_hover: rgb(116, 158, 255),
+    // FoxTrace green
+    accent: rgb(62, 150, 117),
+    accent_hover: rgb(112, 196, 160),
     on_accent: rgb(255, 255, 255),
-    selection: rgb(33, 52, 92),
-    sel_text: rgb(240, 244, 255),
-    hover: rgb(30, 35, 46),
-    stripe: rgb(25, 29, 38),
+    selection: rgb(29, 60, 49),
+    sel_text: rgb(226, 245, 236),
+    hover: rgb(29, 36, 33),
+    stripe: rgb(24, 29, 27),
 
-    green: rgb(74, 203, 134),
-    red: rgb(240, 98, 107),
-    yellow: rgb(242, 196, 90),
-    orange: rgb(245, 158, 75),
-    purple: rgb(167, 139, 250),
-    pink: rgb(244, 114, 182),
-    teal: rgb(60, 198, 192),
-    blue: rgb(96, 165, 250),
+    green: rgb(84, 200, 140),
+    red: rgb(240, 102, 104),
+    yellow: rgb(236, 190, 92),
+    orange: rgb(240, 155, 80),
+    purple: rgb(170, 145, 245),
+    pink: rgb(240, 120, 180),
+    teal: rgb(64, 196, 186),
+    blue: rgb(104, 160, 245),
 };
 
+/// The FoxTrace look: white pages, a pale green-grey sidebar, deep green accents.
 pub const LIGHT: Palette = Palette {
     dark: false,
-    crust: rgb(226, 230, 237),
-    rail: rgb(217, 222, 231),
-    mantle: rgb(241, 243, 247),
-    base: rgb(252, 252, 254),
+    crust: rgb(255, 255, 255),
+    rail: rgb(241, 244, 241),
+    mantle: rgb(248, 250, 248),
+    base: rgb(255, 255, 255),
     raised: rgb(255, 255, 255),
-    surface0: rgb(234, 237, 242),
-    surface1: rgb(222, 227, 235),
-    surface2: rgb(207, 214, 225),
-    border: rgb(220, 224, 232),
-    border_strong: rgb(194, 201, 213),
+    surface0: rgb(244, 246, 244),
+    surface1: rgb(235, 240, 236),
+    surface2: rgb(221, 228, 223),
+    border: rgb(228, 232, 228),
+    border_strong: rgb(210, 217, 211),
     input: rgb(255, 255, 255),
 
-    text_strong: rgb(16, 19, 26),
-    text: rgb(40, 45, 56),
-    subtext: rgb(96, 104, 120),
-    faint: rgb(140, 147, 161),
+    text_strong: rgb(18, 26, 22),
+    text: rgb(38, 49, 44),
+    subtext: rgb(93, 104, 98),
+    faint: rgb(141, 151, 145),
 
-    accent: rgb(37, 99, 235),
-    accent_hover: rgb(59, 118, 245),
+    accent: rgb(45, 106, 85),
+    accent_hover: rgb(36, 90, 72),
     on_accent: rgb(255, 255, 255),
-    selection: rgb(214, 227, 255),
-    sel_text: rgb(18, 40, 100),
-    hover: rgb(238, 241, 246),
-    stripe: rgb(246, 247, 250),
+    selection: rgb(228, 240, 233),
+    sel_text: rgb(28, 80, 63),
+    hover: rgb(240, 243, 240),
+    stripe: rgb(249, 250, 249),
 
-    green: rgb(22, 150, 90),
-    red: rgb(214, 58, 70),
-    yellow: rgb(180, 130, 10),
-    orange: rgb(210, 115, 25),
-    purple: rgb(124, 92, 230),
-    pink: rgb(214, 64, 140),
-    teal: rgb(15, 145, 145),
-    blue: rgb(37, 99, 235),
+    green: rgb(40, 132, 89),
+    red: rgb(194, 65, 58),
+    yellow: rgb(165, 101, 15),
+    orange: rgb(192, 104, 28),
+    purple: rgb(118, 88, 200),
+    pink: rgb(192, 62, 128),
+    teal: rgb(18, 128, 122),
+    blue: rgb(44, 95, 184),
 };
 
 pub fn palette(dark: bool) -> &'static Palette {
@@ -153,6 +155,148 @@ pub fn alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
+// ---------------------------------------------------------------------------
+// Fonts: Inter (Latin), Noto Sans Thai, JetBrains Mono — variable fonts, so text can ask for any
+// weight (`RichText::variation("wght", …)` / `TextFormat::coords`) instead of faux bold.
+// ---------------------------------------------------------------------------
+
+#[allow(dead_code)] // for the page headers (next step of the new look)
+pub const MEDIUM: f32 = 500.0;
+pub const SEMIBOLD: f32 = 600.0;
+pub const BOLD: f32 = 700.0;
+
+/// Put FoxGit's fonts in front of egui's (which stay as fallbacks for symbols / emoji, then the
+/// system's for other scripts).
+pub fn install_fonts(ctx: &egui::Context) {
+    use egui::{FontData, FontFamily, FontInsert, FontPriority, InsertFontFamily};
+    let fam = |family, priority| InsertFontFamily { family, priority };
+    // Thai first, then Inter in front of it: Latin from Inter, Thai from Noto Sans Thai
+    ctx.add_font(FontInsert::new(
+        "NotoSansThai",
+        FontData::from_static(include_bytes!("../assets/fonts/NotoSansThai.ttf")),
+        vec![
+            fam(FontFamily::Proportional, FontPriority::Highest),
+            fam(FontFamily::Monospace, FontPriority::Lowest),
+        ],
+    ));
+    // Inter without its "⎇" (the Alt key there): egui's icon font draws the branch we mean
+    let inter = include_bytes!("../assets/fonts/Inter.ttf");
+    ctx.add_font(FontInsert::new(
+        "Inter",
+        FontData::from_owned(without_chars(inter, &['⎇'])),
+        vec![fam(FontFamily::Proportional, FontPriority::Highest)],
+    ));
+    ctx.add_font(FontInsert::new(
+        "JetBrainsMono",
+        FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMono.ttf")),
+        vec![fam(FontFamily::Monospace, FontPriority::Highest)],
+    ));
+}
+
+/// A copy of the font file `font` whose character map sends `chars` to glyph 0, so egui takes
+/// them from the next font. Only single-character entries of format 4 / 12 subtables are changed
+/// (the usual shape for symbols); anything it doesn't understand is left alone.
+pub fn without_chars(font: &[u8], chars: &[char]) -> Vec<u8> {
+    let mut d = font.to_vec();
+    let u16_at = |d: &[u8], i: usize| d.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+    let u32_at = |d: &[u8], i: usize| {
+        d.get(i..i + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let Some(n_tables) = u16_at(&d, 4) else {
+        return d;
+    };
+    let cmap = (0..n_tables as usize).find_map(|t| {
+        let rec = 12 + 16 * t;
+        (d.get(rec..rec + 4)? == b"cmap").then(|| u32_at(&d, rec + 8))?
+    });
+    let Some(cmap) = cmap.map(|o| o as usize) else {
+        return d;
+    };
+    let n_sub = u16_at(&d, cmap + 2).unwrap_or(0) as usize;
+    let mut done: Vec<usize> = Vec::new();
+    for k in 0..n_sub {
+        let Some(off) = u32_at(&d, cmap + 4 + 8 * k + 4) else {
+            continue;
+        };
+        let st = cmap + off as usize;
+        if done.contains(&st) {
+            continue;
+        }
+        done.push(st);
+        match u16_at(&d, st) {
+            Some(4) => {
+                let segx2 = u16_at(&d, st + 6).unwrap_or(0) as usize;
+                let (ends, starts) = (st + 14, st + 16 + segx2);
+                let (deltas, ranges) = (st + 16 + 2 * segx2, st + 16 + 3 * segx2);
+                for seg in 0..segx2 / 2 {
+                    let (Some(a), Some(b), Some(r)) = (
+                        u16_at(&d, starts + 2 * seg),
+                        u16_at(&d, ends + 2 * seg),
+                        u16_at(&d, ranges + 2 * seg),
+                    ) else {
+                        break;
+                    };
+                    for &c in chars {
+                        let c = c as u32;
+                        if a as u32 != c || b as u32 != c {
+                            continue;
+                        }
+                        let at = if r == 0 {
+                            // glyph = c + delta: make it 0
+                            deltas + 2 * seg
+                        } else {
+                            // glyph from glyphIdArray (offset relative to this idRangeOffset)
+                            ranges + 2 * seg + r as usize
+                        };
+                        let v = if r == 0 {
+                            0u16.wrapping_sub(c as u16)
+                        } else {
+                            0
+                        };
+                        if let Some(slot) = d.get_mut(at..at + 2) {
+                            slot.copy_from_slice(&v.to_be_bytes());
+                        }
+                    }
+                }
+            }
+            Some(12) => {
+                let groups = u32_at(&d, st + 12).unwrap_or(0) as usize;
+                for g in 0..groups {
+                    let at = st + 16 + 12 * g;
+                    let (Some(a), Some(b)) = (u32_at(&d, at), u32_at(&d, at + 4)) else {
+                        break;
+                    };
+                    if chars.iter().any(|&c| a == c as u32 && b == c as u32) {
+                        if let Some(slot) = d.get_mut(at + 8..at + 12) {
+                            slot.copy_from_slice(&0u32.to_be_bytes());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    d
+}
+
+/// Text at a weight (400 regular … 700 bold).
+#[allow(dead_code)] // for the page headers (next step of the new look)
+pub fn weight(text: impl Into<String>, size: f32, weight: f32) -> egui::RichText {
+    egui::RichText::new(text)
+        .size(size)
+        .variation("wght", weight)
+}
+
+/// One run of proportional text at a weight, for painters.
+pub fn weighted_job(text: &str, size: f32, weight: f32, color: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let mut f = egui::TextFormat::simple(FontId::proportional(size), color);
+    f.coords.push("wght", weight);
+    job.append(text, 0.0, f);
+    job
+}
+
 /// Install both themes and pick the active one. The app's own choice wins over the OS
 /// appearance (egui would otherwise follow the system theme and drop our dark style).
 pub fn apply(ctx: &egui::Context, dark: bool) {
@@ -171,10 +315,10 @@ fn style(p: &Palette) -> egui::Style {
         ..Default::default()
     };
     s.text_styles = [
-        (TextStyle::Small, FontId::proportional(10.5)),
+        (TextStyle::Small, FontId::proportional(11.0)),
         (TextStyle::Body, FontId::proportional(13.0)),
         (TextStyle::Button, FontId::proportional(13.0)),
-        (TextStyle::Heading, FontId::proportional(19.0)),
+        (TextStyle::Heading, FontId::proportional(20.0)),
         (TextStyle::Monospace, FontId::monospace(12.5)),
     ]
     .into();
@@ -197,7 +341,7 @@ fn visuals(p: &Palette) -> Visuals {
     } else {
         Visuals::light()
     };
-    let r6 = CornerRadius::same(6);
+    let r6 = CornerRadius::same(8);
 
     v.panel_fill = p.base;
     v.window_fill = p.raised;
@@ -263,7 +407,29 @@ fn visuals(p: &Palette) -> Visuals {
     w.open.bg_stroke = Stroke::new(1.0, p.border_strong);
     w.open.fg_stroke = Stroke::new(1.0, p.text_strong);
     w.open.corner_radius = r6;
+    if !p.dark {
+        // the FoxTrace look: white buttons and boxes with a thin border, pale green hover
+        w.inactive.weak_bg_fill = p.raised;
+        w.inactive.bg_fill = p.input;
+        w.inactive.bg_stroke = Stroke::new(1.0, p.border_strong);
+        w.hovered.weak_bg_fill = p.hover;
+        w.hovered.bg_fill = p.input;
+        w.hovered.bg_stroke = Stroke::new(1.0, theme_green_edge(p));
+        w.active.weak_bg_fill = p.selection;
+        w.active.bg_fill = p.selection;
+        w.open.weak_bg_fill = p.hover;
+        v.window_stroke = Stroke::new(1.0, p.border);
+    }
     v
+}
+
+/// A green-tinted border (hovered fields and buttons, tinted cards).
+fn theme_green_edge(p: &Palette) -> Color32 {
+    if p.dark {
+        alpha(p.accent, 0.5)
+    } else {
+        rgb(190, 214, 200)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -285,6 +451,28 @@ pub fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Res
         .stroke(Stroke::NONE)
         .min_size(egui::vec2(0.0, 28.0));
     ui.add_enabled(enabled, btn)
+}
+
+/// A rounded status chip: ● text, tinted with `color` (FoxTrace's "● staging").
+pub fn status_chip(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    let font = FontId::proportional(11.5);
+    let mut job = egui::text::LayoutJob::default();
+    let mut f = egui::TextFormat::simple(font, color);
+    f.coords.push("wght", SEMIBOLD);
+    job.append(text, 0.0, f);
+    let g = ui.painter().layout_job(job);
+    let size = egui::vec2(g.size().x + 30.0, 26.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let fill = alpha(color, if resp.hovered() { 0.20 } else { 0.12 });
+    ui.painter().rect_filled(rect, 13.0, fill);
+    ui.painter()
+        .circle_filled(egui::pos2(rect.left() + 12.0, rect.center().y), 3.5, color);
+    ui.painter().galley(
+        egui::pos2(rect.left() + 20.0, rect.center().y - g.size().y / 2.0),
+        g,
+        color,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Width of a count pill for `text`.
@@ -492,5 +680,64 @@ pub fn shortcut(key: &str) -> String {
     }
 }
 
-/// Branch glyph that exists in egui's bundled icon font (U+2442 "⑂" does not render on macOS).
+/// Branch glyph from egui's icon font (U+2442 "⑂" does not render on macOS). Inter draws "⎇"
+/// as the keyboard's Alt key, so `install_fonts` hides Inter's (`without_chars`).
 pub const BRANCH: &str = "⎇";
+
+#[cfg(test)]
+mod font_tests {
+    use super::without_chars;
+
+    /// Glyph id of `c` in the first format 4 subtable (enough for these checks).
+    fn glyph(font: &[u8], c: char) -> u16 {
+        let u16_at = |i: usize| u16::from_be_bytes([font[i], font[i + 1]]);
+        let u32_at =
+            |i: usize| u32::from_be_bytes([font[i], font[i + 1], font[i + 2], font[i + 3]]);
+        let n = u16_at(4) as usize;
+        let cmap = (0..n)
+            .find(|t| &font[12 + 16 * t..16 + 16 * t] == b"cmap")
+            .map(|t| u32_at(12 + 16 * t + 8) as usize)
+            .unwrap();
+        let st = (0..u16_at(cmap + 2) as usize)
+            .map(|k| cmap + u32_at(cmap + 4 + 8 * k + 4) as usize)
+            .find(|&st| u16_at(st) == 4)
+            .unwrap();
+        let segx2 = u16_at(st + 6) as usize;
+        let c = c as u32;
+        for seg in 0..segx2 / 2 {
+            let end = u16_at(st + 14 + 2 * seg) as u32;
+            let start = u16_at(st + 16 + segx2 + 2 * seg) as u32;
+            if start <= c && c <= end {
+                let delta = u16_at(st + 16 + 2 * segx2 + 2 * seg);
+                let ro_at = st + 16 + 3 * segx2 + 2 * seg;
+                let ro = u16_at(ro_at) as usize;
+                return if ro == 0 {
+                    (c as u16).wrapping_add(delta)
+                } else {
+                    let g = u16_at(ro_at + ro + 2 * (c - start) as usize);
+                    if g == 0 {
+                        0
+                    } else {
+                        g.wrapping_add(delta)
+                    }
+                };
+            }
+        }
+        0
+    }
+
+    #[test]
+    fn inter_loses_only_the_hidden_characters() {
+        let inter = include_bytes!("../assets/fonts/Inter.ttf");
+        assert_ne!(glyph(inter, '⎇'), 0, "Inter has its own ⎇");
+        let patched = without_chars(inter, &['⎇']);
+        assert_eq!(glyph(&patched, '⎇'), 0);
+        for c in ['A', 'z', '0', '·', '…', '→', '€'] {
+            assert_eq!(glyph(&patched, c), glyph(inter, c), "{c} must stay");
+            assert_ne!(glyph(&patched, c), 0, "{c}");
+        }
+        assert_eq!(patched.len(), inter.len());
+        // not a font: unchanged
+        assert_eq!(without_chars(b"nope", &['a']), b"nope");
+    }
+}

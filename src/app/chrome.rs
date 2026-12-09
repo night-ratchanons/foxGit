@@ -406,59 +406,37 @@ impl FoxGitApp {
         ui: &mut egui::Ui,
         ws: &[Ws],
         place: Place,
-        actions: &mut Vec<Action>,
+        _actions: &mut Vec<Action>,
     ) {
         let p = theme::pal(ui);
         let full = ui.max_rect();
-        // 🦊 centred over the rail
-        let fox_rect = egui::Rect::from_center_size(
-            pos2(full.left() + nav::RAIL_W / 2.0, full.center().y),
-            vec2(30.0, 28.0),
-        );
         let ctx = ui.ctx().clone();
-        let logo = self.shell.logo(&ctx);
-        let fox = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(fox_rect), |ui| match logo {
-                Some(id) => ui.add(
-                    egui::Button::image(egui::Image::new((id, vec2(18.0, 18.0))))
-                        .fill(egui::Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE)
-                        .min_size(vec2(30.0, 28.0)),
-                ),
-                None => theme::ghost_button(ui, "☰", "", 0, false),
-            })
-            .inner
-            .on_hover_text("FoxGit menu — open, clone, projects, theme, updates");
-        egui::Popup::menu(&fox).show(|ui| self.repo_menu(ui, actions));
-        let mut left_end = full.left() + nav::rail_width(self.nav.rail_wide);
-        let mut right_start = full.right();
-        let crumb_rect = egui::Rect::from_min_max(
-            pos2(
-                full.left() + nav::rail_width(self.nav.rail_wide) + 12.0,
-                full.top(),
-            ),
-            pos2(full.center().x - 120.0, full.bottom()),
-        );
+        // left: project › group › item
+        let mut left_end = full.left();
         ui.scope_builder(
             egui::UiBuilder::new()
-                .max_rect(crumb_rect)
+                .max_rect(egui::Rect::from_min_max(
+                    pos2(full.left() + 26.0, full.top()),
+                    pos2(full.center().x + 80.0, full.bottom()),
+                ))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = 7.0;
                 self.crumb(ui, ws, place);
                 left_end = ui.min_rect().right();
             },
         );
+        // right: the jump bar, then what's going on (agents working, a job, an update, usage)
         let right_rect = egui::Rect::from_min_max(
-            pos2(full.center().x, full.top()),
-            pos2(full.right() - 12.0, full.bottom()),
+            pos2(left_end + 16.0, full.top()),
+            pos2(full.right() - 18.0, full.bottom()),
         );
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(right_rect)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.spacing_mut().item_spacing.x = 10.0;
                 self.usage.chip(ui);
                 if let Some((v, page)) = self
                     .update
@@ -469,10 +447,10 @@ impl FoxGitApp {
                     let (label, hover) = update_button_text(&self.updater.stage, &v, &install);
                     let btn =
                         egui::Button::new(RichText::new(label).small().strong().color(p.on_accent))
-                            .fill(p.green)
+                            .fill(p.accent)
                             .stroke(Stroke::NONE)
-                            .corner_radius(8.0)
-                            .min_size(vec2(0.0, 24.0));
+                            .corner_radius(13.0)
+                            .min_size(vec2(0.0, 26.0));
                     let resp = ui.add(btn);
                     let resp = if hover.is_empty() {
                         resp
@@ -495,30 +473,24 @@ impl FoxGitApp {
                     } else {
                         r.clone()
                     };
-                    ui.add(egui::Spinner::new().size(12.0));
                     ui.label(RichText::new(short).small().color(p.subtext))
                         .on_hover_text(r);
+                    ui.add(egui::Spinner::new().size(12.0));
                 }
-                right_start = ui.min_rect().left();
+                let working = ws.iter().filter(|w| w.group == ChatGroup::Working).count();
+                if working > 0
+                    && theme::status_chip(ui, &format!("{working} working"), p.green)
+                        .on_hover_text("Agent chats working now — open the list")
+                        .clicked()
+                {
+                    self.go(Place::Home(HomeItem::Working), &ctx);
+                }
+                let w = (ui.available_width() - 4.0).min(380.0);
+                if w > 150.0 && shell::jump_bar(ui, w).clicked() {
+                    self.open_palette(&ctx);
+                }
             },
         );
-        // the jump bar, centred in the window when there's room
-        let room = right_start - left_end - 24.0;
-        if room > 120.0 {
-            let w = room.min(440.0);
-            let x = (full.center().x - w / 2.0)
-                .max(left_end + 12.0)
-                .min(right_start - 12.0 - w);
-            let rect = egui::Rect::from_min_size(pos2(x, full.center().y - 13.5), vec2(w, 27.0));
-            let r = ui
-                .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    shell::jump_bar(ui, w)
-                })
-                .inner;
-            if r.clicked() {
-                self.open_palette(&ctx);
-            }
-        }
     }
 
     /// `project › group › item` — the project opens the switcher, the group its first item.
@@ -701,7 +673,13 @@ impl FoxGitApp {
 
     // ------------------------------------------------------------------ level 1: the rail
 
-    pub(super) fn rail_ui(&mut self, ui: &mut egui::Ui, ws: &[Ws], place: Place) {
+    pub(super) fn rail_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        ws: &[Ws],
+        place: Place,
+        actions: &mut Vec<Action>,
+    ) {
         let colors = self.tab_colors();
         let names: Vec<String> = self.tabs.iter().map(|t| t.name.clone()).collect();
         let marks = nm::distinct_initials(&names);
@@ -749,9 +727,57 @@ impl FoxGitApp {
         let ctx = ui.ctx().clone();
         let mut events = Vec::new();
         let full = ui.max_rect();
+        // the app's logo at the top: the FoxGit menu (open, clone, projects, theme, updates)
+        const LOGO_H: f32 = 60.0;
+        let logo_slot = egui::Rect::from_min_size(
+            pos2(full.left() + nav::RAIL_W / 2.0 - 20.0, full.top() + 12.0),
+            vec2(40.0, 40.0),
+        );
+        let logo = self.shell.logo(&ctx);
+        let fox = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(logo_slot), |ui| {
+                let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), egui::Sense::click());
+                if let Some(id) = logo {
+                    egui::Image::new((id, vec2(40.0, 40.0)))
+                        .corner_radius(11.0)
+                        .paint_at(ui, rect);
+                }
+                if resp.hovered() {
+                    ui.painter().rect_stroke(
+                        rect.expand(2.0),
+                        13.0,
+                        Stroke::new(2.0, theme::pal(ui).accent),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            })
+            .inner
+            .on_hover_text("FoxGit menu — open, clone, projects, theme, updates");
+        egui::Popup::menu(&fox).show(|ui| self.repo_menu(ui, actions));
+        if self.nav.rail_wide {
+            let p = theme::pal(ui);
+            let g = ui.painter().layout_job(theme::weighted_job(
+                "FoxGit",
+                16.0,
+                theme::BOLD,
+                p.text_strong,
+            ));
+            ui.painter().galley(
+                pos2(
+                    logo_slot.right() + 12.0,
+                    logo_slot.center().y - g.size().y / 2.0,
+                ),
+                g,
+                p.text_strong,
+            );
+        }
         // the projects scroll when there are many; the bottom icons stay
         let bottom_h = 32.0 * 2.0 + 36.0 + 24.0;
-        let top = egui::Rect::from_min_max(full.min, pos2(full.right(), full.bottom() - bottom_h));
+        let top = egui::Rect::from_min_max(
+            pos2(full.left(), full.top() + LOGO_H),
+            pos2(full.right(), full.bottom() - bottom_h),
+        );
         ui.scope_builder(egui::UiBuilder::new().max_rect(top), |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("nav_rail_scroll")
@@ -810,7 +836,7 @@ impl FoxGitApp {
                 if nav::rail_icon(
                     ui,
                     "settings",
-                    "⚙",
+                    "sliders",
                     wide.then_some(settings_label.as_str()),
                     0,
                     self.settings.open,
@@ -827,7 +853,7 @@ impl FoxGitApp {
                 let bell = nav::rail_icon(
                     ui,
                     "bell",
-                    "🔔",
+                    "bell",
                     wide.then_some("Notifications"),
                     reviews + self.shell.unread,
                     open,
@@ -1013,12 +1039,14 @@ impl FoxGitApp {
         };
         let name = t.name.clone();
         let initials = nm::initials(&name);
+        let sub = tilde(&t.path);
         let hr = nav::header(
             ui,
             &nav::Header {
                 initials: &initials,
                 color,
                 name: &name,
+                sub: &sub,
                 branch: &branch,
                 ahead,
                 behind,
@@ -1048,18 +1076,22 @@ impl FoxGitApp {
                 ui.add(egui::Label::new(RichText::new(e).small().color(p.red)).truncate());
             });
         }
+        let (dot, status, fetched) = self.sync_status(i);
         egui::ScrollArea::vertical()
             .id_salt("nav_menu_scroll")
             .auto_shrink(false)
+            .max_height((ui.available_height() - 54.0).max(80.0))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add_space(6.0);
+                ui.add_space(4.0);
+                nav::caps_heading(ui, "Project");
                 // one group open at a time — the page's; the others are a line with a summary
                 for g in Group::ALL {
                     self.menu_group(ui, ws, i, item, g, actions, ev);
                 }
                 ui.add_space(10.0);
             });
+        nav::menu_footer(ui, dot, &status, &fetched);
     }
 
     /// A group of the project menu: its header, and when it's the page's group its items under
@@ -1656,12 +1688,15 @@ impl FoxGitApp {
     /// board.
     fn home_menu(&mut self, ui: &mut egui::Ui, ws: &[Ws], place: Place, ev: &mut Vec<MenuEv>) {
         let p = theme::pal(ui);
-        nav::home_header(ui);
+        let n = self.tabs.len();
+        nav::home_header(ui, &format!("every project · {n} open"));
         let on = |h: HomeItem| place == Place::Home(h);
         let c = model::counts(ws);
+        let working = ws.iter().filter(|w| w.group == ChatGroup::Working).count();
         egui::ScrollArea::vertical()
             .id_salt("nav_home_scroll")
             .auto_shrink(false)
+            .max_height((ui.available_height() - 54.0).max(80.0))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(4.0);
@@ -1730,7 +1765,7 @@ impl FoxGitApp {
                     );
                 }
                 nav::caps_heading(ui, "More");
-                if nav::item(ui, "◔", "AI usage", Right::None, false, 0.0)
+                if nav::item(ui, "gauge", "AI usage", Right::None, false, 0.0)
                     .on_hover_text("Tokens, cost and plan limits of your agents")
                     .clicked()
                 {
@@ -1740,6 +1775,64 @@ impl FoxGitApp {
                 row(ui, HomeItem::Board, Right::None, ev);
                 ui.add_space(10.0);
             });
+        let (dot, text) = match working {
+            0 => (p.faint, "No agent is working".to_string()),
+            1 => (p.green, "1 agent is working".to_string()),
+            n => (p.green, format!("{n} agents are working")),
+        };
+        let waiting = ws.iter().filter(|w| w.group == ChatGroup::NeedsYou).count();
+        let sub = match waiting {
+            0 => String::new(),
+            1 => "1 chat needs you".to_string(),
+            n => format!("{n} chats need you"),
+        };
+        nav::menu_footer(ui, dot, &text, &sub);
+    }
+
+    /// The project menu's footer: how the branch stands against its upstream, and when it was
+    /// last fetched.
+    fn sync_status(&self, i: usize) -> (egui::Color32, String, String) {
+        let p = theme::palette(self.dark);
+        let t = &self.tabs[i];
+        let now = chrono::Local::now().timestamp();
+        let fetched = match t.last_fetch {
+            Some(at) => format!(
+                "fetched {}",
+                model::ago(now - at.elapsed().as_secs() as i64, now)
+            ),
+            None => "not fetched since FoxGit started".into(),
+        };
+        let commits = |n: usize| {
+            if n == 1 {
+                "1 commit".to_string()
+            } else {
+                format!("{n} commits")
+            }
+        };
+        match t.head_branch() {
+            None => (p.faint, "No branch checked out".into(), String::new()),
+            Some(b) => match &b.upstream {
+                None => (
+                    p.faint,
+                    format!("{} isn't on a remote yet", b.name),
+                    "Push it to share it".into(),
+                ),
+                Some(up) => match (b.ahead, b.behind) {
+                    (0, 0) => (p.green, format!("Up to date with {up}"), fetched),
+                    (a, 0) => (p.accent, format!("{} to push to {up}", commits(a)), fetched),
+                    (0, n) => (
+                        p.yellow,
+                        format!("{} to pull from {up}", commits(n)),
+                        fetched,
+                    ),
+                    (a, n) => (
+                        p.yellow,
+                        format!("{a} to push · {n} to pull · {up}"),
+                        fetched,
+                    ),
+                },
+            },
+        }
     }
 
     /// The project menu folded to icons (narrow windows).
@@ -1761,7 +1854,7 @@ impl FoxGitApp {
             .iter()
             .filter(|w| w.group == ChatGroup::NeedsYou)
             .count();
-        let r = nav::compact_item(ui, "✦", item.group() == Group::Ai, (needs, true))
+        let r = nav::compact_item(ui, "spark", item.group() == Group::Ai, (needs, true))
             .on_hover_text("AI — chats of this project");
         egui::Popup::menu(&r)
             .align(egui::RectAlign::RIGHT_START)
@@ -2220,6 +2313,15 @@ fn script_chips(ui: &mut egui::Ui, tasks: &[crate::runner::Task], ev: &mut Vec<M
 }
 
 /// "localhost:3000" → ":3000".
+/// A folder for display: the home folder as `~`.
+fn tilde(path: &Path) -> String {
+    let s = path.display().to_string();
+    match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() && s.starts_with(&h) => format!("~{}", &s[h.len()..]),
+        _ => s,
+    }
+}
+
 fn short_url(u: &str) -> String {
     let s = u
         .trim_start_matches("http://")

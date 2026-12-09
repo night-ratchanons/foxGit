@@ -306,7 +306,7 @@ pub fn git_sections(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
     } else {
         locals.len().to_string()
     };
-    if section(ui, theme::BRANCH, "Branches", &n, true) {
+    if section(ui, "branch", "Branches", &n, true) {
         crate::histfilter::show_all_row(ui, tab);
         if locals.is_empty() {
             empty_row(ui, "No branches yet");
@@ -334,7 +334,7 @@ pub fn git_sections(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
     } else {
         stashes.len().to_string()
     };
-    if section(ui, "▤", "Stashes", &n, false) {
+    if section(ui, "stash", "Stashes", &n, false) {
         if stashes.is_empty() {
             empty_row(ui, "No stashes");
         }
@@ -359,7 +359,7 @@ pub fn git_sections(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
     } else {
         tags.len().to_string()
     };
-    if section(ui, "🏷", "Tags", &n, false) {
+    if section(ui, "tag", "Tags", &n, false) {
         if tags.is_empty() {
             empty_row(ui, "No tags");
         }
@@ -415,7 +415,7 @@ pub fn git_sections(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
         1 => names[0].clone(),
         n => n.to_string(),
     };
-    if section(ui, "⇅", "Remotes", &right, false) {
+    if section(ui, "cloud", "Remotes", &right, false) {
         let repo_key = tab.path.display().to_string();
         for remote in &names {
             let rbs: Vec<&RemoteBranch> = remotes.iter().filter(|r| &r.remote == remote).collect();

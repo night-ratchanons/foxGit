@@ -613,9 +613,11 @@ pub(crate) fn hunk_buttons(
         Partial::Staged => &[("Unstage hunk", PartialOp::Unstage)],
     };
     for (label, op) in buttons {
-        let galley =
-            ui.painter()
-                .layout_no_wrap(label.to_string(), FontId::proportional(11.5), pl.text);
+        let galley = ui.painter().layout_no_wrap(
+            label.to_string(),
+            FontId::proportional(11.5),
+            egui::Color32::PLACEHOLDER,
+        );
         let w = galley.size().x + 14.0;
         let r = Rect::from_min_max(
             pos2(right - w, rect.top() + 1.5),

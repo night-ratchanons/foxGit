@@ -751,7 +751,7 @@ pub fn sidebar_section(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<A
     } else {
         lfs.tracked.len().to_string()
     };
-    if !section(ui, "◫", "Git LFS", &n, false) {
+    if !section(ui, "file", "Git LFS", &n, false) {
         return;
     }
     let p = pal(ui);

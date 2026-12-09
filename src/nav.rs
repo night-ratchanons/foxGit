@@ -48,8 +48,14 @@ pub fn bold_text(
     font: FontId,
     color: Color32,
 ) -> Rect {
-    painter.text(pos + vec2(0.45, 0.0), align, text, font.clone(), color);
-    painter.text(pos, align, text, font, color)
+    let mut job = egui::text::LayoutJob::default();
+    let mut f = egui::TextFormat::simple(font, color);
+    f.coords.push("wght", crate::theme::SEMIBOLD);
+    job.append(text, 0.0, f);
+    let g = painter.layout_job(job);
+    let rect = align.anchor_size(pos, g.size());
+    painter.galley(rect.min, g, color);
+    rect
 }
 
 /// One line of text cut with "…" to `max_w`.
@@ -148,15 +154,17 @@ pub fn rail_projects(ui: &mut egui::Ui, d: &RailData<'_>) -> Vec<RailEvent> {
         ui,
         sq,
         SquareLook {
-            fill: if d.home_on || hover {
+            fill: if d.home_on {
+                p.selection
+            } else if hover {
                 p.surface1
             } else {
                 p.raised
             },
-            text: "⌂",
-            text_color: if d.home_on { p.text_strong } else { p.subtext },
+            text: "home",
+            text_color: if d.home_on { p.accent } else { p.subtext },
             font: FontId::proportional(18.0),
-            active: d.home_on,
+            active: false,
             hover,
         },
     );
@@ -556,22 +564,28 @@ fn paint_square(ui: &egui::Ui, rect: Rect, l: SquareLook<'_>) {
 
 fn paint_square_with(painter: &egui::Painter, ui: &egui::Ui, rect: Rect, l: SquareLook<'_>) {
     let p = pal(ui);
-    let radius = if l.active || l.hover { 14.0 } else { 12.0 };
+    let radius = 11.0;
     if l.active {
-        let ring = if p.dark {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 34)
-        } else {
-            theme::alpha(p.text_strong, 0.18)
-        };
+        // a green ring around the selected square, 2 pt away
         painter.rect_stroke(
-            rect,
-            radius,
-            Stroke::new(2.0, ring),
-            egui::StrokeKind::Outside,
+            rect.expand(2.5),
+            radius + 2.5,
+            Stroke::new(2.0, p.accent),
+            egui::StrokeKind::Inside,
         );
     }
     painter.rect_filled(rect, radius, l.fill);
-    if l.text == "✦" {
+    if l.hover && !l.active {
+        painter.rect_stroke(
+            rect.expand(2.5),
+            radius + 2.5,
+            Stroke::new(1.5, p.border_strong),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if crate::icons::has(l.text) {
+        crate::icons::paint(painter, l.text, rect.center(), 21.0, l.text_color);
+    } else if l.text == "✦" {
         paint_star(painter, rect.center(), 6.5, l.text_color);
     } else if l.text.chars().all(|c| c.is_alphanumeric()) {
         bold_text(
@@ -604,11 +618,7 @@ fn paint_active_bar(ui: &egui::Ui, sq: Rect) {
         pos2(left, sq.top() + 8.0),
         pos2(left + 4.0, sq.bottom() - 8.0),
     );
-    let c = if p.dark {
-        Color32::WHITE
-    } else {
-        p.text_strong
-    };
+    let c = p.accent;
     ui.painter().rect_filled(
         bar,
         egui::CornerRadius {
@@ -763,16 +773,16 @@ pub fn rail_icon(
         );
     }
     let painter = ui.painter();
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
+    paint_icon_sized(
+        painter,
         icon,
-        FontId::proportional(16.0),
+        rect.center(),
         if r.hovered() || active {
             p.text
         } else {
             p.subtext
         },
+        15.0,
     );
     if badge > 0 {
         let t = if badge > 99 {
@@ -874,6 +884,8 @@ pub struct Header<'a> {
     pub initials: &'a str,
     pub color: Color32,
     pub name: &'a str,
+    /// Under the name (the project's folder, `~/…`).
+    pub sub: &'a str,
     /// Branch name ("" = none yet), shown in the branch chip.
     pub branch: &'a str,
     pub ahead: usize,
@@ -888,91 +900,152 @@ pub struct HeaderResp {
     pub push: Response,
 }
 
-/// Square + name + ▾, then the branch chip and ↓ Pull / ↑ Push.
-pub fn header(ui: &mut egui::Ui, h: &Header<'_>) -> HeaderResp {
+/// The card at the top of a menu (FoxTrace's workspace card); returns the card's rect.
+fn header_card(ui: &mut egui::Ui, height: f32) -> Rect {
     let p = pal(ui);
     let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 72.0), Sense::hover());
-    let painter = ui.painter().clone();
-    painter.line_segment(
-        [rect.left_bottom(), rect.right_bottom()],
+    let (outer, _) = ui.allocate_exact_size(vec2(w, height + 18.0), Sense::hover());
+    let card = Rect::from_min_max(
+        pos2(outer.left() + 12.0, outer.top() + 12.0),
+        pos2(outer.right() - 12.0, outer.bottom() - 6.0),
+    );
+    ui.painter().rect(
+        card,
+        12.0,
+        p.raised,
         Stroke::new(1.0, p.border),
+        egui::StrokeKind::Inside,
     );
-    // name row
-    let name_rect = Rect::from_min_max(
-        pos2(rect.left() + 6.0, rect.top() + 6.0),
-        pos2(rect.right() - 6.0, rect.top() + 36.0),
-    );
-    let name = ui
-        .interact(
-            name_rect,
-            egui::Id::unique("nav_header_name"),
-            Sense::click(),
-        )
+    card
+}
+
+/// The name row of a header card: a square (initials or an icon), the name in semibold, a
+/// faint line under it, ⇅ at the right. Returns the row's response (a click opens its menu).
+fn header_row(
+    ui: &mut egui::Ui,
+    row: Rect,
+    id: &str,
+    square: (Color32, &str, Color32),
+    name: &str,
+    sub: &str,
+    loading: bool,
+) -> Response {
+    let p = pal(ui);
+    let resp = ui
+        .interact(row, egui::Id::unique(id), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&name));
-    if name.hovered() || open {
-        painter.rect_filled(name_rect, 7.0, p.hover);
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let painter = ui.painter().clone();
+    if resp.hovered() || open {
+        painter.rect_filled(row, 8.0, p.hover);
     }
     let sq = Rect::from_min_size(
-        pos2(rect.left() + 12.0, rect.top() + 10.0),
-        vec2(22.0, 22.0),
+        pos2(row.left() + 6.0, row.center().y - 15.0),
+        vec2(30.0, 30.0),
     );
-    painter.rect_filled(sq, 6.0, model::square_color(h.color));
-    bold_text(
-        &painter,
-        sq.center(),
-        egui::Align2::CENTER_CENTER,
-        h.initials,
-        FontId::proportional(10.0),
-        Color32::WHITE,
-    );
-    let caret_x = rect.right() - 16.0;
-    let clip = Rect::from_min_max(
-        pos2(sq.right() + 8.0, rect.top()),
-        pos2(caret_x - 20.0, rect.bottom()),
-    );
-    let g = ellipsized(
-        &painter,
-        h.name,
-        FontId::proportional(14.0),
-        p.text_strong,
-        clip.width(),
-    );
-    let gw = g.size().x;
-    let gy = sq.center().y - g.size().y / 2.0;
-    painter.galley(pos2(clip.left() + 0.45, gy), g.clone(), p.text_strong);
-    painter.galley(pos2(clip.left(), gy), g, p.text_strong);
-    if h.loading {
+    let (fill, mark, mark_color) = square;
+    painter.rect_filled(sq, 8.0, fill);
+    if crate::icons::has(mark) {
+        crate::icons::paint(&painter, mark, sq.center(), 17.0, mark_color);
+    } else {
+        bold_text(
+            &painter,
+            sq.center(),
+            egui::Align2::CENTER_CENTER,
+            mark,
+            FontId::proportional(11.0),
+            mark_color,
+        );
+    }
+    let x = sq.right() + 10.0;
+    let right = row.right() - 26.0;
+    let mut job = theme::weighted_job(name, 14.0, theme::SEMIBOLD, p.text_strong);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - x).max(8.0));
+    let g = painter.layout_job(job);
+    let name_w = g.size().x;
+    let top = if sub.is_empty() {
+        row.center().y - g.size().y / 2.0
+    } else {
+        row.center().y - g.size().y + 1.0
+    };
+    painter.galley(pos2(x, top), g, p.text_strong);
+    if !sub.is_empty() {
+        let g = ellipsized(
+            &painter,
+            sub,
+            FontId::proportional(11.5),
+            p.faint,
+            right - x,
+        );
+        painter.galley(pos2(x, row.center().y + 1.0), g, p.faint);
+    }
+    if loading {
         crate::shell::paint_spinner(
             ui,
-            pos2((clip.left() + gw + 12.0).min(caret_x - 14.0), sq.center().y),
-            4.5,
+            pos2((x + name_w + 10.0).min(right), top + 9.0),
+            4.0,
             p.faint,
         );
     }
-    theme::paint_caret(&painter, pos2(caret_x, sq.center().y), true, p.faint);
-    // branch chip · Pull · Push
-    // ↓ / ↑ with the count of commits to pull / push (the tooltips name them)
-    let y0 = rect.top() + 40.0;
-    let count = |arrow: &str, n: usize| match n {
-        0 => arrow.to_string(),
-        n => format!("{arrow} {n}"),
-    };
+    crate::icons::paint(
+        &painter,
+        "updown",
+        pos2(row.right() - 12.0, row.center().y),
+        14.0,
+        p.faint,
+    );
+    resp
+}
+
+/// The project card: square + name + folder (▾ = the project menu), then the branch chip and
+/// ↓ Pull / ↑ Push.
+pub fn header(ui: &mut egui::Ui, h: &Header<'_>) -> HeaderResp {
+    let p = pal(ui);
+    let card = header_card(ui, 94.0);
+    let row = Rect::from_min_max(
+        pos2(card.left() + 4.0, card.top() + 4.0),
+        pos2(card.right() - 4.0, card.top() + 46.0),
+    );
+    let name = header_row(
+        ui,
+        row,
+        "nav_header_name",
+        (model::square_color(h.color), h.initials, Color32::WHITE),
+        h.name,
+        h.sub,
+        h.loading,
+    );
+    let painter = ui.painter().clone();
+    painter.line_segment(
+        [
+            pos2(card.left() + 10.0, card.top() + 50.0),
+            pos2(card.right() - 10.0, card.top() + 50.0),
+        ],
+        Stroke::new(1.0, p.border),
+    );
+    // branch chip · ↓ · ↑ (with the number of commits to pull / push)
+    let y0 = card.top() + 57.0;
+    let count = |n: usize| if n == 0 { String::new() } else { n.to_string() };
     let font = FontId::proportional(12.0);
-    let tint = |n: usize| if n > 0 { p.accent_hover } else { p.subtext };
-    let gpull = painter.layout_no_wrap(count("↓", h.behind), font.clone(), tint(h.behind));
-    let gpush = painter.layout_no_wrap(count("↑", h.ahead), font, tint(h.ahead));
-    let bw = |g: &std::sync::Arc<egui::Galley>| (g.size().x + 16.0).max(30.0);
-    let right = rect.right() - 12.0;
-    let push_r = Rect::from_min_max(pos2(right - bw(&gpush), y0), pos2(right, y0 + 24.0));
+    // laid out with the placeholder colour: painted green when there's something to do
+    let gpull = painter.layout_no_wrap(count(h.behind), font.clone(), Color32::PLACEHOLDER);
+    let gpush = painter.layout_no_wrap(count(h.ahead), font, Color32::PLACEHOLDER);
+    let bw = |g: &std::sync::Arc<egui::Galley>| {
+        if g.size().x > 0.0 {
+            g.size().x + 30.0
+        } else {
+            30.0
+        }
+    };
+    let right = card.right() - 10.0;
+    let push_r = Rect::from_min_max(pos2(right - bw(&gpush), y0), pos2(right, y0 + 28.0));
     let pull_r = Rect::from_min_max(
         pos2(push_r.left() - 6.0 - bw(&gpull), y0),
-        pos2(push_r.left() - 6.0, y0 + 24.0),
+        pos2(push_r.left() - 6.0, y0 + 28.0),
     );
     let chip_r = Rect::from_min_max(
-        pos2(rect.left() + 12.0, y0),
-        pos2(pull_r.left() - 6.0, y0 + 24.0),
+        pos2(card.left() + 10.0, y0),
+        pos2(pull_r.left() - 6.0, y0 + 28.0),
     );
     let mk = |r: Rect, id: &str| {
         ui.interact(r, egui::Id::unique(id), Sense::click())
@@ -982,55 +1055,95 @@ pub fn header(ui: &mut egui::Ui, h: &Header<'_>) -> HeaderResp {
     let pull = mk(pull_r, "nav_header_pull");
     let push = mk(push_r, "nav_header_push");
     let bopen = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&branch));
+    let tint = if p.dark {
+        theme::alpha(p.accent, 0.14)
+    } else {
+        Color32::from_rgb(242, 248, 244)
+    };
+    let edge = if p.dark {
+        theme::alpha(p.accent, 0.45)
+    } else {
+        Color32::from_rgb(207, 226, 216)
+    };
     painter.rect(
         chip_r,
-        7.0,
+        8.0,
         if branch.hovered() || bopen {
-            theme::alpha(p.accent, 0.12)
+            p.selection
         } else {
-            Color32::TRANSPARENT
+            tint
         },
-        Stroke::new(1.0, theme::alpha(p.accent, 0.45)),
+        Stroke::new(1.0, edge),
         egui::StrokeKind::Inside,
     );
-    let label = if h.branch.is_empty() {
-        format!("{} no branch", theme::BRANCH)
-    } else {
-        format!("{} {}", theme::BRANCH, h.branch)
-    };
-    let bclip = chip_r.shrink2(vec2(8.0, 0.0));
-    let bclip = Rect::from_min_max(bclip.min, pos2(bclip.right() - 12.0, bclip.bottom()));
-    painter.with_clip_rect(bclip).text(
-        pos2(chip_r.left() + 8.0, chip_r.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(12.0),
-        p.accent_hover,
-    );
-    theme::paint_caret(
+    let green = if p.dark { p.accent_hover } else { p.accent };
+    crate::icons::paint(
         &painter,
-        pos2(chip_r.right() - 10.0, chip_r.center().y),
-        true,
-        p.accent_hover,
+        "branch",
+        pos2(chip_r.left() + 15.0, chip_r.center().y),
+        14.0,
+        green,
     );
-    for (r, g, resp) in [(pull_r, gpull, &pull), (push_r, gpush, &push)] {
+    let label = if h.branch.is_empty() {
+        "no branch"
+    } else {
+        h.branch
+    };
+    let bclip = Rect::from_min_max(
+        pos2(chip_r.left() + 26.0, chip_r.top()),
+        pos2(chip_r.right() - 20.0, chip_r.bottom()),
+    );
+    let g = ellipsized(
+        &painter,
+        label,
+        FontId::proportional(12.5),
+        green,
+        bclip.width(),
+    );
+    painter.galley(
+        pos2(bclip.left(), chip_r.center().y - g.size().y / 2.0),
+        g,
+        green,
+    );
+    crate::icons::paint(
+        &painter,
+        "chev",
+        pos2(chip_r.right() - 11.0, chip_r.center().y),
+        12.0,
+        green,
+    );
+    for (r, g, resp, icon, n) in [
+        (pull_r, gpull, &pull, "down", h.behind),
+        (push_r, gpush, &push, "up", h.ahead),
+    ] {
+        let hot = n > 0;
         painter.rect(
             r,
-            7.0,
-            if resp.hovered() { p.surface1 } else { p.raised },
-            Stroke::new(1.0, p.border),
+            8.0,
+            if resp.hovered() {
+                p.hover
+            } else if hot {
+                tint
+            } else {
+                p.raised
+            },
+            Stroke::new(1.0, if hot { edge } else { p.border }),
             egui::StrokeKind::Inside,
         );
-        let c = if resp.hovered() { p.text } else { p.subtext };
-        // the galley keeps its own colour (accent when there's something to pull / push)
-        painter.galley(
-            pos2(
-                r.center().x - g.size().x / 2.0,
-                r.center().y - g.size().y / 2.0,
-            ),
-            g,
-            c,
-        );
+        let c = if hot {
+            green
+        } else if resp.hovered() {
+            p.text
+        } else {
+            p.subtext
+        };
+        let gw = g.size().x;
+        let total = 13.0 + if gw > 0.0 { 4.0 + gw } else { 0.0 };
+        let x0 = r.center().x - total / 2.0;
+        crate::icons::paint(&painter, icon, pos2(x0 + 6.5, r.center().y), 13.0, c);
+        if gw > 0.0 {
+            painter.galley(pos2(x0 + 17.0, r.center().y - g.size().y / 2.0), g, c);
+        }
     }
     HeaderResp {
         name,
@@ -1040,35 +1153,57 @@ pub fn header(ui: &mut egui::Ui, h: &Header<'_>) -> HeaderResp {
     }
 }
 
-/// Home's header: the ⌂ square and "Home".
-pub fn home_header(ui: &mut egui::Ui) {
+/// Home's card: the ⌂ tile, "Home" and what it covers.
+pub fn home_header(ui: &mut egui::Ui, sub: &str) -> Response {
     let p = pal(ui);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
+    let card = header_card(ui, 50.0);
+    let row = Rect::from_min_max(
+        pos2(card.left() + 4.0, card.top() + 4.0),
+        pos2(card.right() - 4.0, card.bottom() - 4.0),
+    );
+    header_row(
+        ui,
+        row,
+        "nav_home_header",
+        (p.selection, "home", p.accent),
+        "Home",
+        sub,
+        false,
+    )
+}
+
+/// The status line at the bottom of a menu (● text, a faint line under it).
+pub fn menu_footer(ui: &mut egui::Ui, dot: Color32, text: &str, sub: &str) -> Response {
+    let p = pal(ui);
+    let h = if sub.is_empty() { 40.0 } else { 54.0 };
+    let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     let painter = ui.painter();
     painter.line_segment(
-        [rect.left_bottom(), rect.right_bottom()],
+        [outer.left_top(), outer.right_top()],
         Stroke::new(1.0, p.border),
     );
-    let sq = Rect::from_min_size(
-        pos2(rect.left() + 12.0, rect.top() + 10.0),
-        vec2(22.0, 22.0),
-    );
-    painter.rect_filled(sq, 6.0, p.surface1);
-    painter.text(
-        sq.center(),
-        egui::Align2::CENTER_CENTER,
-        "⌂",
-        FontId::proportional(12.0),
-        p.subtext,
-    );
-    bold_text(
+    let x = outer.left() + 18.0;
+    let y = outer.top() + 18.0;
+    painter.circle_filled(pos2(x + 3.5, y), 3.5, dot);
+    let g = ellipsized(
         painter,
-        pos2(sq.right() + 8.0, sq.center().y),
-        egui::Align2::LEFT_CENTER,
-        "Home",
-        FontId::proportional(14.0),
-        p.text_strong,
+        text,
+        FontId::proportional(12.0),
+        p.text,
+        outer.right() - x - 30.0,
     );
+    painter.galley(pos2(x + 13.0, y - g.size().y / 2.0), g, p.text);
+    if !sub.is_empty() {
+        let g = ellipsized(
+            painter,
+            sub,
+            FontId::proportional(11.5),
+            p.faint,
+            outer.right() - x - 30.0,
+        );
+        painter.galley(pos2(x + 13.0, y + 9.0), g, p.faint);
+    }
+    resp
 }
 
 /// Small caps text with the mockup's letter spacing.
@@ -1080,7 +1215,8 @@ fn caps_job(text: &str, size: f32, color: Color32) -> egui::text::LayoutJob {
         egui::TextFormat {
             font_id: FontId::proportional(size),
             color,
-            extra_letter_spacing: size * 0.07,
+            extra_letter_spacing: size * 0.12,
+            coords: egui::epaint::text::VariationCoords::new([(b"wght", theme::SEMIBOLD)]),
             ..Default::default()
         },
     );
@@ -1195,14 +1331,14 @@ pub fn sub_item(ui: &mut egui::Ui, label: &str, right: Right<'_>, selected: bool
     );
     let painter = ui.painter();
     if selected {
-        painter.rect_filled(rect, 7.0, p.surface1);
+        painter.rect_filled(rect, 8.0, p.selection);
         paint_guide_mark(painter, p, outer);
     } else if resp.hovered() {
-        painter.rect_filled(rect, 7.0, p.hover);
+        painter.rect_filled(rect, 8.0, p.hover);
     }
     let cy = rect.center().y;
     let fg = if selected {
-        p.text_strong
+        p.sel_text
     } else if resp.hovered() {
         p.text
     } else {
@@ -1210,7 +1346,13 @@ pub fn sub_item(ui: &mut egui::Ui, label: &str, right: Right<'_>, selected: bool
     };
     let x = outer.left() + LABEL_X;
     let limit = paint_right(painter, p, right, rect.right() - 10.0, cy, selected);
-    let g = ellipsized(painter, label, FontId::proportional(FONT), fg, limit - x);
+    let g = if selected {
+        let mut job = theme::weighted_job(label, FONT, theme::SEMIBOLD, fg);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((limit - x).max(8.0));
+        painter.layout_job(job)
+    } else {
+        ellipsized(painter, label, FontId::proportional(FONT), fg, limit - x)
+    };
     painter.galley(pos2(x, cy - g.size().y / 2.0), g, fg);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -1221,7 +1363,10 @@ pub fn caps_heading(ui: &mut egui::Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 27.0), Sense::hover());
     let g = ui.painter().layout_job(caps_job(text, 10.5, p.faint));
     ui.painter().galley(
-        pos2(rect.left() + 12.0, rect.top() + 17.0 - g.size().y / 2.0),
+        pos2(
+            rect.left() + GUIDE_X - 6.0,
+            rect.top() + 17.0 - g.size().y / 2.0,
+        ),
         g,
         p.faint,
     );
@@ -1288,16 +1433,12 @@ pub fn item(
     paint_row_bg(painter, p, rect, selected, resp.hovered());
     let cy = rect.center().y;
     let icon_c = pos2(rect.left() + 10.0 + indent + 8.0, cy);
-    let fg = if selected {
-        p.text_strong
-    } else {
-        label_color(p)
-    };
+    let fg = if selected { p.sel_text } else { label_color(p) };
     paint_icon(
         painter,
         icon,
         icon_c,
-        if selected { p.text } else { label_color(p) },
+        if selected { p.accent } else { p.subtext },
     );
     let x = icon_c.x + 8.0 + 8.0;
     let limit = paint_right(painter, p, right, rect.right() - 10.0, cy, selected);
@@ -1329,8 +1470,8 @@ fn paint_right(
         }
         Right::Badge(t) | Right::Pill(t, _) => {
             let (fill, fg) = match right {
-                Right::Pill(_, c) => (theme::alpha(c, 0.18), c),
-                _ if selected => (p.surface2, p.text),
+                Right::Pill(_, c) => (theme::alpha(c, 0.16), c),
+                _ if selected => (p.accent, p.on_accent),
                 _ => (p.surface1, p.text),
             };
             let g = painter.layout_no_wrap(t.to_string(), FontId::proportional(11.0), fg);
@@ -1364,17 +1505,7 @@ fn paint_row_bg(
     hover: bool,
 ) {
     if selected {
-        painter.rect_filled(rect, 7.0, p.surface1);
-        painter.rect_filled(
-            Rect::from_min_size(rect.left_top(), vec2(2.0, rect.height())),
-            egui::CornerRadius {
-                nw: 7,
-                sw: 7,
-                ne: 0,
-                se: 0,
-            },
-            p.accent,
-        );
+        painter.rect_filled(rect, 8.0, p.selection);
     } else if hover {
         painter.rect_filled(rect, 7.0, p.hover);
     }
@@ -1386,7 +1517,10 @@ pub fn paint_icon(painter: &egui::Painter, icon: &str, c: egui::Pos2, color: Col
 }
 
 fn paint_icon_sized(painter: &egui::Painter, icon: &str, c: egui::Pos2, color: Color32, size: f32) {
-    if icon == "✦" {
+    if crate::icons::has(icon) {
+        // a line icon (`icons.rs`), a little larger than a glyph of the same size
+        crate::icons::paint(painter, icon, c, size * 1.25, color);
+    } else if icon == "✦" {
         paint_star(painter, c, size * 0.4, color);
     } else if !icon.is_empty() {
         // ⎇ sits high in its font
@@ -1453,9 +1587,9 @@ pub fn chat_row(ui: &mut egui::Ui, c: &ChatRow<'_>, selected: bool) -> Response 
     );
     let painter = ui.painter().clone();
     if selected {
-        painter.rect_filled(rect, 7.0, p.surface1);
+        painter.rect_filled(rect, 8.0, p.selection);
     } else if resp.hovered() {
-        painter.rect_filled(rect, 7.0, p.hover);
+        painter.rect_filled(rect, 8.0, p.hover);
     }
     let top_y = rect.top() + 5.0 + 9.0;
     let dot = pos2(outer.left() + GUIDE_X, top_y);
