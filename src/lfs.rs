@@ -687,9 +687,14 @@ pub fn diff_panel(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action
 
 /// The pointer stored in the index for `path`, if it is one.
 fn index_pointer(repo: &Repository, path: &str) -> Option<Pointer> {
-    let index = repo.index().ok()?;
+    let mut index = repo.index().ok()?;
+    // Git/LFS may have rewritten the index since this repository handle was opened.
+    index.read(true).ok()?;
     let entry = index.get_path(Path::new(path), 0)?;
-    if entry.file_size > 1024 {
+    // The index stat size describes the full worktree file, not its cleaned LFS pointer.
+    // Read the object header first so ordinary large blobs are never loaded here.
+    let (size, kind) = repo.odb().ok()?.read_header(entry.id).ok()?;
+    if size > 1024 || kind != git2::ObjectType::Blob {
         return None;
     }
     let blob = repo.find_blob(entry.id).ok()?;

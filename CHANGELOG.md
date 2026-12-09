@@ -5,7 +5,11 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-09
+## [0.3.1] - 2026-12-09
+
+### Fixed
+- Read staged LFS pointers from their Git object size, rather than the original worktree file size, and refresh the index after external Git operations.
+- Accept Git bisect output from current Git versions while verifying the exact first bad commit.
 
 ### Distribution
 - Download FoxLayers for macOS, Windows and Linux at https://foxtrova.com.

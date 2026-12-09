@@ -3204,7 +3204,8 @@ mod tests {
         assert_eq!(op.title(), "Bisect: run ! grep -q bug app.txt");
         let out = op.run(d);
         assert!(out.ok, "{}", out.text);
-        assert!(out.text.contains("is the first bad commit"), "{}", out.text);
+        // Git versions differ in whether the word 'bad' is quoted in this output.
+        assert!(out.text.contains(&ids[5]), "{}", out.text);
         let st = bisect_state(d);
         assert_eq!(st.first_bad.map(|o| o.to_string()), Some(ids[5].clone()));
         assert!(!st.testing());
