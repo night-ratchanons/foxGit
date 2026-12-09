@@ -54,7 +54,7 @@ pub(in crate::agents) fn tab(ctx: &egui::Context, tab: Tab) {
 pub(in crate::agents) fn fill(a: &mut Agents, id: u64, which: &str) -> Option<u64> {
     let ctx = a.ctx.clone();
     let t = a.tasks.iter_mut().find(|t| t.id == id)?;
-    t.title = std::env::var("FG_TITLE").unwrap_or("Add pagination to GET /orders".into());
+    t.title = "Add pagination to GET /orders".into();
     t.model = "claude-opus-5-5".into();
     t.x.auto_test = true;
     t.x.auto_pr = true;
