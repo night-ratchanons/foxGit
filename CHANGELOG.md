@@ -244,6 +244,20 @@ into the GitHub Release notes.
   active cycle, filtered by state, with the description and comments. **✨ Ask an agent** starts
   an agent chat on the issue, on Linear's own branch name; **Copy branch name**, **Open in
   Linear**. Issue keys like `ENG-123` in commit messages are links in History.
+- **ClickUp** (Settings → Integrations → ClickUp, with a personal API token kept in the system
+  keychain): Projects → Inbox → **ClickUp** (or ⌘K → "ClickUp tasks") lists the tasks assigned to
+  you — or everyone's — filtered by workspace, space, list, status and text, with a checkbox on
+  every row. **Tick tasks and hand them to an agent**: **Do them one by one** (one chat works
+  through them in the order you ticked them; the others wait as Steps and a failed one pauses
+  the rest) or **Start them side by side** (a chat, copy and `cu/<id>-<name>` branch each). The
+  first time a list's task starts, FoxGit asks which project it belongs to and remembers it (for
+  the list or the whole space; change it in Settings). Each task's message has its description,
+  checklist, subtasks and latest comments. **Writing back**, each a checkbox when you start: move
+  the task to "in progress" (the status is picked per list), tick the checklist items the agent
+  says it finished (exact matches only, never a guess), and a short comment when it's done
+  (agent, branch, files changed) plus the pull request link once one is opened. A task's page
+  has **✨ Ask an agent**, Copy branch name and Open in ClickUp; an agent chat shows the ClickUp
+  tasks it works on in its header; `CU-…` task ids in commit messages are links in History.
 - **`foxgit` command-line tool**: `foxgit status`, `foxgit diff [--file f]`, `foxgit log [--file
   f]`, `foxgit agent new --prompt "…"`, `foxgit agent list`, `foxgit pr new` drive the running
   FoxGit from scripts and AI agents (`--json` for machine-readable output), and `foxgit mcp` offers
