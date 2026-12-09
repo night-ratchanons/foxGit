@@ -429,10 +429,13 @@ impl FoxGitApp {
             .inner
             .on_hover_text("FoxGit menu — open, clone, projects, theme, updates");
         egui::Popup::menu(&fox).show(|ui| self.repo_menu(ui, actions));
-        let mut left_end = full.left() + nav::RAIL_W;
+        let mut left_end = full.left() + nav::rail_width(self.nav.rail_wide);
         let mut right_start = full.right();
         let crumb_rect = egui::Rect::from_min_max(
-            pos2(full.left() + nav::RAIL_W + 12.0, full.top()),
+            pos2(
+                full.left() + nav::rail_width(self.nav.rail_wide) + 12.0,
+                full.top(),
+            ),
             pos2(full.center().x - 120.0, full.bottom()),
         );
         ui.scope_builder(
@@ -699,6 +702,8 @@ impl FoxGitApp {
 
     pub(super) fn rail_ui(&mut self, ui: &mut egui::Ui, ws: &[Ws], place: Place) {
         let colors = self.tab_colors();
+        let names: Vec<String> = self.tabs.iter().map(|t| t.name.clone()).collect();
+        let marks = nm::distinct_initials(&names);
         let projects: Vec<nav::RailProject> = self
             .tabs
             .iter_mut()
@@ -720,16 +725,17 @@ impl FoxGitApp {
                     t.refs.head_name.clone().unwrap_or_default()
                 };
                 nav::RailProject {
-                    initials: nm::initials(&t.name),
+                    key: t.path.display().to_string(),
+                    name: t.name.clone(),
+                    branch,
+                    initials: marks
+                        .get(i)
+                        .cloned()
+                        .unwrap_or_else(|| nm::initials(&t.name)),
                     color,
                     needs,
                     running: t.run.sessions().iter().any(|s| s.alive),
                     active,
-                    tip: if branch.is_empty() {
-                        t.name.clone()
-                    } else {
-                        format!("{}\n{} {branch}", t.name, theme::BRANCH)
-                    },
                 }
             })
             .collect();
@@ -737,6 +743,7 @@ impl FoxGitApp {
             home_on: matches!(place, Place::Home(_)),
             add_on: place == Place::Projects,
             projects: &projects,
+            wide: self.nav.rail_wide,
         };
         let ctx = ui.ctx().clone();
         let mut events = Vec::new();
@@ -747,6 +754,11 @@ impl FoxGitApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(top), |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("nav_rail_scroll")
+                // a press that moves a little must stay a click (and drags reorder projects)
+                .scroll_source(
+                    egui::scroll_area::ScrollSource::MOUSE_WHEEL
+                        | egui::scroll_area::ScrollSource::SCROLL_BAR,
+                )
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -821,6 +833,7 @@ impl FoxGitApp {
                     self.go(Place::Home(h), &ctx);
                 }
                 nav::RailEvent::Select(i) => self.select_tab(i),
+                nav::RailEvent::ToggleWide => self.nav.rail_wide = !self.nav.rail_wide,
                 nav::RailEvent::Move { from, to } => {
                     if from < self.tabs.len() && to < self.tabs.len() {
                         let keep = self.active_id();

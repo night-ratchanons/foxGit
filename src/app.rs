@@ -4470,7 +4470,7 @@ impl eframe::App for FoxGitApp {
         // level 1: the project rail
         egui::Panel::left("nav_rail")
             .resizable(false)
-            .exact_size(crate::nav::RAIL_W)
+            .exact_size(crate::nav::rail_width(self.nav.rail_wide))
             .frame(egui::Frame::new().fill(p.rail))
             .show(ui, |ui| self.rail_ui(ui, &ws, place));
 

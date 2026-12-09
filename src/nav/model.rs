@@ -317,6 +317,8 @@ pub struct NavSaved {
     pub projects: BTreeMap<String, ProjNav>,
     /// The menu folded to icons by hand.
     pub compact: bool,
+    /// The project rail shows names next to the squares (» / «).
+    pub rail_wide: bool,
 }
 
 impl NavSaved {
@@ -481,6 +483,46 @@ pub fn chat_right(w: &Ws) -> String {
         ChatGroup::Ready => "✓".into(),
         ChatGroup::Idle | ChatGroup::Done => String::new(),
     }
+}
+
+/// Initials for every project's square, different from each other where possible: a project
+/// keeps `initials(name)` unless another one has the same, then it takes its first letter with
+/// a digit of its name ("askmepagev2" → "A2"), its last letter, or another letter of its name.
+pub fn distinct_initials(names: &[String]) -> Vec<String> {
+    let base: Vec<String> = names.iter().map(|n| initials(n)).collect();
+    let mut taken: Vec<String> = Vec::new();
+    let mut out = Vec::with_capacity(names.len());
+    for (i, name) in names.iter().enumerate() {
+        let clash = base
+            .iter()
+            .enumerate()
+            .any(|(j, b)| j != i && *b == base[i]);
+        let mut pick = base[i].clone();
+        if clash || taken.contains(&pick) {
+            let chars: Vec<char> = name.chars().filter(|c| c.is_alphanumeric()).collect();
+            if let Some(&first) = chars.first() {
+                let first = first.to_uppercase().collect::<String>();
+                // first + a digit (from the end), first + the last letter, first + any other letter
+                let digits = chars.iter().rev().filter(|c| c.is_ascii_digit());
+                let last = chars.iter().rev().take(1);
+                let others = chars.iter().skip(1);
+                let cand = digits
+                    .chain(last)
+                    .chain(others)
+                    .map(|c| format!("{first}{}", c.to_uppercase()))
+                    .find(|c| {
+                        !taken.contains(c)
+                            && !base.iter().enumerate().any(|(j, b)| j != i && b == c)
+                    });
+                if let Some(c) = cand {
+                    pick = c;
+                }
+            }
+        }
+        taken.push(pick.clone());
+        out.push(pick);
+    }
+    out
 }
 
 /// Two letters for a project's square: the first letters of its first two words ("shop-api" →
@@ -743,6 +785,28 @@ mod tests {
         w.files = 1;
         assert_eq!(chat_meta(&w), "Claude · ready · 1 file");
         assert_eq!(chat_right(&w), "✓");
+    }
+
+    #[test]
+    fn distinct_initials_for_look_alike_names() {
+        let names: Vec<String> = [
+            "askmepage",
+            "askmepagev2",
+            "askme-admin",
+            "foxtrot-git",
+            "shop",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let got = distinct_initials(&names);
+        assert_eq!(got[3], "FG", "a unique one keeps its initials");
+        assert_eq!(got[1], "A2", "a digit tells it apart");
+        let mut uniq = got.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), got.len(), "{got:?}");
+        assert_eq!(distinct_initials(&["shop-api".into()]), ["SA"]);
     }
 
     #[test]

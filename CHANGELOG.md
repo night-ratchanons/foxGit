@@ -6,6 +6,10 @@ into the GitHub Release notes.
 ## [Unreleased]
 
 ### New
+- **Project rail**: hovering a project shows its full name, branch and shortcut right away; **»**
+  (or right-click → Show project names) widens the rail to show every project's name and branch
+  (« hides them, remembered). Projects whose initials would be the same get different ones
+  ("askmepage" AE, "askmepagev2" A2).
 - **The agent chat is a workbench.** A header with the task's title and pills — `⎇ branch`,
   `from <base>`, status with time (**● Working 2:13** / Needs you / Ready for review / Failed /
   Idle), model, ClickUp tasks, cost (hover: tokens) — and **one main button that follows the
@@ -337,6 +341,8 @@ into the GitHub Release notes.
 - The Changes diff of a chat is read on a thread (the inspector shows it all the time).
 
 ### Fixed
+- Clicking a project in the rail sometimes did nothing: the squares shared widget ids with the row
+  below, and pressing inside the rail started a drag-scroll.
 - The hunk headers of a chat's Changes diff are blue again.
 - On Linux and Windows the Ctrl+Shift navigation shortcuts no longer fire while you type in a
   text field or a terminal.

@@ -20,6 +20,17 @@ use egui::{pos2, vec2, Color32, FontId, Rect, Response, Sense, Stroke};
 use model::{Summary, Tone};
 
 pub const RAIL_W: f32 = 64.0;
+/// The rail with project names next to the squares (» in the rail, `NavSaved::rail_wide`).
+pub const RAIL_WIDE: f32 = 220.0;
+
+/// The rail's width: icons only, or icons + names.
+pub fn rail_width(wide: bool) -> f32 {
+    if wide {
+        RAIL_WIDE
+    } else {
+        RAIL_W
+    }
+}
 pub const MENU_W: f32 = 256.0;
 /// The menu folded to icons (narrow windows).
 pub const COMPACT_W: f32 = 52.0;
@@ -76,6 +87,11 @@ pub fn tone(p: &theme::Palette, t: Tone) -> Color32 {
 
 /// One project square.
 pub struct RailProject {
+    /// Stable id of its row (the project's path): clicks / drags must not depend on auto ids.
+    pub key: String,
+    pub name: String,
+    /// Current branch ("" = unknown).
+    pub branch: String,
     pub initials: String,
     pub color: Color32,
     /// Chats that need you (yellow badge).
@@ -83,8 +99,6 @@ pub struct RailProject {
     /// Its run panel has a live process (green dot).
     pub running: bool,
     pub active: bool,
-    /// Tooltip: full name + branch.
-    pub tip: String,
 }
 
 pub struct RailData<'a> {
@@ -92,6 +106,8 @@ pub struct RailData<'a> {
     /// The Projects pages (open / clone) are showing.
     pub add_on: bool,
     pub projects: &'a [RailProject],
+    /// Names shown next to the squares.
+    pub wide: bool,
 }
 
 /// What the project's right-click menu asked for.
@@ -114,19 +130,23 @@ pub enum RailEvent {
     /// `+`: open a folder / clone (the Projects pages); the response for its popup.
     Add,
     Menu(usize, RailMenu),
+    /// » / «: show or hide the project names.
+    ToggleWide,
 }
 
-/// The top part of the rail (Home, projects, `+`). The caller draws the bottom icons.
+/// The top part of the rail (Home, projects, `+`, » / «). The caller draws the bottom icons.
 pub fn rail_projects(ui: &mut egui::Ui, d: &RailData<'_>) -> Vec<RailEvent> {
     let p = pal(ui);
     let mut out = Vec::new();
+    let wide = d.wide;
     ui.add_space(10.0);
     // ⌂ Home
-    let r = square_slot(ui);
+    let (r, sq) = rail_slot(ui, "home", wide);
     let hover = r.hovered();
+    paint_row_hover(ui, &r, wide, hover || d.home_on);
     paint_square(
         ui,
-        r.rect,
+        sq,
         SquareLook {
             fill: if d.home_on || hover {
                 p.surface1
@@ -140,22 +160,25 @@ pub fn rail_projects(ui: &mut egui::Ui, d: &RailData<'_>) -> Vec<RailEvent> {
             hover,
         },
     );
-    if r.on_hover_text(format!(
-        "Home — every project at a glance   {}",
-        theme::shortcut("Shift+H")
-    ))
-    .clicked()
-    {
+    let home_sub = format!("every project · {}", theme::shortcut("Shift+H"));
+    if wide {
+        paint_row_label(ui, sq, r.rect, "Home", &home_sub, d.home_on);
+    } else if hover {
+        flyout(ui, sq, "Home", &home_sub);
+    }
+    if r.clicked() {
         out.push(RailEvent::Home);
     }
     ui.add_space(SQ_GAP);
     // separator
     let (sep, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    let (x0, x1) = if wide {
+        (sep.left() + 14.0, sep.right() - 14.0)
+    } else {
+        (sep.center().x - 14.0, sep.center().x + 14.0)
+    };
     ui.painter().line_segment(
-        [
-            pos2(sep.center().x - 14.0, sep.center().y),
-            pos2(sep.center().x + 14.0, sep.center().y),
-        ],
+        [pos2(x0, sep.center().y), pos2(x1, sep.center().y)],
         Stroke::new(1.0, p.border),
     );
     ui.add_space(SQ_GAP);
@@ -174,13 +197,19 @@ pub fn rail_projects(ui: &mut egui::Ui, d: &RailData<'_>) -> Vec<RailEvent> {
         )),
         _ => None,
     };
-    let mut dragged_rect = None;
+    let mut dragged: Option<(&RailProject, Rect, Rect)> = None;
+    // dev only (`FOXGIT_DEMO=railhover:<n>`): show a row as hovered in a screenshot
+    #[cfg(debug_assertions)]
+    let demo_hover: Option<usize> = ui
+        .ctx()
+        .data(|m| m.get_temp(egui::Id::unique("nav_rail_demo_hover")));
+    #[cfg(not(debug_assertions))]
+    let demo_hover: Option<usize> = None;
     for (i, pr) in d.projects.iter().enumerate() {
-        let r = square_slot(ui);
-        let hover = r.hovered();
-        let rect = r.rect;
+        let (r, sq) = rail_slot(ui, ("project", pr.key.as_str()), wide);
+        let hover = r.hovered() || demo_hover == Some(i);
         if r.drag_started() {
-            let grab = pointer_y.map_or(SQ / 2.0, |y| y - rect.top());
+            let grab = pointer_y.map_or(SQ / 2.0, |y| y - sq.top());
             dragging = Some((i, grab));
             ui.ctx().data_mut(|m| m.insert_temp(drag_id, (i, grab)));
         }
@@ -198,15 +227,33 @@ pub fn rail_projects(ui: &mut egui::Ui, d: &RailData<'_>) -> Vec<RailEvent> {
             }
             _ => 0.0,
         };
-        if is_dragged {
-            dragged_rect = Some((pr, rect));
+        let key = if i < 9 {
+            theme::shortcut(&(i + 1).to_string())
         } else {
-            paint_project(
-                ui,
-                rect.translate(vec2(0.0, shift)),
-                pr,
-                hover && dragging.is_none(),
-            );
+            String::new()
+        };
+        let sub = branch_line(&pr.branch, &key);
+        if is_dragged {
+            dragged = Some((pr, sq, r.rect));
+        } else {
+            let off = vec2(0.0, shift);
+            let quiet = dragging.is_none();
+            if wide {
+                paint_row_hover_rect(ui, r.rect.translate(off), hover && quiet || pr.active);
+            }
+            paint_project(ui, sq.translate(off), pr, hover && quiet);
+            if wide {
+                paint_row_label(
+                    ui,
+                    sq.translate(off),
+                    r.rect.translate(off),
+                    &pr.name,
+                    &sub,
+                    pr.active,
+                );
+            } else if hover && quiet {
+                flyout(ui, sq, &pr.name, &sub);
+            }
         }
         if r.drag_stopped() {
             if let (Some((from, _)), Some(to)) = (dragging, target) {
@@ -217,12 +264,6 @@ pub fn rail_projects(ui: &mut egui::Ui, d: &RailData<'_>) -> Vec<RailEvent> {
             ui.ctx().data_mut(|m| m.remove::<(usize, f32)>(drag_id));
             dragging = None;
         }
-        let key = if i < 9 {
-            format!("   {}", theme::shortcut(&(i + 1).to_string()))
-        } else {
-            String::new()
-        };
-        let r = r.on_hover_text(format!("{}{key}", pr.tip));
         if r.clicked() {
             out.push(RailEvent::Select(i));
         }
@@ -243,6 +284,17 @@ pub fn rail_projects(ui: &mut egui::Ui, d: &RailData<'_>) -> Vec<RailEvent> {
             }
             ui.separator();
             if ui
+                .button(if wide {
+                    "Hide project names"
+                } else {
+                    "Show project names"
+                })
+                .clicked()
+            {
+                out.push(RailEvent::ToggleWide);
+                ui.close();
+            }
+            if ui
                 .button(format!("Close project   ({})", theme::shortcut("W")))
                 .clicked()
             {
@@ -252,22 +304,36 @@ pub fn rail_projects(ui: &mut egui::Ui, d: &RailData<'_>) -> Vec<RailEvent> {
         });
         ui.add_space(SQ_GAP);
     }
-    // the dragged square follows the pointer, on top
-    if let (Some((pr, rect)), Some(y), Some((_, grab))) = (dragged_rect, pointer_y, dragging) {
+    // the dragged one follows the pointer, on top
+    if let (Some((pr, sq, row)), Some(y), Some((_, grab))) = (dragged, pointer_y, dragging) {
         let top = (y - grab).clamp(first_top, first_top + pitch * (n.max(1) - 1) as f32);
-        let r = Rect::from_min_size(pos2(rect.left(), top), rect.size());
+        let dy = top - sq.top();
         let layer = egui::LayerId::new(
             egui::Order::Tooltip,
             egui::Id::unique("nav_rail_drag_layer"),
         );
         let painter = ui.ctx().layer_painter(layer);
-        paint_project_with(&painter, ui, r, pr, true);
+        if wide {
+            painter.rect_filled(row.translate(vec2(0.0, dy)), 10.0, p.surface1);
+            label_with(
+                &painter,
+                ui,
+                sq.translate(vec2(0.0, dy)),
+                row.translate(vec2(0.0, dy)),
+                &pr.name,
+                &branch_line(&pr.branch, ""),
+                true,
+            );
+        }
+        paint_project_with(&painter, ui, sq.translate(vec2(0.0, dy)), pr, true);
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
     // + open / clone
-    let r = square_slot(ui);
+    let (r, rect) = rail_slot(ui, "add", wide);
     let hover = r.hovered();
-    let rect = r.rect;
+    if wide {
+        paint_row_hover_rect(ui, r.rect, hover || d.add_on);
+    }
     let painter = ui.painter();
     if hover || d.add_on {
         painter.rect_filled(rect, 12.0, p.hover);
@@ -287,20 +353,191 @@ pub fn rail_projects(ui: &mut egui::Ui, d: &RailData<'_>) -> Vec<RailEvent> {
     if d.add_on {
         paint_active_bar(ui, rect);
     }
-    if r.on_hover_text("Open a folder or clone a repository")
-        .clicked()
-    {
+    if wide {
+        paint_row_label(
+            ui,
+            rect,
+            r.rect,
+            "Open project",
+            "folder or clone",
+            d.add_on,
+        );
+    } else if hover {
+        flyout(ui, rect, "Open project", "a folder, or clone a repository");
+    }
+    if r.clicked() {
         out.push(RailEvent::Add);
+    }
+    // » / «: names on or off
+    ui.add_space(SQ_GAP);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    let hit = if wide {
+        Rect::from_min_max(
+            pos2(row.left() + 6.0, row.top()),
+            pos2(row.right() - 8.0, row.bottom()),
+        )
+    } else {
+        Rect::from_center_size(row.center(), vec2(SQ, 26.0))
+    };
+    let r = ui
+        .interact(hit, egui::Id::unique("nav_rail_wide"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let c = if r.hovered() { p.text } else { p.faint };
+    if r.hovered() {
+        ui.painter().rect_filled(hit, 7.0, p.hover);
+    }
+    let icon_x = if wide {
+        row.left() + RAIL_W / 2.0
+    } else {
+        row.center().x
+    };
+    ui.painter().text(
+        pos2(icon_x, row.center().y),
+        egui::Align2::CENTER_CENTER,
+        if wide { "«" } else { "»" },
+        FontId::proportional(16.0),
+        c,
+    );
+    if wide {
+        ui.painter().text(
+            pos2(row.left() + RAIL_W - 6.0, row.center().y),
+            egui::Align2::LEFT_CENTER,
+            "Hide names",
+            FontId::proportional(12.0),
+            c,
+        );
+    }
+    let r = if wide {
+        r
+    } else {
+        r.on_hover_text("Show project names")
+    };
+    if r.clicked() {
+        out.push(RailEvent::ToggleWide);
     }
     out
 }
 
-/// A 42×42 slot centred in the rail.
-fn square_slot(ui: &mut egui::Ui) -> Response {
+/// "⎇ branch · ⌘1" (either part may be missing).
+fn branch_line(branch: &str, key: &str) -> String {
+    match (branch.is_empty(), key.is_empty()) {
+        (false, false) => format!("{} {branch}  ·  {key}", theme::BRANCH),
+        (false, true) => format!("{} {branch}", theme::BRANCH),
+        (true, false) => key.to_string(),
+        (true, true) => String::new(),
+    }
+}
+
+/// One rail row: the clickable area (the square, or the whole row when names show) and the 42×42
+/// square (centred, or at the left). The id comes from `key` — never an auto id, which shifts
+/// with the rows above and made clicks land on the wrong widget.
+fn rail_slot(
+    ui: &mut egui::Ui,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    wide: bool,
+) -> (Response, Rect) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), SQ), Sense::hover());
-    let rect = Rect::from_center_size(row.center(), vec2(SQ, SQ));
-    ui.interact(rect, ui.next_auto_id(), Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    let sq = if wide {
+        Rect::from_min_size(
+            pos2(row.left() + (RAIL_W - SQ) / 2.0, row.top()),
+            vec2(SQ, SQ),
+        )
+    } else {
+        Rect::from_center_size(row.center(), vec2(SQ, SQ))
+    };
+    let hit = if wide {
+        Rect::from_min_max(
+            pos2(row.left() + 6.0, row.top()),
+            pos2(row.right() - 8.0, row.bottom()),
+        )
+    } else {
+        sq
+    };
+    let r = ui
+        .interact(
+            hit,
+            egui::Id::unique(("nav_rail", key)),
+            Sense::click_and_drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    (r, sq)
+}
+
+/// The row background when names show (hover / selected).
+fn paint_row_hover(ui: &egui::Ui, r: &Response, wide: bool, on: bool) {
+    if wide {
+        paint_row_hover_rect(ui, r.rect, on);
+    }
+}
+
+fn paint_row_hover_rect(ui: &egui::Ui, rect: Rect, on: bool) {
+    if on {
+        ui.painter().rect_filled(rect, 10.0, pal(ui).hover);
+    }
+}
+
+/// Name (+ a second line) to the right of a square, cut with "…".
+fn paint_row_label(ui: &egui::Ui, sq: Rect, row: Rect, title: &str, sub: &str, strong: bool) {
+    label_with(ui.painter(), ui, sq, row, title, sub, strong);
+}
+
+fn label_with(
+    painter: &egui::Painter,
+    ui: &egui::Ui,
+    sq: Rect,
+    row: Rect,
+    title: &str,
+    sub: &str,
+    strong: bool,
+) {
+    let p = pal(ui);
+    let x = sq.right() + 10.0;
+    let max_w = row.right() - x - 6.0;
+    let tc = if strong { p.text_strong } else { p.text };
+    let tg = ellipsized(painter, title, FontId::proportional(13.0), tc, max_w);
+    if sub.is_empty() {
+        painter.galley(pos2(x, sq.center().y - tg.size().y / 2.0), tg, tc);
+        return;
+    }
+    let sg = ellipsized(painter, sub, FontId::proportional(11.0), p.faint, max_w);
+    let h = tg.size().y + 1.0 + sg.size().y;
+    let top = sq.center().y - h / 2.0;
+    if strong {
+        painter.galley(pos2(x + 0.45, top), tg.clone(), tc);
+    }
+    painter.galley(pos2(x, top), tg.clone(), tc);
+    painter.galley(pos2(x, top + tg.size().y + 1.0), sg, p.faint);
+}
+
+/// The name card shown right away next to a hovered square (icons-only rail).
+fn flyout(ui: &egui::Ui, sq: Rect, title: &str, sub: &str) {
+    let p = pal(ui);
+    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("nav_rail_flyout"));
+    let painter = ui.ctx().layer_painter(layer);
+    let tg = painter.layout_no_wrap(title.to_string(), FontId::proportional(13.0), p.text_strong);
+    let sg = (!sub.is_empty())
+        .then(|| painter.layout_no_wrap(sub.to_string(), FontId::proportional(11.0), p.subtext));
+    let w = tg.size().x.max(sg.as_ref().map_or(0.0, |g| g.size().x)) + 22.0;
+    let h = tg.size().y + sg.as_ref().map_or(0.0, |g| g.size().y + 2.0) + 14.0;
+    let r = Rect::from_min_size(pos2(sq.right() + 14.0, sq.center().y - h / 2.0), vec2(w, h));
+    painter.rect_filled(r.expand(1.0), 9.0, p.border_strong);
+    painter.rect_filled(r, 8.0, p.raised);
+    let tip = [
+        pos2(r.left() - 6.0, r.center().y),
+        pos2(r.left() + 1.0, r.center().y - 6.0),
+        pos2(r.left() + 1.0, r.center().y + 6.0),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        tip.to_vec(),
+        p.raised,
+        Stroke::NONE,
+    ));
+    let y = r.top() + 7.0;
+    painter.galley(pos2(r.left() + 11.45, y), tg.clone(), p.text_strong);
+    painter.galley(pos2(r.left() + 11.0, y), tg.clone(), p.text_strong);
+    if let Some(g) = sg {
+        painter.galley(pos2(r.left() + 11.0, y + tg.size().y + 2.0), g, p.subtext);
+    }
 }
 
 struct SquareLook<'a> {

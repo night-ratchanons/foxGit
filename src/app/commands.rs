@@ -456,6 +456,11 @@ impl FoxGitApp {
                     self.dark = false;
                     self.apply_theme(ctx);
                 }
+                "railwide" => self.nav.rail_wide = true,
+                "railhover" => {
+                    let n: usize = arg.parse().unwrap_or(0);
+                    ctx.data_mut(|m| m.insert_temp(egui::Id::unique("nav_rail_demo_hover"), n));
+                }
                 "changes" => self.tabs[i].view = View::FileStatus,
                 "history" => self.tabs[i].view = View::History,
                 "github" => self.tabs[i].view = View::GitHub,
