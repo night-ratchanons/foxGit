@@ -551,8 +551,9 @@ fn prepared_tasks_follow_the_write_back_choices() {
         move_status: true,
         tick: true,
         comment: true,
+        pr: false,
     };
-    let p = prepare(&d, Some("in progress"), all);
+    let p = prepare(&d, Some("in progress"), None, all);
     assert_eq!(p.branch, "cu/DEV-12-fix-login-with-sso");
     assert!(p.prompt.contains(&tag("86abc1234")));
     let l = &p.link;
@@ -566,8 +567,9 @@ fn prepared_tasks_follow_the_write_back_choices() {
         move_status: false,
         tick: false,
         comment: false,
+        pr: false,
     };
-    let l = prepare(&d, Some("in progress"), none).link;
+    let l = prepare(&d, Some("in progress"), None, none).link;
     assert!(
         l.status_to.is_empty() && !l.tick && !l.comment,
         "nothing written"
@@ -577,7 +579,10 @@ fn prepared_tasks_follow_the_write_back_choices() {
         plan_finished(
             &l,
             "```clickup-done\nAdd tests\n```",
-            true,
+            AfterDone {
+                comment: true,
+                move_done: false
+            },
             Some(1),
             "b",
             "Claude Code"
@@ -587,7 +592,7 @@ fn prepared_tasks_follow_the_write_back_choices() {
             == 1,
         "only the comment asked for here"
     );
-    assert!(plan_pr(&l, "https://github.com/a/b/pull/1").is_none());
+    assert!(plan_pr(&l, "https://github.com/a/b/pull/1", on_pr(&l)).is_empty());
 }
 
 #[test]
@@ -595,10 +600,12 @@ fn write_back_plans() {
     let l = prepare(
         &detail(),
         Some("in progress"),
+        None,
         WriteOpts {
             move_status: true,
             tick: true,
             comment: true,
+            pr: false,
         },
     )
     .link;
@@ -608,7 +615,14 @@ fn write_back_plans() {
         Call::put("/task/86abc1234".into(), json!({"status": "in progress"}))
     );
     let text = "Done.\n```clickup-done\nAdd tests\nUnit tests\nReproduce it\nSomething else\n```";
-    let plan = plan_finished(&l, text, true, Some(3), "cu/DEV-12-fix", "Claude Code");
+    let plan = plan_finished(
+        &l,
+        text,
+        on_finished(&l),
+        Some(3),
+        "cu/DEV-12-fix",
+        "Claude Code",
+    );
     let calls: Vec<(&str, &str)> = plan
         .calls
         .iter()
@@ -633,7 +647,14 @@ fn write_back_plans() {
     assert_eq!(plan.notes.len(), 1);
     assert!(plan.notes[0].0.contains("“Something else”"));
     // no block: a note, no ticks; comment only when asked (the first time)
-    let plan = plan_finished(&l, "Done, no block", false, None, "b", "Codex");
+    let plan = plan_finished(
+        &l,
+        "Done, no block",
+        AfterDone::default(),
+        None,
+        "b",
+        "Codex",
+    );
     assert!(plan.calls.is_empty());
     assert!(plan.notes[0].0.contains("nothing ticked"));
     // items ticked by an earlier turn count as done
@@ -642,7 +663,7 @@ fn write_back_plans() {
     let plan = plan_finished(
         &later,
         "```clickup-done\nAdd tests\nUpdate the docs\n```",
-        false,
+        AfterDone::default(),
         None,
         "b",
         "Codex",
@@ -652,9 +673,10 @@ fn write_back_plans() {
         plan.calls[0].call.path,
         "/checklist/cl-1/checklist_item/i-4"
     );
-    let pr = plan_pr(&l, "https://github.com/a/b/pull/7").unwrap();
+    let pr = plan_pr(&l, "https://github.com/a/b/pull/7", on_pr(&l));
+    assert_eq!(pr.len(), 1, "no done status: only the link");
     assert_eq!(
-        pr.call.body.unwrap()["comment_text"],
+        pr[0].call.body.clone().unwrap()["comment_text"],
         "Pull request: https://github.com/a/b/pull/7"
     );
     assert_eq!(
@@ -668,17 +690,19 @@ fn executing_a_plan_reports_ticks_together_and_failures_alone() {
     let l = prepare(
         &detail(),
         None,
+        None,
         WriteOpts {
             move_status: true,
             tick: true,
             comment: true,
+            pr: false,
         },
     )
     .link;
     let plan = plan_finished(
         &l,
         "```clickup-done\nAdd tests\nUnit tests\nUpdate the docs\n```",
-        true,
+        on_finished(&l),
         Some(2),
         "b",
         "Claude Code",
@@ -1184,4 +1208,363 @@ fn saved_config_without_the_list_view_fields_still_loads() {
     assert!(!c.move_status);
     let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
     assert_eq!(back, c);
+}
+
+// ---------------------------------------------------------------------------
+// When it's done: status, pull request, branches (work.rs)
+// ---------------------------------------------------------------------------
+
+fn flow() -> Vec<Status> {
+    vec![
+        status("to do", "open", 0),
+        status("dev in progress", "custom", 1),
+        status("review", "custom", 2),
+        status("ready to test", "custom", 3),
+        status("complete", "closed", 4),
+    ]
+}
+
+#[test]
+fn picks_the_done_status_and_never_moves_backwards() {
+    let st = flow();
+    let todo = st[0].clone();
+    assert_eq!(choose_done(&st).map(|s| s.name.as_str()), Some("review"));
+    let no_review = vec![st[0].clone(), st[1].clone(), st[3].clone(), st[4].clone()];
+    assert_eq!(
+        choose_done(&no_review).map(|s| s.name.as_str()),
+        Some("ready to test")
+    );
+    assert_eq!(
+        choose_done(&[st[0].clone(), st[4].clone()]),
+        None,
+        "no match: don't move"
+    );
+    assert_eq!(
+        choose_done(&[status("QA / Testing", "custom", 1)]).map(|s| s.name.as_str()),
+        Some("QA / Testing")
+    );
+    // remembered for the List, else the guess
+    assert_eq!(
+        done_target(&todo, Some("dev in progress"), &st, Some("Ready to Test")).as_deref(),
+        Some("ready to test")
+    );
+    assert_eq!(
+        done_target(&todo, Some("dev in progress"), &st, None).as_deref(),
+        Some("review")
+    );
+    assert_eq!(done_target(&todo, None, &st, Some("")), None, "don't move");
+    // never backwards: not before the task's status, nor before the start status
+    let testing = st[3].clone();
+    assert_eq!(done_target(&testing, None, &st, Some("review")), None);
+    assert_eq!(
+        done_target(&testing, None, &st, Some("ready to test")),
+        None
+    );
+    assert_eq!(
+        done_target(&todo, Some("ready to test"), &st, Some("review")),
+        None,
+        "it starts further along"
+    );
+    assert_eq!(
+        done_target(&testing, None, &st, Some("complete")).as_deref(),
+        Some("complete")
+    );
+    // finished tasks stay; a removed status isn't guessed at
+    assert_eq!(done_target(&st[4], None, &st, Some("ready to test")), None);
+    assert_eq!(done_target(&todo, None, &st, Some("gone")), None);
+    // statuses not read: the remembered name is trusted
+    assert_eq!(
+        done_target(&todo, None, &[], Some("ready to test")).as_deref(),
+        Some("ready to test")
+    );
+    assert_eq!(done_target(&todo, None, &[], None), None);
+}
+
+fn link(id: &str, pr: bool) -> Link {
+    Link {
+        id: id.into(),
+        key: format!("DEV-{id}"),
+        name: format!("Task {id}"),
+        url: task_url(id),
+        comment: true,
+        tick: true,
+        done_to: "ready to test".into(),
+        pr,
+        ..Default::default()
+    }
+}
+
+/// The calls a plan makes, as "METHOD path".
+fn paths(planned: &[Planned]) -> Vec<String> {
+    planned
+        .iter()
+        .map(|p| format!("{} {}", p.call.method, p.call.path))
+        .collect()
+}
+
+#[test]
+fn after_done_without_a_pull_request() {
+    let mut l = link("a", false);
+    l.items = vec![item("i-1", "Add tests", false)];
+    let after = on_finished(&l);
+    assert_eq!(
+        after,
+        AfterDone {
+            comment: true,
+            move_done: true
+        }
+    );
+    let plan = plan_finished(
+        &l,
+        "```clickup-done\nAdd tests\n```",
+        after,
+        Some(2),
+        "b",
+        "Codex",
+    );
+    assert_eq!(
+        paths(&plan.calls),
+        [
+            "PUT /checklist/cl-1/checklist_item/i-1",
+            "PUT /task/a",
+            "POST /task/a/comment"
+        ],
+        "ticks, then the done status, then the comment"
+    );
+    assert_eq!(
+        plan.calls[1].call.body,
+        Some(json!({"status": "ready to test"}))
+    );
+    // once: a second good turn neither moves nor comments again
+    let mut again = l.clone();
+    again.commented = true;
+    again.done_moved = true;
+    again.state = LinkState::Done;
+    assert_eq!(on_finished(&again), AfterDone::default());
+    // a pull request opened later (by hand): its link only
+    assert_eq!(
+        on_pr(&again),
+        AfterDone {
+            comment: true,
+            move_done: false
+        }
+    );
+    // nothing allowed: nothing planned
+    let mut quiet = link("q", false);
+    quiet.comment = false;
+    quiet.done_to.clear();
+    assert_eq!(on_finished(&quiet), AfterDone::default());
+    assert!(plan_done(&quiet).is_none());
+}
+
+#[test]
+fn after_done_with_a_pull_request() {
+    let mut l = link("a", true);
+    l.items = vec![item("i-1", "Add tests", false)];
+    // the turn: ticks only
+    let after = on_finished(&l);
+    assert_eq!(after, AfterDone::default());
+    let plan = plan_finished(&l, "```clickup-done\nAdd tests\n```", after, None, "b", "x");
+    assert_eq!(
+        paths(&plan.calls),
+        ["PUT /checklist/cl-1/checklist_item/i-1"]
+    );
+    // the pull request: done status, then its link
+    l.state = LinkState::Done;
+    let after = on_pr(&l);
+    assert_eq!(
+        after,
+        AfterDone {
+            comment: true,
+            move_done: true
+        }
+    );
+    let calls = plan_pr(&l, "https://github.com/o/r/pull/3", after);
+    assert_eq!(paths(&calls), ["PUT /task/a", "POST /task/a/comment"]);
+    assert_eq!(
+        calls[1].call.body.clone().unwrap()["comment_text"],
+        "Pull request: https://github.com/o/r/pull/3"
+    );
+    // a task whose turn failed, was stopped or never ran isn't moved — the link still comes
+    for state in [LinkState::Failed, LinkState::Working, LinkState::Waiting] {
+        let mut f = l.clone();
+        f.state = state;
+        assert_eq!(
+            on_pr(&f),
+            AfterDone {
+                comment: true,
+                move_done: false
+            },
+            "{state:?}"
+        );
+    }
+    // once
+    let mut done = l.clone();
+    done.done_moved = true;
+    done.pr_commented = true;
+    assert_eq!(on_pr(&done), AfterDone::default());
+    assert!(plan_pr(&done, "u", on_pr(&done)).is_empty());
+}
+
+/// One by one, three tasks, the second fails: with a pull request nothing moves (the PR waits
+/// for the last step); without one, only the task that went well moves.
+#[test]
+fn a_failed_step_moves_nothing_in_either_mode() {
+    for pr in [true, false] {
+        let mut links = vec![link("1", pr), link("2", pr), link("3", pr)];
+        let mut moved: Vec<String> = Vec::new();
+        // step 1 goes well
+        let a = on_finished(&links[0]);
+        links[0].state = LinkState::Done;
+        links[0].done_moved |= a.move_done;
+        if a.move_done {
+            moved.push(links[0].id.clone());
+        }
+        // step 2 fails: no Finished report at all; step 3 never runs
+        links[1].state = LinkState::Failed;
+        if pr {
+            // no pull request is opened while a step waits; even one opened by hand moves
+            // only the task that went well
+            for l in &links {
+                if on_pr(l).move_done {
+                    moved.push(l.id.clone());
+                }
+            }
+        }
+        assert_eq!(moved, ["1"], "pr: {pr}");
+    }
+}
+
+#[test]
+fn branches_to_start_from_and_open_the_pull_request_into() {
+    let b =
+        |local: &[&str], remote: &[&str], current: Option<&str>, default: Option<&str>| Branches {
+            local: local.iter().map(|x| x.to_string()).collect(),
+            remote: remote.iter().map(|x| x.to_string()).collect(),
+            current: current.map(String::from),
+            default: default.map(String::from),
+        };
+    // develop, even when the checkout is a feature branch
+    let full = b(
+        &["develop", "feature/core", "main"],
+        &["origin/develop", "origin/main", "origin/release/1.4"],
+        Some("feature/core"),
+        Some("main"),
+    );
+    assert_eq!(full.start_default().as_deref(), Some("develop"));
+    assert_eq!(full.pr_default().as_deref(), Some("develop"));
+    assert_eq!(
+        full.start_choices(),
+        ["develop", "feature/core", "main", "origin/release/1.4"]
+    );
+    assert_eq!(
+        full.pr_choices(),
+        ["develop", "feature/core", "main", "release/1.4"]
+    );
+    // develop only on the remote: start from origin/develop, PR into develop
+    let remote_only = b(
+        &["main"],
+        &["origin/develop", "origin/main"],
+        Some("main"),
+        Some("main"),
+    );
+    assert_eq!(
+        remote_only.start_default().as_deref(),
+        Some("origin/develop")
+    );
+    assert_eq!(remote_only.pr_default().as_deref(), Some("develop"));
+    // no develop: the default branch
+    let no_dev = b(
+        &["main", "feature/x"],
+        &["origin/main"],
+        Some("feature/x"),
+        Some("main"),
+    );
+    assert_eq!(no_dev.start_default().as_deref(), Some("main"));
+    assert_eq!(no_dev.pr_default().as_deref(), Some("main"));
+    // no default either: the current branch
+    let bare = b(&["feature/core"], &[], Some("feature/core"), None);
+    assert_eq!(bare.start_default().as_deref(), Some("feature/core"));
+    assert_eq!(bare.pr_default().as_deref(), Some("feature/core"));
+    assert_eq!(Branches::default().start_default(), None);
+    // a remembered branch while it's still there, else the default
+    let choices = full.pr_choices();
+    assert_eq!(
+        chosen("release/1.4", Some(&choices), full.pr_default()),
+        "release/1.4"
+    );
+    assert_eq!(chosen("gone", Some(&choices), full.pr_default()), "develop");
+    assert_eq!(chosen("", Some(&choices), full.pr_default()), "develop");
+    assert_eq!(chosen("mine", None, None), "mine", "branches not read yet");
+    assert_eq!(chosen("", None, None), "");
+}
+
+#[test]
+fn pull_request_title_and_body_name_every_task() {
+    let one = vec![link("z9ba4yucqt", true)];
+    assert_eq!(pr_title(&one), "Task z9ba4yucqt");
+    let two = vec![link("a", true), link("b", true)];
+    assert_eq!(pr_title(&two), "ClickUp: 2 tasks (DEV-a, DEV-b)");
+    let mut five: Vec<Link> = ["z9ba4yucqt", "b", "c", "d", "e"]
+        .iter()
+        .map(|i| link(i, true))
+        .collect();
+    five[0].key = "#z9ba4yucqt".into();
+    assert_eq!(pr_title(&five), "ClickUp: 5 tasks (#z9ba4yucqt …)");
+    let body = pr_body(
+        &two,
+        "Done: limits per key.\n```clickup-done\nAdd tests\n```\nAll green.",
+        "Claude Code",
+    );
+    assert_eq!(
+        body,
+        "ClickUp tasks:\n- [Task a](https://app.clickup.com/t/a) (DEV-a)\n- [Task b](https://app.clickup.com/t/b) (DEV-b)\n\n## Summary\nDone: limits per key.\nAll green.\n\n_Opened by FoxGit when Claude Code finished._"
+    );
+    let body = pr_body(&one, "", "Codex");
+    assert!(body.starts_with("ClickUp task:\n- [Task z9ba4yucqt]"));
+    assert!(!body.contains("## Summary"));
+    assert_eq!(strip_done_block("a\n~~~clickup-done\nx\n~~~\nb"), "a\nb");
+    assert_eq!(strip_done_block("no block"), "no block");
+}
+
+#[test]
+fn start_bar_choices_are_remembered_per_list_and_project() {
+    let mut c = Config::default();
+    assert_eq!(c.done_status_for("l1"), None);
+    c.set_done_status("l1", "ready to test");
+    c.set_done_status("l1", "review");
+    c.set_done_status("l2", "");
+    assert_eq!(c.done_status_for("l1"), Some("review"));
+    assert_eq!(c.done_status_for("l2"), Some(""), "don't move, on purpose");
+    let repo = std::path::Path::new("/w/askme");
+    let p = c.prefs(repo);
+    assert_eq!(p.repo, repo);
+    assert!(!p.pr && !p.draft && p.start.is_empty() && p.pr_base.is_empty());
+    c.set_prefs(ProjectPrefs {
+        repo: repo.into(),
+        start: "develop".into(),
+        pr: true,
+        pr_base: "develop".into(),
+        draft: false,
+    });
+    c.set_prefs(ProjectPrefs {
+        pr_base: "main".into(),
+        ..c.prefs(repo)
+    });
+    assert_eq!(c.projects.len(), 1);
+    assert_eq!(
+        (c.prefs(repo).pr_base.as_str(), c.prefs(repo).pr),
+        ("main", true)
+    );
+    let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(back, c);
+    // saved by the version before: no done statuses, no project choices
+    let old: Config =
+        serde_json::from_str(r#"{"account": "Mali", "projects": [{"repo": "/w/x"}]}"#).unwrap();
+    assert!(old.done_statuses.is_empty());
+    assert!(!old.projects[0].pr && old.projects[0].pr_base.is_empty());
+    // a Link saved before (no done status / PR fields) loads too
+    let l: Link = serde_json::from_str(r#"{"id": "a", "key": "DEV-1", "comment": true}"#).unwrap();
+    assert!(l.done_to.is_empty() && !l.pr && !l.done_moved);
+    assert!(!on_finished(&l).move_done);
 }

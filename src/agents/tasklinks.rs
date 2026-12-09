@@ -11,6 +11,7 @@
 //! workbench (`workbench/header.rs`).
 
 use super::{AgentKind, Agents, Line, NewTask, Role, StartMode, Task};
+use crate::clickup::work::PrChoice;
 use crate::clickup::work::{self, LinkState};
 use crate::clickup::{ChatEvent, Link, Prepared};
 use std::path::{Path, PathBuf};
@@ -26,6 +27,9 @@ pub struct LinkedStart {
     /// One chat doing them in order (the rest as Steps), else a chat per task.
     pub one_by_one: bool,
     pub tasks: Vec<Prepared>,
+    /// Open a pull request when done: one by one after the last step went well, side by side
+    /// per chat (Auto PR with this base / draft flag).
+    pub pr: Option<PrChoice>,
 }
 
 impl Agents {
@@ -50,7 +54,7 @@ impl Agents {
             model: s.model.clone(),
             plan: false,
             profile: None,
-            auto_pr: false,
+            auto_pr: s.pr.is_some(),
             installed: Vec::new(),
             focus: false,
             target: None,
@@ -68,6 +72,7 @@ impl Agents {
             );
             let id = self.create(new(&first.prompt), s.exe.clone());
             if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                set_pr(t, s.pr.as_ref());
                 t.title = work::batch_title(&refs);
                 if s.tasks.len() > 1 {
                     let st = &mut t.x.steps;
@@ -86,6 +91,7 @@ impl Agents {
                 );
                 let id = self.create(new(&p.prompt), s.exe.clone());
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    set_pr(t, s.pr.as_ref());
                     t.title = work::batch_title(&[&p.link]);
                 }
                 ids.push(id);
@@ -109,7 +115,8 @@ impl Agents {
         }
     }
 
-    /// A pull request was opened for `head` in `repo`: the ClickUp comments it allows.
+    /// A pull request was opened for `head` in `repo`: the ClickUp write-back it allows (and
+    /// no second one from Auto PR).
     pub fn pr_opened(&mut self, repo: &Path, head: &str, url: &str) -> Vec<ChatEvent> {
         let mut out = Vec::new();
         for t in self
@@ -117,6 +124,7 @@ impl Agents {
             .iter_mut()
             .filter(|t| t.repo == repo && t.branch == head)
         {
+            t.x.pr_opened = true;
             pr_opened(t, url, &mut out);
         }
         out
@@ -125,6 +133,16 @@ impl Agents {
     /// Agents and whether they're installed (checked again every few seconds).
     pub fn installed_kinds(&mut self) -> Vec<(AgentKind, bool)> {
         self.installed()
+    }
+}
+
+/// Auto PR for a chat started from the ClickUp start bar: into the picked branch ("" = the
+/// chat's base), draft or ready for review.
+fn set_pr(t: &mut Task, pr: Option<&PrChoice>) {
+    if let Some(pr) = pr {
+        t.x.auto_pr = true;
+        t.x.pr_base = Some(pr.base.trim().to_string()).filter(|b| !b.is_empty());
+        t.x.pr_ready = !pr.draft;
     }
 }
 
@@ -197,10 +215,12 @@ pub fn finished(t: &mut Task, out: &mut Vec<ChatEvent>) {
     if l.state == LinkState::Done && work::parse_done(&text).is_none() {
         return;
     }
-    let comment = l.comment && !l.commented;
+    // without a pull request to wait for: the done status and the comment now
+    let after = work::on_finished(l);
     // the plan sees the task as it was before this turn
     let link = l.clone();
-    l.commented |= comment;
+    l.commented |= after.comment;
+    l.done_moved |= after.move_done;
     l.state = LinkState::Done;
     // remember what the plan ticks, so a later turn doesn't tick it again
     if l.tick {
@@ -222,7 +242,7 @@ pub fn finished(t: &mut Task, out: &mut Vec<ChatEvent>) {
         chat: t.id,
         link,
         text,
-        comment,
+        after,
         worktree: t.worktree.clone(),
         base: t.base.clone(),
         branch: t.branch.clone(),
@@ -240,17 +260,23 @@ pub fn failed(t: &mut Task) {
     }
 }
 
-/// A pull request was opened for this chat's branch: its link, once per task.
+/// A pull request was opened for this chat's branch: its link once per task, and — when the
+/// start asked for the PR — the done status of every task whose turn went well.
 pub fn pr_opened(t: &mut Task, url: &str, out: &mut Vec<ChatEvent>) {
     for l in &mut t.x.links {
-        if l.comment && !l.pr_commented {
-            l.pr_commented = true;
-            out.push(ChatEvent::PrOpened {
-                chat: t.id,
-                link: l.clone(),
-                url: url.to_string(),
-            });
+        let after = work::on_pr(l);
+        if !after.comment && !after.move_done {
+            continue;
         }
+        let link = l.clone();
+        l.pr_commented |= after.comment;
+        l.done_moved |= after.move_done;
+        out.push(ChatEvent::PrOpened {
+            chat: t.id,
+            link,
+            url: url.to_string(),
+            after,
+        });
     }
 }
 
@@ -388,12 +414,19 @@ mod tests {
         }
     }
 
-    /// Tick two tasks → "Do them one by one": one chat, the second task a step; both prompts go
-    /// to the (fake) agent in order, and each task's write-back is planned from what it said.
-    #[test]
+    /// A repository with one commit, a stand-in `claude` that answers with the task id it got,
+    /// a clickup-done block and a file it wrote, and `Agents` making copies in a temp folder.
     #[cfg(unix)]
-    fn one_by_one_sends_both_tasks_in_order_and_plans_the_write_back() {
-        use crate::clickup::work::{execute, plan_finished, plan_started, prepare, WriteOpts};
+    struct Fake {
+        repo: tempfile::TempDir,
+        _bin: tempfile::TempDir,
+        _wt: tempfile::TempDir,
+        exe: PathBuf,
+        agents: Agents,
+    }
+
+    #[cfg(unix)]
+    fn fake() -> Fake {
         use std::collections::HashMap;
         use std::os::unix::fs::PermissionsExt;
         let repo = tempfile::tempdir().unwrap();
@@ -412,7 +445,7 @@ mod tests {
         std::fs::write(r.join("a.txt"), "a\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "first"]);
-        // answers with the task id it got and a clickup-done block
+        // answers with the task id it got and a clickup-done block; t3 fails
         let bin = tempfile::tempdir().unwrap();
         let exe = bin.path().join("claude");
         std::fs::write(
@@ -421,9 +454,11 @@ mod tests {
 prompt=$(cat)
 id=$(printf '%s\n' "$prompt" | sed -n 's/^ClickUp task id: //p' | head -n 1)
 echo "$id" >> ../order.txt
+echo "$id" > "done-$id.txt"
 echo '{"type":"system","subtype":"init","session_id":"sess-cu"}'
 case "$id" in
   t1) done='Add tests' ;;
+  t3) exit 1 ;;
   *) done='Write the docs\nSomething else' ;;
 esac
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"Did %s\\n```clickup-done\\n%s\\n```"}]}}\n' "$id" "$done"
@@ -442,17 +477,77 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
             HashMap::new(),
             Vec::new(),
         );
-        let wt_root = tempfile::tempdir().unwrap();
-        agents.worktree_root = wt_root.path().to_path_buf();
+        let wt = tempfile::tempdir().unwrap();
+        agents.worktree_root = wt.path().to_path_buf();
+        Fake {
+            repo,
+            _bin: bin,
+            _wt: wt,
+            exe,
+            agents,
+        }
+    }
+
+    /// Poll until chat `id` has no step left and nothing runs; `each` sees every poll.
+    #[cfg(unix)]
+    fn run_steps(agents: &mut Agents, id: u64, mut each: impl FnMut(&mut Agents)) {
+        for _ in 0..1200 {
+            agents.poll();
+            each(agents);
+            let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+            let settled = t.x.steps.todo.is_empty() || t.x.steps.paused.is_some();
+            if settled && !t.x.steps.running && t.runner.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        each(agents);
+    }
+
+    /// The calls a plan would make, as "METHOD path body".
+    fn record(planned: Vec<crate::clickup::work::Planned>, calls: &mut Vec<String>) {
+        crate::clickup::work::execute(planned, |c| {
+            calls.push(format!(
+                "{} {} {}",
+                c.method,
+                c.path,
+                c.body.clone().unwrap_or_default()
+            ));
+            Ok(())
+        });
+    }
+
+    fn report(e: &ChatEvent) -> String {
+        match e {
+            ChatEvent::Started { link, .. } => format!("started {}", link.id),
+            ChatEvent::Finished { link, .. } => format!("finished {}", link.id),
+            ChatEvent::PrOpened { link, .. } => format!("pr {}", link.id),
+        }
+    }
+
+    /// Tick two tasks → "Do them one by one": one chat, the second task a step; both prompts go
+    /// to the (fake) agent in order, and each task's write-back is planned from what it said —
+    /// without a pull request, the done status moves right after each good turn.
+    #[test]
+    #[cfg(unix)]
+    fn one_by_one_sends_both_tasks_in_order_and_plans_the_write_back() {
+        use crate::clickup::work::{execute, plan_finished, plan_started, prepare, WriteOpts};
+        let mut f = fake();
+        let r = f.repo.path().to_path_buf();
+        let r = r.as_path();
+        let exe = f.exe.clone();
+        let agents = &mut f.agents;
         let all = WriteOpts {
             move_status: true,
             tick: true,
             comment: true,
+            pr: false,
         };
         let tasks = vec![
             prepare(
                 &detail("t1", "DEV-1", "First thing", "c1", &[("a", "Add tests")]),
                 Some("in progress"),
+                None,
                 all,
             ),
             prepare(
@@ -464,6 +559,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
                     &[("b", "Write the docs")],
                 ),
                 Some("doing"),
+                Some("ready to test"),
                 all,
             ),
         ];
@@ -476,20 +572,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
             model: String::new(),
             one_by_one: true,
             tasks,
+            pr: None,
         });
         assert_eq!(ids.len(), 1, "one chat");
         let id = ids[0];
         let mut events = Vec::new();
-        for _ in 0..1200 {
-            agents.poll();
-            events.extend(agents.take_link_events());
-            let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
-            if t.x.steps.todo.is_empty() && !t.x.steps.running && t.runner.is_none() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
-        events.extend(agents.take_link_events());
+        run_steps(agents, id, |a| events.extend(a.take_link_events()));
         let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
         let (worktree, branch) = (t.worktree.clone(), t.branch.clone());
         assert_eq!(t.branch, "cu/DEV-1-DEV-2");
@@ -524,12 +612,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
                 ChatEvent::Finished {
                     link,
                     text,
-                    comment,
+                    after,
                     branch,
                     agent,
                     ..
                 } => {
-                    let plan = plan_finished(link, text, *comment, Some(1), branch, agent);
+                    let plan = plan_finished(link, text, *after, Some(1), branch, agent);
                     lines.extend(plan.notes);
                     plan.calls
                 }
@@ -545,7 +633,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
                 Ok(())
             }));
         }
-        assert_eq!(calls.len(), 6, "{calls:#?}");
+        assert_eq!(calls.len(), 7, "{calls:#?}");
         assert_eq!(calls[0], r#"PUT /task/t1 {"status":"in progress"}"#);
         assert_eq!(
             calls[1],
@@ -562,7 +650,10 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
             calls[4],
             r#"PUT /checklist/c2/checklist_item/b {"resolved":true}"#
         );
-        assert!(calls[5].starts_with("POST /task/t2/comment "));
+        // no pull request asked for: the done status right after the good turn, then the comment
+        assert_eq!(calls[5], r#"PUT /task/t2 {"status":"ready to test"}"#);
+        assert!(calls[6].starts_with("POST /task/t2/comment "));
+        assert!(agents.take_actions().is_empty(), "no Auto PR");
         assert!(lines
             .iter()
             .any(|(l, _)| l == "ClickUp DEV-1: ticked “Add tests”"));
@@ -585,6 +676,254 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
             delete_branch: true,
         }
         .run(r);
+    }
+
+    /// "One by one" with "Open a pull request into develop" (not a draft) and a done status:
+    /// the turns only tick checklist items; one pull request after the last step — into
+    /// develop, ready for review, every task in its body —; only then does every task move to
+    /// its done status and get the PR's link.
+    #[test]
+    #[cfg(unix)]
+    fn one_by_one_with_a_pull_request_moves_the_tasks_after_it() {
+        use crate::clickup::work::{plan_finished, plan_pr, prepare, AfterDone, WriteOpts};
+        let mut f = fake();
+        let r = f.repo.path().to_path_buf();
+        let opts = WriteOpts {
+            move_status: false,
+            tick: true,
+            comment: true,
+            pr: true,
+        };
+        let tasks = vec![
+            prepare(
+                &detail("t1", "DEV-1", "First thing", "c1", &[("a", "Add tests")]),
+                None,
+                Some("ready to test"),
+                opts,
+            ),
+            prepare(
+                &detail(
+                    "t2",
+                    "DEV-2",
+                    "Second thing",
+                    "c2",
+                    &[("b", "Write the docs")],
+                ),
+                None,
+                Some("ready to test"),
+                opts,
+            ),
+        ];
+        let ids = f.agents.start_linked(LinkedStart {
+            repo: r.clone(),
+            repo_name: "demo".into(),
+            base: "main".into(),
+            kind: AgentKind::Claude,
+            exe: f.exe.clone(),
+            model: String::new(),
+            one_by_one: true,
+            tasks,
+            pr: Some(PrChoice {
+                base: "develop".into(),
+                draft: false,
+            }),
+        });
+        let id = ids[0];
+        // what happened, in order: the chat's reports and what it asked the app to do
+        let mut seq: Vec<String> = Vec::new();
+        let mut events = Vec::new();
+        let mut actions = Vec::new();
+        run_steps(&mut f.agents, id, |a| {
+            for e in a.take_link_events() {
+                seq.push(report(&e));
+                events.push(e);
+            }
+            for act in a.take_actions() {
+                seq.push("auto pr".into());
+                actions.push(act);
+            }
+        });
+        assert_eq!(
+            seq,
+            [
+                "started t1",
+                "finished t1",
+                "started t2",
+                "finished t2",
+                "auto pr"
+            ],
+            "one pull request, after the last step"
+        );
+        let [super::super::TaskAction::AutoPr {
+            base,
+            draft,
+            title,
+            body,
+            branch,
+            ..
+        }] = actions.as_slice()
+        else {
+            panic!("one Auto PR");
+        };
+        assert_eq!((base.as_str(), *draft), ("develop", false));
+        assert_eq!(title, "ClickUp: 2 tasks (DEV-1, DEV-2)");
+        assert!(
+            body.contains("- [First thing](https://app.clickup.com/t/t1) (DEV-1)"),
+            "{body}"
+        );
+        assert!(body.contains("- [Second thing](https://app.clickup.com/t/t2) (DEV-2)"));
+        assert!(
+            body.contains("## Summary") && !body.contains("clickup-done"),
+            "{body}"
+        );
+        let branch = branch.clone();
+        // the turns: checklist ticks only — the done status and the comment wait for the PR
+        let mut calls: Vec<String> = Vec::new();
+        for e in &events {
+            if let ChatEvent::Finished {
+                link,
+                text,
+                after,
+                branch,
+                agent,
+                ..
+            } = e
+            {
+                assert_eq!(*after, AfterDone::default(), "{} waits", link.id);
+                record(
+                    plan_finished(link, text, *after, Some(1), branch, agent).calls,
+                    &mut calls,
+                );
+            }
+        }
+        assert_eq!(
+            calls,
+            [
+                r#"PUT /checklist/c1/checklist_item/a {"resolved":true}"#,
+                r#"PUT /checklist/c2/checklist_item/b {"resolved":true}"#,
+            ]
+        );
+        // the app opened it: now each task moves to its done status, then gets the link
+        calls.clear();
+        let pr = f
+            .agents
+            .pr_opened(&r, &branch, "https://github.com/o/r/pull/9");
+        assert_eq!(pr.len(), 2);
+        for e in &pr {
+            if let ChatEvent::PrOpened {
+                link, url, after, ..
+            } = e
+            {
+                record(plan_pr(link, url, *after), &mut calls);
+            }
+        }
+        assert_eq!(calls.len(), 4, "{calls:#?}");
+        assert_eq!(calls[0], r#"PUT /task/t1 {"status":"ready to test"}"#);
+        assert!(calls[1].starts_with("POST /task/t1/comment ") && calls[1].contains("pull/9"));
+        assert_eq!(calls[2], r#"PUT /task/t2 {"status":"ready to test"}"#);
+        assert!(calls[3].starts_with("POST /task/t2/comment "));
+        assert!(
+            f.agents
+                .pr_opened(&r, &branch, "https://github.com/o/r/pull/9")
+                .is_empty(),
+            "once"
+        );
+        // saved and loaded again: the PR choice stays with the chat
+        let saved = f.agents.saved();
+        let back: Vec<super::super::SavedTask> =
+            serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+        assert_eq!(back[0].pr_base.as_deref(), Some("develop"));
+        assert!(back[0].pr_ready && back[0].pr_opened);
+        assert!(back[0].clickup.iter().all(|l| l.pr && l.done_moved));
+        let wt = f.agents.tasks[0].worktree.display().to_string();
+        let _ = crate::git::Op::AgentCleanup {
+            worktree: wt,
+            branch,
+            delete_branch: true,
+        }
+        .run(&r);
+    }
+
+    /// A step that fails pauses the rest: its task never moves to the done status, and no pull
+    /// request is opened (one by one opens it only after the last step went well).
+    #[test]
+    #[cfg(unix)]
+    fn a_failed_step_never_moves_its_task_and_holds_the_pull_request() {
+        use crate::clickup::work::{prepare, WriteOpts};
+        let mut f = fake();
+        let r = f.repo.path().to_path_buf();
+        let opts = WriteOpts {
+            move_status: false,
+            tick: true,
+            comment: true,
+            pr: true,
+        };
+        let task = |id: &str, key: &str| {
+            prepare(
+                &detail(id, key, "Thing", &format!("c-{id}"), &[("x", "Do it")]),
+                None,
+                Some("ready to test"),
+                opts,
+            )
+        };
+        let ids = f.agents.start_linked(LinkedStart {
+            repo: r.clone(),
+            repo_name: "demo".into(),
+            base: "main".into(),
+            kind: AgentKind::Claude,
+            exe: f.exe.clone(),
+            model: String::new(),
+            one_by_one: true,
+            // t3 fails (the fake agent exits with an error)
+            tasks: vec![
+                task("t1", "DEV-1"),
+                task("t3", "DEV-3"),
+                task("t2", "DEV-2"),
+            ],
+            pr: Some(PrChoice {
+                base: "develop".into(),
+                draft: true,
+            }),
+        });
+        let id = ids[0];
+        let mut seq: Vec<String> = Vec::new();
+        let mut actions = 0;
+        run_steps(&mut f.agents, id, |a| {
+            seq.extend(a.take_link_events().iter().map(report));
+            actions += a.take_actions().len();
+        });
+        assert_eq!(seq[..2], ["started t1", "finished t1"]);
+        assert!(!seq.iter().any(|x| x == "finished t3"), "{seq:?}");
+        assert_eq!(actions, 0, "no pull request while a step waits");
+        let t = f.agents.tasks.iter().find(|t| t.id == id).unwrap();
+        assert!(t.x.steps.paused.is_some());
+        assert_eq!(t.x.steps.todo.len(), 1, "t2 waits");
+        let state = |id: &str| t.x.links.iter().find(|l| l.id == id).unwrap().state;
+        assert_eq!(state("t1"), LinkState::Done);
+        assert_ne!(state("t3"), LinkState::Done);
+        assert_eq!(state("t2"), LinkState::Waiting);
+        let branch = t.branch.clone();
+        let wt = t.worktree.display().to_string();
+        // a pull request opened by hand anyway: only the task whose turn went well moves
+        let pr = f
+            .agents
+            .pr_opened(&r, &branch, "https://github.com/o/r/pull/4");
+        let moved: Vec<&str> = pr
+            .iter()
+            .filter_map(|e| match e {
+                ChatEvent::PrOpened { link, after, .. } if after.move_done => {
+                    Some(link.id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moved, ["t1"]);
+        let _ = crate::git::Op::AgentCleanup {
+            worktree: wt,
+            branch,
+            delete_branch: true,
+        }
+        .run(&r);
     }
 
     #[test]

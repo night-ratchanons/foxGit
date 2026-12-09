@@ -296,6 +296,24 @@ pub struct Config {
     pub comment: bool,
     /// The task list's grouping (`listview::GroupBy::key`; "" = by status).
     pub group_by: String,
+    /// The "done" status picked per List: (list id, status name; "" = don't move).
+    pub done_statuses: Vec<(String, String)>,
+    /// Start-from branch and pull-request choices per project.
+    pub projects: Vec<ProjectPrefs>,
+}
+
+/// What the start bar remembers for a project.
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ProjectPrefs {
+    pub repo: PathBuf,
+    /// The branch chats start from ("" = `Branches::start_default`).
+    pub start: String,
+    /// Open a pull request when the chat is done.
+    pub pr: bool,
+    /// Its base ("" = `Branches::pr_default`).
+    pub pr_base: String,
+    pub draft: bool,
 }
 
 impl Default for Config {
@@ -310,6 +328,8 @@ impl Default for Config {
             tick: true,
             comment: true,
             group_by: String::new(),
+            done_statuses: Vec::new(),
+            projects: Vec::new(),
         }
     }
 }
@@ -359,6 +379,37 @@ impl Config {
         self.statuses.retain(|(l, _)| l != list_id);
         self.statuses
             .push((list_id.to_string(), status.to_string()));
+    }
+
+    pub fn done_status_for(&self, list_id: &str) -> Option<&str> {
+        self.done_statuses
+            .iter()
+            .find(|(l, _)| l == list_id)
+            .map(|(_, s)| s.as_str())
+    }
+
+    pub fn set_done_status(&mut self, list_id: &str, status: &str) {
+        self.done_statuses.retain(|(l, _)| l != list_id);
+        self.done_statuses
+            .push((list_id.to_string(), status.to_string()));
+    }
+
+    /// The project's remembered choices (defaults when there are none yet).
+    pub fn prefs(&self, repo: &std::path::Path) -> ProjectPrefs {
+        self.projects
+            .iter()
+            .find(|p| crate::shell::model::same(&p.repo, repo))
+            .cloned()
+            .unwrap_or_else(|| ProjectPrefs {
+                repo: repo.to_path_buf(),
+                ..Default::default()
+            })
+    }
+
+    pub fn set_prefs(&mut self, p: ProjectPrefs) {
+        self.projects
+            .retain(|x| !crate::shell::model::same(&x.repo, &p.repo));
+        self.projects.push(p);
     }
 }
 
@@ -964,6 +1015,60 @@ fn load_statuses(token: &str, list: &str) -> Result<Vec<Status>, String> {
     )?))
 }
 
+/// A repository's branches for the start bar (libgit2, read only; on a thread).
+pub fn read_branches(repo: &std::path::Path) -> Result<work::Branches, String> {
+    let r = git2::Repository::open(repo).map_err(|e| e.message().to_string())?;
+    let mut b = work::Branches::default();
+    for item in r.branches(None).map_err(|e| e.message().to_string())? {
+        let Ok((br, kind)) = item else {
+            continue;
+        };
+        let Ok(Some(name)) = br.name() else {
+            continue;
+        };
+        match kind {
+            git2::BranchType::Local => b.local.push(name.to_string()),
+            git2::BranchType::Remote if !name.ends_with("/HEAD") => b.remote.push(name.to_string()),
+            git2::BranchType::Remote => {}
+        }
+    }
+    b.local.sort();
+    b.remote.sort();
+    b.current = r
+        .head()
+        .ok()
+        .filter(|h| h.is_branch())
+        .and_then(|h| h.shorthand().ok().map(String::from));
+    // the remote's default branch: origin/HEAD → refs/remotes/origin/main
+    let remote = r
+        .remotes()
+        .ok()
+        .and_then(|rs| {
+            let names: Vec<String> = rs.iter().flatten().flatten().map(String::from).collect();
+            names
+                .iter()
+                .find(|n| *n == "origin")
+                .or(names.first())
+                .cloned()
+        })
+        .unwrap_or_else(|| "origin".into());
+    b.default = r
+        .find_reference(&format!("refs/remotes/{remote}/HEAD"))
+        .ok()
+        .and_then(|h| h.symbolic_target().ok().flatten().map(String::from))
+        .and_then(|t| {
+            t.strip_prefix(&format!("refs/remotes/{remote}/"))
+                .map(String::from)
+        })
+        .or_else(|| {
+            ["main", "master"]
+                .into_iter()
+                .find(|n| b.local.iter().any(|l| l == n))
+                .map(String::from)
+        });
+    Ok(b)
+}
+
 /// Files changed in an agent's copy since it left `base` (committed or not, new ones too).
 pub fn changed_files(worktree: &std::path::Path, base: &str) -> Option<usize> {
     let r = git2::Repository::open(worktree).ok()?;
@@ -1171,6 +1276,7 @@ enum Msg {
     ),
     /// Write-back results: the chat, and its lines (text, ok).
     Wrote(u64, Vec<(String, bool)>),
+    Branches(PathBuf, Result<work::Branches, String>),
 }
 
 /// What the ClickUp page asks the app to do.
@@ -1185,10 +1291,14 @@ pub enum Event {
     /// Start ticked tasks now: one chat with steps, or a chat per task (all in `repo`).
     Start {
         repo: PathBuf,
+        /// The branch the chats start from ("" = the project's current branch).
+        base: String,
         kind: AgentKind,
         model: String,
         one_by_one: bool,
         tasks: Vec<Prepared>,
+        /// Open a pull request when done (one by one: after the last step; else per chat).
+        pr: Option<work::PrChoice>,
     },
 }
 
@@ -1197,21 +1307,27 @@ pub enum Event {
 pub enum ChatEvent {
     /// The task's turn started (move it to `link.status_to`).
     Started { chat: u64, link: Link },
-    /// A turn for the task ended well: tick what the agent says it finished, comment once.
+    /// A turn for the task ended well: tick what the agent says it finished; without a pull
+    /// request to wait for, the done status and the comment (once — `work::on_finished`).
     Finished {
         chat: u64,
         link: Link,
         /// What the agent said in that turn.
         text: String,
-        /// Post the "done" comment (the first time only).
-        comment: bool,
+        after: work::AfterDone,
         worktree: PathBuf,
         base: String,
         branch: String,
         agent: String,
     },
-    /// A pull request was opened for the chat's branch.
-    PrOpened { chat: u64, link: Link, url: String },
+    /// A pull request was opened for the chat's branch: its link, and the done status when the
+    /// start asked for the PR (`work::on_pr`).
+    PrOpened {
+        chat: u64,
+        link: Link,
+        url: String,
+        after: work::AfterDone,
+    },
 }
 
 /// The agents the start bar offers (from the app every frame).
@@ -1269,6 +1385,8 @@ pub struct ClickUp {
     spaces: HashMap<String, Load<Vec<Space>>>,
     lists: HashMap<String, Load<Vec<Place>>>,
     statuses: HashMap<String, Load<Vec<Status>>>,
+    /// Branches of the projects ticked tasks go to (start from / pull request into), when read.
+    branches: HashMap<PathBuf, (Instant, Load<work::Branches>)>,
     tasks: Option<(Query, Instant, Load<Vec<Task>>)>,
     details: HashMap<String, Load<Detail>>,
     pub filter: Filter,
@@ -1314,6 +1432,7 @@ impl Default for ClickUp {
             spaces: HashMap::new(),
             lists: HashMap::new(),
             statuses: HashMap::new(),
+            branches: HashMap::new(),
             tasks: None,
             details: HashMap::new(),
             filter: Filter::default(),
@@ -1508,6 +1627,31 @@ impl ClickUp {
         });
     }
 
+    /// A project's branches for the start bar (read again after a minute).
+    fn want_branches(&mut self, repo: &std::path::Path) {
+        if self.demo {
+            return;
+        }
+        let fresh = self.branches.get(repo).is_some_and(|(at, l)| {
+            matches!(l, Load::Busy) || at.elapsed() < Duration::from_secs(60)
+        });
+        if fresh {
+            return;
+        }
+        // keep what's shown while it's read again
+        let keep = match self.branches.remove(repo) {
+            Some((_, Load::Done(b))) => Load::Done(b),
+            _ => Load::Busy,
+        };
+        self.branches
+            .insert(repo.to_path_buf(), (Instant::now(), keep));
+        let repo = repo.to_path_buf();
+        self.spawn(move || {
+            let r = read_branches(&repo);
+            Msg::Branches(repo, r)
+        });
+    }
+
     /// Keep History's links up to date with what's loaded.
     fn refresh_known(&self) {
         let Some(team) = self.team() else {
@@ -1603,6 +1747,20 @@ impl ClickUp {
                         None => notes.extend(self.finish_start()),
                     }
                 }
+                Msg::Branches(repo, r) => {
+                    let keep = matches!(self.branches.get(&repo), Some((_, Load::Done(_))));
+                    match r {
+                        Ok(b) => {
+                            self.branches.insert(repo, (Instant::now(), Load::Done(b)));
+                        }
+                        // a failed re-read keeps the branches shown
+                        Err(_) if keep => {}
+                        Err(e) => {
+                            self.branches
+                                .insert(repo, (Instant::now(), Load::Failed(e)));
+                        }
+                    }
+                }
                 Msg::Wrote(chat, lines) => {
                     for (text, ok) in lines {
                         self.chat_notes.push((chat, text.clone()));
@@ -1688,21 +1846,52 @@ impl ClickUp {
         });
     }
 
+    /// A project's start-from branch and pull request as the start bar shows them: the
+    /// remembered choices while those branches still exist, else the defaults (develop …).
+    fn branch_choices(&self, repo: &std::path::Path) -> (String, Option<work::PrChoice>) {
+        let prefs = self.cfg.prefs(repo);
+        let (start, base) = self.shown_branches(repo);
+        let pr = prefs.pr.then_some(work::PrChoice {
+            base,
+            draft: prefs.draft,
+        });
+        (start, pr)
+    }
+
+    /// (start from, pull request into) for a project — "" while its branches aren't read and
+    /// nothing is remembered.
+    fn shown_branches(&self, repo: &std::path::Path) -> (String, String) {
+        let prefs = self.cfg.prefs(repo);
+        let b = self.branches.get(repo).and_then(|(_, l)| l.done());
+        let start = work::chosen(
+            &prefs.start,
+            b.map(|b| b.start_choices()).as_deref(),
+            b.and_then(|b| b.start_default()),
+        );
+        let base = work::chosen(
+            &prefs.pr_base,
+            b.map(|b| b.pr_choices()).as_deref(),
+            b.and_then(|b| b.pr_default()),
+        );
+        (start, base)
+    }
+
     /// Everything is read: build the prompts / links and hand them to the app.
     fn finish_start(&mut self) -> Vec<(String, bool)> {
         let Some(pr) = self.preparing.take() else {
             return Vec::new();
-        };
-        let opts = work::WriteOpts {
-            move_status: self.cfg.move_status,
-            tick: self.cfg.tick,
-            comment: self.cfg.comment,
         };
         // one start per repository, in the order of the first task of each
         let mut by_repo: Vec<(PathBuf, Vec<Prepared>)> = Vec::new();
         for (t, repo) in &pr.tasks {
             let Some(d) = self.details.get(&t.id).and_then(Load::done) else {
                 continue;
+            };
+            let opts = work::WriteOpts {
+                move_status: self.cfg.move_status,
+                tick: self.cfg.tick,
+                comment: self.cfg.comment,
+                pr: self.cfg.prefs(repo).pr,
             };
             let statuses = self
                 .statuses
@@ -1712,7 +1901,14 @@ impl ClickUp {
                 .unwrap_or_default();
             let target =
                 work::status_target(&d.task.status, &statuses, self.cfg.status_for(&t.list.id));
-            let p = work::prepare(d, target.as_deref(), opts);
+            let start_to = target.as_deref().filter(|_| opts.move_status);
+            let done = work::done_target(
+                &d.task.status,
+                start_to,
+                &statuses,
+                self.cfg.done_status_for(&t.list.id),
+            );
+            let p = work::prepare(d, target.as_deref(), done.as_deref(), opts);
             match by_repo.iter_mut().find(|(r, _)| r == repo) {
                 Some((_, v)) => v.push(p),
                 None => by_repo.push((repo.clone(), vec![p])),
@@ -1726,12 +1922,15 @@ impl ClickUp {
             )];
         }
         for (repo, tasks) in by_repo {
+            let (base, pr_choice) = self.branch_choices(&repo);
             self.events.push(Event::Start {
                 repo,
+                base,
                 kind: pr.kind,
                 model: pr.model.clone(),
                 one_by_one: pr.one_by_one,
                 tasks,
+                pr: pr_choice,
             });
         }
         self.ticked.clear();
@@ -1756,23 +1955,24 @@ impl ClickUp {
                     work::plan_started(link).into_iter().collect::<Vec<_>>(),
                     Vec::new(),
                 ),
-                ChatEvent::PrOpened { chat, link, url } => (
-                    *chat,
-                    work::plan_pr(link, url).into_iter().collect(),
-                    Vec::new(),
-                ),
+                ChatEvent::PrOpened {
+                    chat,
+                    link,
+                    url,
+                    after,
+                } => (*chat, work::plan_pr(link, url, *after), Vec::new()),
                 ChatEvent::Finished {
                     chat,
                     link,
                     text,
-                    comment,
+                    after,
                     worktree,
                     base,
                     branch,
                     agent,
                 } => {
                     let files = changed_files(worktree, base);
-                    let plan = work::plan_finished(link, text, *comment, files, branch, agent);
+                    let plan = work::plan_finished(link, text, *after, files, branch, agent);
                     (*chat, plan.calls, plan.notes)
                 }
             };

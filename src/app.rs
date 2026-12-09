@@ -1774,6 +1774,7 @@ impl FoxGitApp {
                     body,
                     message,
                     commit_first,
+                    draft,
                 } => {
                     let Some(i) = self.tabs.iter().position(|t| t.path == repo) else {
                         self.notify(
@@ -1800,7 +1801,7 @@ impl FoxGitApp {
                         body,
                         head: branch.clone(),
                         base,
-                        draft: true,
+                        draft,
                         reviewers: Vec::new(),
                         assignees: info.login.into_iter().collect(),
                         labels: Vec::new(),

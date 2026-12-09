@@ -6,6 +6,19 @@ into the GitHub Release notes.
 ## [Unreleased]
 
 ### New
+- **ClickUp: choose what happens when the work is done.** The start bar now has two rows.
+  **When it starts:** *start from [develop ▾]* (the chat's copy starts from `develop` when the
+  project has it — local or `origin/develop` —, else the default branch, else the current one)
+  and *Move to [dev in progress ▾]*. **When it's done:** *Tick finished checklist items*,
+  *Move to [ready to test ▾]* (the List's statuses; remembered per List; first guess = the first
+  status named "ready" / "test" / "review"; never backwards), *Comment*, and *Open a pull request
+  into [develop ▾]* with **Draft** (off = ready for testers). One by one opens one pull request
+  after the last step went well, side by side one per chat; its title is the task's name (or
+  "ClickUp: 5 tasks (#z9ba4yucqt …)") and its body lists every task with its link plus the
+  agent's summary. With a pull request, the tasks move to the done status and get the PR link
+  only once it's open; without one, right after their turn (and its tests). A failed or
+  stopped turn never moves a task to the done status. Every choice is remembered (branches and
+  PR per project, the done status per List).
 - **ClickUp tasks as a ClickUp-style List view.** Tasks are grouped by status in the List's own
   order (open → in progress → done → closed) under a **coloured status pill** with its count, a
   tick-all box and ▾ / ▸ to fold (done / closed groups start folded); **Group by** Status ·

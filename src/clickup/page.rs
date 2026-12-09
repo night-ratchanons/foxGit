@@ -1057,19 +1057,117 @@ impl ClickUp {
                         });
                 }
                 ui.add_space(4.0);
-                // write-back
+                // what happens when it starts / when it's done (all remembered)
+                let used: Vec<PathBuf> = {
+                    let mut v: Vec<PathBuf> = Vec::new();
+                    for (_, r) in &mapped {
+                        if !v.contains(r) {
+                            v.push(r.clone());
+                        }
+                    }
+                    v
+                };
+                for r in &used {
+                    self.want_branches(r);
+                }
+                let several = used.len() > 1;
+                // the row names in one column, so "When it's done:"'s second line lines up
+                let head_w = ["When it starts:", "When it's done:"]
+                    .iter()
+                    .map(|t| {
+                        ui.painter()
+                            .layout_no_wrap(t.to_string(), egui::FontId::proportional(13.5), p.text)
+                            .size()
+                            .x
+                    })
+                    .fold(0.0, f32::max)
+                    + 8.0;
+                let head = |ui: &mut egui::Ui, text: &str| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(head_w, 22.0), egui::Sense::hover());
+                    if !text.is_empty() {
+                        ui.painter().text(
+                            rect.left_center(),
+                            egui::Align2::LEFT_CENTER,
+                            text,
+                            egui::FontId::proportional(13.5),
+                            p.text_strong,
+                        );
+                    }
+                };
                 ui.horizontal_wrapped(|ui| {
+                    head(ui, "When it starts:");
+                    if !used.is_empty() {
+                        ui.label(RichText::new("start from").color(p.text));
+                    }
+                    for r in &used {
+                        let prefix = several.then(|| repo_name(r));
+                        self.branch_picker(ui, r, false, prefix);
+                    }
+                    if !used.is_empty() {
+                        ui.add_space(6.0);
+                    }
                     ui.checkbox(&mut self.cfg.move_status, "Move to")
                         .on_hover_text("Set the task's status when its agent starts on it");
-                    ui.add_enabled_ui(self.cfg.move_status, |ui| self.status_picker(ui, ticked));
-                    ui.label(RichText::new("when it starts").color(p.text));
-                    ui.add_space(8.0);
+                    ui.add_enabled_ui(self.cfg.move_status, |ui| {
+                        self.status_picker(ui, ticked, false)
+                    });
+                });
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    head(ui, "When it's done:");
                     ui.checkbox(&mut self.cfg.tick, "Tick finished checklist items")
                         .on_hover_text("The agent lists the checklist items it finished; FoxGit ticks those (exact matches only)");
-                    ui.add_space(8.0);
-                    ui.checkbox(&mut self.cfg.comment, "Comment when done")
-                        .on_hover_text("A short comment: agent, branch, files changed — and the pull request link when one is opened");
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Move to").color(p.text))
+                        .on_hover_text("The task's status when it's done — with a pull request, once the pull request is open. Never moves a task backwards; a failed or stopped turn never moves it.");
+                    self.status_picker(ui, ticked, true);
+                    ui.add_space(6.0);
+                    ui.checkbox(&mut self.cfg.comment, "Comment")
+                        .on_hover_text("A short comment when it's done (agent, branch, files changed) — with a pull request, its link once it's open");
                 });
+                if !used.is_empty() {
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        head(ui, "");
+                        let mut prefs: Vec<ProjectPrefs> =
+                            used.iter().map(|r| self.cfg.prefs(r)).collect();
+                        let mut on = prefs.iter().all(|x| x.pr);
+                        let one_by_one = ticked.len() > 1;
+                        if ui
+                            .checkbox(&mut on, "Open a pull request into")
+                            .on_hover_text(if one_by_one {
+                                "One by one: one pull request after the last task went well · side by side: one per chat. The done status and the comment wait for it."
+                            } else {
+                                "When the agent is done: commit, push and open a pull request. The done status and the comment wait for it."
+                            })
+                            .changed()
+                        {
+                            for x in &mut prefs {
+                                x.pr = on;
+                                self.cfg.set_prefs(x.clone());
+                            }
+                        }
+                        ui.add_enabled_ui(on, |ui| {
+                            for r in &used {
+                                let prefix = several.then(|| repo_name(r));
+                                self.branch_picker(ui, r, true, prefix);
+                            }
+                            let mut draft = prefs.iter().all(|x| x.draft);
+                            if ui
+                                .checkbox(&mut draft, "Draft")
+                                .on_hover_text("Off: the pull request is ready for review (for testers)")
+                                .changed()
+                            {
+                                for r in &used {
+                                    let mut x = self.cfg.prefs(r);
+                                    x.draft = draft;
+                                    self.cfg.set_prefs(x);
+                                }
+                            }
+                        });
+                    });
+                }
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     let ready = unmapped.is_none() && self.bar.kind.is_some() && self.preparing.is_none();
@@ -1131,8 +1229,10 @@ impl ClickUp {
         }
     }
 
-    /// "Move to [status ▾]": the status per list of the ticked tasks (remembered per list).
-    fn status_picker(&mut self, ui: &mut egui::Ui, ticked: &[Task]) {
+    /// "Move to [status ▾]" per list of the ticked tasks (remembered per list): the status when
+    /// the agent starts (`done` = false: an in-progress-like one, never a finished one), or when
+    /// it's done (`done`: a "ready / test / review"-like one by default, any status).
+    fn status_picker(&mut self, ui: &mut egui::Ui, ticked: &[Task], done: bool) {
         let mut lists: Vec<Place> = Vec::new();
         for t in ticked {
             if !lists.iter().any(|l| l.id == t.list.id) {
@@ -1140,13 +1240,22 @@ impl ClickUp {
             }
         }
         let label_for = |me: &Self, list: &str| -> String {
-            match me.cfg.status_for(list) {
+            let saved = if done {
+                me.cfg.done_status_for(list)
+            } else {
+                me.cfg.status_for(list)
+            };
+            match saved {
                 Some("") => "don't move".into(),
                 Some(s) => s.to_string(),
                 None => match me.statuses.get(list) {
-                    Some(Load::Done(v)) => work::choose_progress(v)
-                        .map(|s| s.name.clone())
-                        .unwrap_or_else(|| "don't move".into()),
+                    Some(Load::Done(v)) => if done {
+                        work::choose_done(v)
+                    } else {
+                        work::choose_progress(v)
+                    }
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| "don't move".into()),
                     Some(Load::Failed(_)) => "don't move".into(),
                     _ => "…".into(),
                 },
@@ -1163,47 +1272,121 @@ impl ClickUp {
                 }
             }
         };
-        let btn = ui.button(format!("{label} ⏷"));
-        egui::Popup::menu(&btn).show(|ui| {
-            ui.set_min_width(240.0);
-            for l in &lists {
-                if lists.len() > 1 {
-                    ui.label(RichText::new(&l.name).small().strong());
-                }
-                match self.statuses.get(&l.id) {
-                    Some(Load::Done(v)) => {
-                        let v = v.clone();
-                        let cur = label_for(self, &l.id);
-                        for s in v.iter().filter(|s| !s.finished()) {
+        ui.push_id(("cu_status_picker", done), |ui| {
+            let btn = ui.button(format!("{label} ⏷"));
+            egui::Popup::menu(&btn).show(|ui| {
+                ui.set_min_width(240.0);
+                for l in &lists {
+                    if lists.len() > 1 {
+                        ui.label(RichText::new(&l.name).small().strong());
+                    }
+                    match self.statuses.get(&l.id) {
+                        Some(Load::Done(v)) => {
+                            let v = v.clone();
+                            let cur = label_for(self, &l.id);
+                            for s in v.iter().filter(|s| done || !s.finished()) {
+                                if ui
+                                    .selectable_label(cur.eq_ignore_ascii_case(&s.name), &s.name)
+                                    .clicked()
+                                {
+                                    if done {
+                                        self.cfg.set_done_status(&l.id, &s.name);
+                                    } else {
+                                        self.cfg.set_status(&l.id, &s.name);
+                                    }
+                                }
+                            }
                             if ui
-                                .selectable_label(cur.eq_ignore_ascii_case(&s.name), &s.name)
+                                .selectable_label(cur == "don't move", "Don't move")
                                 .clicked()
                             {
-                                self.cfg.set_status(&l.id, &s.name);
+                                if done {
+                                    self.cfg.set_done_status(&l.id, "");
+                                } else {
+                                    self.cfg.set_status(&l.id, "");
+                                }
                             }
                         }
-                        if ui
-                            .selectable_label(cur == "don't move", "Don't move")
-                            .clicked()
-                        {
-                            self.cfg.set_status(&l.id, "");
+                        Some(Load::Failed(e)) => {
+                            ui.label(RichText::new(e).small().color(pal(ui).red));
+                        }
+                        _ => {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Spinner::new().size(12.0));
+                                ui.label(RichText::new("Reading the statuses…").small());
+                            });
                         }
                     }
-                    Some(Load::Failed(e)) => {
-                        ui.label(RichText::new(e).small().color(pal(ui).red));
-                    }
-                    _ => {
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().size(12.0));
-                            ui.label(RichText::new("Reading the statuses…").small());
-                        });
+                    if lists.len() > 1 {
+                        ui.separator();
                     }
                 }
-                if lists.len() > 1 {
-                    ui.separator();
-                }
-            }
+            });
         });
+    }
+
+    /// "[develop ▾]": the branch chats start from (`pr` = false) or the pull request goes into,
+    /// for one project (remembered per project; `prefix` = its name when several are ticked).
+    fn branch_picker(
+        &mut self,
+        ui: &mut egui::Ui,
+        repo: &std::path::Path,
+        pr: bool,
+        prefix: Option<String>,
+    ) {
+        let p = pal(ui);
+        let (start, base) = self.shown_branches(repo);
+        let current = if pr { base } else { start };
+        let loaded = self.branches.get(repo).and_then(|(_, l)| l.done()).cloned();
+        let choices: Vec<String> = match &loaded {
+            Some(b) if pr => b.pr_choices(),
+            Some(b) => b.start_choices(),
+            None => Vec::new(),
+        };
+        if let Some(name) = prefix {
+            ui.label(RichText::new(format!("{name}:")).color(p.subtext));
+        }
+        let text = match (current.is_empty(), &loaded) {
+            (false, _) => current.clone(),
+            (true, None) if matches!(self.branches.get(repo), Some((_, Load::Busy))) => "…".into(),
+            (true, _) if pr => "the chat's branch".into(),
+            (true, _) => "current branch".into(),
+        };
+        let salt = ("cu_branch", pr, repo.display().to_string());
+        let mut picked: Option<String> = None;
+        egui::ComboBox::from_id_salt(salt)
+            .selected_text(text)
+            .width(104.0)
+            .height(320.0)
+            .show_ui(ui, |ui| {
+                if choices.is_empty() {
+                    ui.label(
+                        RichText::new("Reading the branches…")
+                            .small()
+                            .color(p.faint),
+                    );
+                }
+                for c in &choices {
+                    if ui.selectable_label(*c == current, c).clicked() {
+                        picked = Some(c.clone());
+                    }
+                }
+            })
+            .response
+            .on_hover_text(if pr {
+                "The branch the pull request goes into (remembered for this project)"
+            } else {
+                "The branch the agent's copy starts from (remembered for this project)"
+            });
+        if let Some(c) = picked {
+            let mut x = self.cfg.prefs(repo);
+            if pr {
+                x.pr_base = c;
+            } else {
+                x.start = c;
+            }
+            self.cfg.set_prefs(x);
+        }
     }
 
     fn detail_ui(&mut self, ui: &mut egui::Ui, id: &str, repos: &[(PathBuf, String)]) {
@@ -1395,13 +1578,24 @@ impl ClickUp {
                         .unwrap_or_default();
                     let target =
                         work::status_target(&t.status, &statuses, self.cfg.status_for(&t.list.id));
+                    let start_to = target.as_deref().filter(|_| self.cfg.move_status);
+                    let done = work::done_target(
+                        &t.status,
+                        start_to,
+                        &statuses,
+                        self.cfg.done_status_for(&t.list.id),
+                    );
+                    // the New chat dialog has its own Auto PR: the done status moves after a
+                    // good turn
                     let prep = work::prepare(
                         &d,
                         target.as_deref(),
+                        done.as_deref(),
                         work::WriteOpts {
                             move_status: self.cfg.move_status,
                             tick: self.cfg.tick,
                             comment: self.cfg.comment,
+                            pr: false,
                         },
                     );
                     self.events.push(Event::AskAgent {
@@ -1964,6 +2158,21 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
     if let Some(by) = arg.strip_prefix("by") {
         c.cfg.group_by = by.to_string();
     }
+    // every project's branches (made up): checked out on a feature branch, develop exists
+    for (path, _) in repos {
+        let b = work::Branches {
+            local: vec!["develop".into(), "feature/core".into(), "main".into()],
+            remote: vec![
+                "origin/develop".into(),
+                "origin/main".into(),
+                "origin/release/1.4".into(),
+            ],
+            current: Some("feature/core".into()),
+            default: Some("main".into()),
+        };
+        c.branches
+            .insert(path.clone(), (Instant::now(), Load::Done(b)));
+    }
     match arg {
         "detail" => c.selected = Some(first.id),
         "start" => {
@@ -1976,6 +2185,12 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
                     space_id: "s1".into(),
                     space: "Engineering".into(),
                     repo: path.clone(),
+                });
+                // a pull request into develop when it's done, ready for the testers
+                c.cfg.set_prefs(ProjectPrefs {
+                    repo: path.clone(),
+                    pr: true,
+                    ..Default::default()
                 });
             }
         }

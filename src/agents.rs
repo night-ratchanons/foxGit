@@ -724,6 +724,10 @@ struct Extra {
     /// Open a draft pull request once it's done.
     auto_pr: bool,
     pr_opened: bool,
+    /// Its base (None = the chat's base) — the ClickUp start bar's "into [branch]".
+    pr_base: Option<String>,
+    /// Open it ready for review instead of as a draft.
+    pr_ready: bool,
     /// A second agent reviewing this one's changes.
     reviewer: Option<Runner>,
     review_kind: Option<AgentKind>,
@@ -798,6 +802,11 @@ pub struct SavedTask {
     auto_pr: bool,
     #[serde(default)]
     pr_opened: bool,
+    /// Auto PR's base (None = the chat's base) and whether it's ready for review (not a draft).
+    #[serde(default)]
+    pr_base: Option<String>,
+    #[serde(default)]
+    pr_ready: bool,
     #[serde(default)]
     fork_from: Option<String>,
     #[serde(default)]
@@ -869,7 +878,8 @@ pub enum TaskAction {
         message: String,
         commit_first: bool,
     },
-    /// Commit + push the agent's branch, then open a draft pull request (Auto PR).
+    /// Commit + push the agent's branch, then open a pull request (Auto PR; a draft unless
+    /// the ClickUp start bar said otherwise).
     AutoPr {
         repo: PathBuf,
         worktree: PathBuf,
@@ -879,6 +889,7 @@ pub enum TaskAction {
         body: String,
         message: String,
         commit_first: bool,
+        draft: bool,
     },
     /// Put the agent's copy back to a checkpoint (`note` is told to the agent next time).
     Restore {
@@ -1097,6 +1108,8 @@ impl Agents {
                         auto_test: t.auto_test,
                         auto_pr: t.auto_pr,
                         pr_opened: t.pr_opened,
+                        pr_base: t.pr_base,
+                        pr_ready: t.pr_ready,
                         fork_from: t.fork_from,
                         push_to: t.push_to,
                         tokens: t.tokens,
@@ -1166,6 +1179,8 @@ impl Agents {
                 auto_test: t.x.auto_test,
                 auto_pr: t.x.auto_pr,
                 pr_opened: t.x.pr_opened,
+                pr_base: t.x.pr_base.clone(),
+                pr_ready: t.x.pr_ready,
                 fork_from: t.x.fork_from.clone(),
                 push_to: t.x.push_to.clone(),
                 tokens: t.x.tokens,
@@ -3213,9 +3228,11 @@ impl Task {
         }
     }
 
-    /// Commit, push and open a draft pull request — once, when Auto PR is on.
+    /// Commit, push and open a pull request (a draft unless the ClickUp start bar said
+    /// otherwise) — once, when Auto PR is on and no step is still waiting (one by one: after
+    /// the last step went well).
     fn auto_pr_action(&mut self) -> Option<TaskAction> {
-        if !self.x.auto_pr || self.x.pr_opened {
+        if !self.x.auto_pr || self.x.pr_opened || !self.x.steps.todo.is_empty() {
             return None;
         }
         self.x.pr_opened = true;
@@ -3226,6 +3243,34 @@ impl Task {
             .find(|l| l.role == Role::Agent)
             .map(|l| l.text.clone())
             .unwrap_or_default();
+        let base = self.x.pr_base.clone().unwrap_or_else(|| self.base.clone());
+        let draft = !self.x.pr_ready;
+        let message = format!(
+            "{}\n\nDone with {} in FoxGit.\n",
+            self.title,
+            self.kind.name()
+        );
+        self.push(
+            Role::Info,
+            format!(
+                "Opening a {}pull request into {base}…",
+                if draft { "draft " } else { "" }
+            ),
+        );
+        // ClickUp tasks: the task's name (or "ClickUp: 5 tasks (…)"), every task in the body
+        if !self.x.links.is_empty() {
+            return Some(TaskAction::AutoPr {
+                repo: self.repo.clone(),
+                worktree: self.worktree.clone(),
+                branch: self.branch.clone(),
+                base,
+                title: crate::clickup::work::pr_title(&self.x.links),
+                body: crate::clickup::work::pr_body(&self.x.links, &summary, self.kind.name()),
+                message,
+                commit_first: self.uncommitted() > 0,
+                draft,
+            });
+        }
         let first = self
             .log
             .iter()
@@ -3245,20 +3290,16 @@ impl Task {
             "\n\n_Opened by FoxGit when {} finished._",
             self.kind.name()
         ));
-        self.push(Role::Info, "Opening a draft pull request…".into());
         Some(TaskAction::AutoPr {
             repo: self.repo.clone(),
             worktree: self.worktree.clone(),
             branch: self.branch.clone(),
-            base: self.base.clone(),
+            base,
             title: self.title.clone(),
             body,
-            message: format!(
-                "{}\n\nDone with {} in FoxGit.\n",
-                self.title,
-                self.kind.name()
-            ),
+            message,
             commit_first: self.uncommitted() > 0,
+            draft,
         })
     }
 
@@ -3956,6 +3997,9 @@ mod tests {
         assert!(t.steps.is_empty());
         assert_eq!(t.panes, panes::Layout::default());
         assert!(t.clickup.is_empty());
+        // before the ClickUp start bar's pull request: a draft into the chat's base
+        assert_eq!(t.pr_base, None);
+        assert!(!t.pr_ready);
         // a ClickUp link saved by a newer version, with fields missing, loads too
         let newer = serde_json::json!({
             "id": 8, "kind": "Codex", "title": "t", "repo": "/r", "worktree": "/w",
@@ -3965,6 +4009,7 @@ mod tests {
         let t: SavedTask = serde_json::from_value(newer).expect("saved task with links loads");
         assert_eq!(t.clickup[0].key, "DEV-1");
         assert!(!t.clickup[0].tick && t.clickup[0].items.is_empty());
+        assert!(t.clickup[0].done_to.is_empty() && !t.clickup[0].pr && !t.clickup[0].done_moved);
         // chat lines: older ones have no `meta`; the workbench's turn cards round-trip
         let lines = serde_json::json!([
             {"role": "You", "text": "hi"},

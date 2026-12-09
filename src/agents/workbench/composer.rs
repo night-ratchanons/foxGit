@@ -360,14 +360,17 @@ fn options(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
             ui.add_enabled(has_tests, egui::Checkbox::new(&mut t.x.auto_test, label))
                 .on_hover_text("Failures go back to the agent (up to 3 times)")
                 .on_disabled_hover_text("Set a test command in Workspace setup first");
-            ui.add_enabled(
-                !t.x.pr_opened,
-                egui::Checkbox::new(
-                    &mut t.x.auto_pr,
-                    "Auto PR — open a draft pull request when it's done",
-                ),
-            )
-            .on_disabled_hover_text("The pull request is open already");
+            // the ClickUp start bar may have asked for a ready one into another branch
+            let label = format!(
+                "Auto PR — open a {}pull request{} when it's done",
+                if t.x.pr_ready { "" } else { "draft " },
+                t.x.pr_base
+                    .as_deref()
+                    .map(|b| format!(" into {b}"))
+                    .unwrap_or_default()
+            );
+            ui.add_enabled(!t.x.pr_opened, egui::Checkbox::new(&mut t.x.auto_pr, label))
+                .on_disabled_hover_text("The pull request is open already");
             ui.separator();
             ui.label(
                 RichText::new(match &t.profile {

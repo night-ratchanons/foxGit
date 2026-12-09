@@ -135,10 +135,12 @@ impl FoxGitApp {
                 }
                 Event::Start {
                     repo,
+                    base,
                     kind,
                     model,
                     one_by_one,
                     tasks,
+                    pr,
                 } => {
                     let Some(i) = self.tab_for_repo(&repo) else {
                         continue;
@@ -148,7 +150,13 @@ impl FoxGitApp {
                         continue;
                     };
                     let n = tasks.len();
-                    let base = self.agent_base(i);
+                    // the start bar's "Start from" (it lists only existing branches), else
+                    // the project's current branch
+                    let base = if base.trim().is_empty() {
+                        self.agent_base(i)
+                    } else {
+                        base
+                    };
                     let ids = self.agents.start_linked(crate::agents::LinkedStart {
                         repo: self.tabs[i].path.clone(),
                         repo_name: self.tabs[i].name.clone(),
@@ -158,6 +166,7 @@ impl FoxGitApp {
                         model,
                         one_by_one,
                         tasks,
+                        pr,
                     });
                     self.tabs[i].view = View::Agents;
                     self.tabs[i].agent_chat = if ids.len() == 1 {
