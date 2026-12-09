@@ -2411,6 +2411,13 @@ impl FoxGitApp {
         self.wc_repo_menu(ui, actions);
         ui.separator();
         if ui
+            .button("Git console — every command FoxGit runs")
+            .clicked()
+        {
+            ui.close();
+            self.show_log = true;
+        }
+        if ui
             .add_enabled(
                 self.fetch_rx.is_none(),
                 egui::Button::new("Fetch all open projects now"),

@@ -593,14 +593,21 @@ fn item(ui: &mut egui::Ui, w: &Ws, out: &mut Vec<HomeEvent>) {
                 {
                     out.push(HomeEvent::OpenChat(w.repo.clone(), w.id));
                 }
-                if w.files + w.commits > 0 && ui.small_button("View diff").clicked() {
+                if w.files + w.commits > 0
+                    && ui
+                        .add(egui::Button::new(RichText::new("View diff").small()))
+                        .clicked()
+                {
                     out.push(HomeEvent::ViewDiff(w.repo.clone(), w.id));
                 }
             });
         }
         Group::Ready => {
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("View diff").clicked() {
+                if ui
+                    .add(egui::Button::new(RichText::new("View diff").small()))
+                    .clicked()
+                {
                     out.push(HomeEvent::ViewDiff(w.repo.clone(), w.id));
                 }
                 let merge =

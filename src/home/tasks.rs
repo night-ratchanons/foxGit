@@ -266,10 +266,13 @@ fn rows_ui(
         return;
     }
     let mut toggle = None;
+    // rows + the spacing show_rows puts between them
+    let h = (ROW_H + ui.spacing().item_spacing.y) * rows.len().min(MAX_ROWS) as f32;
     egui::ScrollArea::vertical()
         .id_salt(("home_tasks", source.name()))
         .auto_shrink([false, true])
-        .max_height(ROW_H * rows.len().min(MAX_ROWS) as f32)
+        .max_height(h)
+        .min_scrolled_height(h)
         .show_rows(ui, ROW_H, rows.len(), |ui, range| {
             for r in &rows[range] {
                 let on = st.ticked.contains(&r.id);
@@ -424,7 +427,7 @@ fn row(ui: &mut egui::Ui, r: &Row, on: bool) -> (egui::Response, Option<Pick>) {
         x = b.left() - 6.0;
     }
     let state = match &r.missing {
-        Some(slug) => format!("not cloned · {slug}"),
+        Some(_) => "not cloned".to_string(),
         None => r.state.clone(),
     };
     if !state.is_empty() {
@@ -467,9 +470,9 @@ fn row(ui: &mut egui::Ui, r: &Row, on: bool) -> (egui::Response, Option<Pick>) {
             pos2((x - 4.0).max(left), rect.bottom()),
         ))
         .galley(pos2(left, cy - g.size().y / 2.0), g, p.text);
-    let resp = resp.on_hover_text(if r.missing.is_some() {
+    let resp = resp.on_hover_text(if let Some(slug) = &r.missing {
         format!(
-            "{} {}\nClone the repository to work on it here",
+            "{} {}\n{slug} isn't on this computer — clone it to work on it here",
             r.key, r.title
         )
     } else {

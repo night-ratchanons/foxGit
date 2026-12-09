@@ -191,11 +191,13 @@ impl ClickUp {
             }
             let numbered = self.ticked.len() > 1;
             let mut toggle: Option<String> = None;
-            let h = HOME_ROW_H * shown.len().min(rows.max(1)) as f32;
+            let h =
+                (HOME_ROW_H + ui.spacing().item_spacing.y) * shown.len().min(rows.max(1)) as f32;
             egui::ScrollArea::vertical()
                 .id_salt("clickup_home_list")
                 .auto_shrink([false, true])
                 .max_height(h)
+                .min_scrolled_height(h)
                 .show_rows(ui, HOME_ROW_H, shown.len(), |ui, range| {
                     for t in &shown[range] {
                         let order = self.ticked.iter().position(|x| x == &t.id).map(|i| i + 1);
@@ -634,8 +636,8 @@ impl ClickUp {
                     });
                 });
                 ui.add_space(4.0);
-                // agent · model · project
-                ui.horizontal(|ui| {
+                // agent · model · project (wraps in a narrow place, e.g. Home's Tasks panel)
+                ui.horizontal_wrapped(|ui| {
                     let installed: Vec<AgentKind> = agents
                         .installed
                         .iter()
@@ -804,7 +806,7 @@ impl ClickUp {
                         .on_hover_text("A short comment: agent, branch, files changed — and the pull request link when one is opened");
                 });
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let ready = unmapped.is_none() && self.bar.kind.is_some() && self.preparing.is_none();
                     let one_repo = mapped
                         .iter()

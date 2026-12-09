@@ -387,6 +387,114 @@ mod tests {
         assert_eq!(step_of(3, 0), Some((4, 4)), "on the last one");
     }
 
+    /// Home's Start and the Tasks panel's batches, with a fake agent that answers at once.
+    #[test]
+    #[cfg(unix)]
+    fn home_starts_chats_and_batches() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let git = |args: &[&str]| {
+            let out = crate::git::run_git(
+                r,
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                None,
+            );
+            assert!(out.ok, "{}", out.text);
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.com"]);
+        std::fs::write(r.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        let bin = tempfile::tempdir().unwrap();
+        let exe = bin.path().join("claude");
+        std::fs::write(&exe, "#!/bin/sh\ncat > /dev/null\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = eframe::egui::Context::default();
+        let mut a = Agents::new(
+            &ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            Default::default(),
+            Vec::new(),
+        );
+        let wt = tempfile::tempdir().unwrap();
+        a.worktree_root = wt.path().to_path_buf();
+        let req = |prompt: &str, mode| StartReq {
+            repo: r.to_path_buf(),
+            repo_name: "demo".into(),
+            base: "main".into(),
+            prompt: prompt.into(),
+            kind: AgentKind::Claude,
+            model: "claude-opus-5-5".into(),
+            mode,
+            plan: false,
+        };
+        // Start: a working chat, shown at once; the model is remembered
+        let id = a.start_chat(req("Fix the login", StartMode::Chat), exe.clone());
+        assert_eq!(a.opened, Some((r.to_path_buf(), id)));
+        assert_eq!(
+            a.last_models,
+            [(AgentKind::Claude, "claude-opus-5-5".into())]
+        );
+        let w = a.workspaces();
+        assert_eq!(w[0].group, Group::Working);
+        assert_eq!(w[0].model_label(), "Opus 5.5");
+        // Open empty chat: idle, waiting for its first message
+        let empty = a.start_chat(req("", StartMode::Chat), exe.clone());
+        let w = a.workspaces();
+        let e = w.iter().find(|x| x.id == empty).unwrap();
+        assert_eq!(e.title, super::super::NEW_CHAT);
+        // one by one: one chat, the rest as steps (step 1 of 3)
+        let task = |t: &str| BatchTask {
+            title: t.into(),
+            prompt: format!("do {t}"),
+            hint: None,
+        };
+        let batch = |one_by_one| BatchStart {
+            repo: r.to_path_buf(),
+            repo_name: "demo".into(),
+            base: "main".into(),
+            kind: AgentKind::Claude,
+            exe: exe.clone(),
+            model: String::new(),
+            one_by_one,
+            tasks: vec![task("a"), task("b"), task("c")],
+        };
+        let ids = a.start_batch(batch(true));
+        assert_eq!(ids.len(), 1);
+        let w = a.workspaces();
+        let one = w.iter().find(|x| x.id == ids[0]).unwrap();
+        assert_eq!(one.step, Some((1, 3)));
+        assert_eq!(one.title, "3 tasks: a");
+        // side by side: a chat each, the board shows them
+        let ids = a.start_batch(batch(false));
+        assert_eq!(ids.len(), 3);
+        assert!(a.show_board);
+        // they all finish (the fake agent answers "ok")
+        for _ in 0..400 {
+            a.poll();
+            if !a.any_running() && a.workspaces().iter().all(|w| w.group != Group::Working) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let w = a.workspaces();
+        let first = w.iter().find(|x| x.id == id).unwrap();
+        assert_eq!(first.group, Group::NeedsYou, "it answered: your turn");
+        assert_eq!(first.why, "answered — your turn");
+        // Merge / Discard of a chat go through the app like the board's
+        assert!(matches!(
+            a.ws_action(id, WsAct::Discard),
+            Some(super::super::TaskAction::Discard { .. })
+        ));
+        assert!(a.ws_action(id, WsAct::Pr).is_none(), "no remote: no PR");
+    }
+
     #[test]
     fn model_labels() {
         assert_eq!(model_label(AgentKind::Claude, ""), "");

@@ -176,6 +176,13 @@ impl Palette {
         matches
     }
 
+    /// Dev only (`FOXGIT_DEMO=palette:<query>`): type a query.
+    #[cfg(debug_assertions)]
+    pub fn demo_query(&mut self, q: &str) {
+        self.query = q.to_string();
+        self.focus = false;
+    }
+
     pub fn ui(&mut self, ctx: &egui::Context) -> Option<Cmd> {
         if !self.open {
             return None;

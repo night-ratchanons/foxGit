@@ -378,6 +378,13 @@ impl FoxGitApp {
                 // the workspace shell: Home (home:empty = nothing open, no projects),
                 // Workspaces (made-up chats), Source control
                 "home" => {
+                    // home:linear / home:clickup = that tab of the Tasks panel
+                    use crate::home::tasks::Source;
+                    match arg {
+                        "linear" => self.home.tasks.source = Some(Source::Linear),
+                        "clickup" => self.home.tasks.source = Some(Source::ClickUp),
+                        _ => {}
+                    }
                     if arg == "empty" {
                         self.tabs.clear();
                         self.projects.clear();
@@ -420,6 +427,15 @@ impl FoxGitApp {
                     }
                 }
                 "tabs" => self.show_tabs = true,
+                // projects[:remote] = the Projects page (Local / Remote)
+                "projects" => {
+                    self.open_launcher();
+                    self.launcher.mode = if arg == "remote" {
+                        tabs::LauncherMode::Remote
+                    } else {
+                        tabs::LauncherMode::Local
+                    };
+                }
                 "light" if arg.is_empty() => {
                     self.dark = false;
                     self.apply_theme(ctx);
@@ -471,6 +487,9 @@ impl FoxGitApp {
                 }
                 "palette" => {
                     self.open_palette(ctx);
+                    if !arg.is_empty() {
+                        self.palette.demo_query(arg);
+                    }
                 }
                 "settings" => self.settings.open = true,
                 // update[:downloading|ready|failed] = toolbar button states, no network
