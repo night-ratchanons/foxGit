@@ -13,6 +13,9 @@
 //! intact, and once FoxLayers is signed with a Developer ID the new app must come from the same
 //! team (Apple-anchored), so an ad-hoc or foreign-signed app is never swapped in.
 
+pub mod appcast;
+pub mod tool;
+
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
@@ -32,6 +35,36 @@ pub const REPO: Option<&str> = match option_env!("FOXGIT_REPO") {
 
 /// minisign public key (the base64 line) releases are signed with — see build.rs.
 const PUBLIC_KEY: Option<&str> = option_env!("FOXGIT_UPDATE_PUBKEY");
+
+/// The website's appcast (Sparkle format, `{platform}` filled in) — see build.rs. When set,
+/// updates come from there instead of GitHub Releases.
+const APPCAST: Option<&str> = option_env!("FOXLAYERS_APPCAST");
+/// The Ed25519 key the appcast and its downloads are signed with (base64).
+const ED_KEY: Option<&str> = option_env!("FOXLAYERS_ED_PUBKEY");
+
+/// This copy's platform in the appcast's name: macos-arm64, macos-x64, windows-x64, linux-x64 …
+pub fn platform() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        _ => "linux",
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        _ => "x64",
+    };
+    format!("{os}-{arch}")
+}
+
+/// The appcast to read: `FOXLAYERS_APPCAST` at run time (to try a mirror or a staging site),
+/// else the one compiled in.
+fn appcast_url() -> Option<String> {
+    let url = std::env::var("FOXLAYERS_APPCAST")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+        .or_else(|| APPCAST.map(String::from))?;
+    Some(url.trim().replace("{platform}", &platform()))
+}
 
 pub fn repo_url() -> Option<String> {
     REPO.map(|r| format!("https://github.com/{r}"))
@@ -54,6 +87,12 @@ pub struct Release {
     pub prerelease: bool,
     #[serde(default)]
     pub assets: Vec<Asset>,
+    /// Release notes (the appcast's description; GitHub's body).
+    #[serde(default, rename = "body")]
+    pub notes: String,
+    /// From the website's appcast: the signed download for this platform.
+    #[serde(skip)]
+    pub enclosure: Option<appcast::Enclosure>,
 }
 
 impl Release {
@@ -95,7 +134,48 @@ fn feed_url() -> Option<String> {
 
 /// Whether this build looks for updates at all.
 pub fn enabled() -> bool {
-    feed_url().is_some()
+    appcast_url().is_some() || feed_url().is_some()
+}
+
+/// The newest release in the website's appcast, if it's newer than this build. The feed must
+/// be signed by the compiled-in key.
+fn check_appcast(url: &str) -> Result<Option<Release>, String> {
+    let Some(key) = ED_KEY else {
+        return Err("This build has no update key (packaging/update-ed.pub)".into());
+    };
+    let mut r = agent(false)
+        .get(url)
+        .call()
+        .map_err(|e| format!("Network error: {e}"))?;
+    match r.status().as_u16() {
+        200 => {}
+        404 => return Ok(None),
+        s => return Err(format!("the update feed returned HTTP {s}")),
+    }
+    let body = r
+        .body_mut()
+        .with_config()
+        .limit(4 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|e| e.to_string())?;
+    appcast::verify_feed(&body, key)?;
+    let items = appcast::parse(&String::from_utf8_lossy(&body))?;
+    let os = match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        _ => "linux",
+    };
+    Ok(
+        appcast::newest(&items, VERSION, os, std::env::consts::ARCH).map(|(it, enc)| Release {
+            tag_name: it.shown_version().to_string(),
+            html_url: it.notes_link.clone().unwrap_or_default(),
+            draft: false,
+            prerelease: false,
+            assets: Vec::new(),
+            notes: it.notes.clone(),
+            enclosure: Some(enc),
+        }),
+    )
 }
 
 fn agent(download: bool) -> ureq::Agent {
@@ -113,6 +193,9 @@ fn agent(download: bool) -> ureq::Agent {
 
 /// The newest published release, if it is newer than this build.
 pub fn check() -> Result<Option<Release>, String> {
+    if let Some(url) = appcast_url() {
+        return check_appcast(&url);
+    }
     let Some(url) = feed_url() else {
         return Err("This build doesn't know where its releases are published".into());
     };
@@ -308,6 +391,10 @@ pub fn prepare(
     if let Install::Manual(why) = install {
         return Err(why.clone());
     }
+    if let Some(enc) = &rel.enclosure {
+        let key = ED_KEY.ok_or("this build has no update key")?;
+        return prepare_signed(rel, enc, key, install, dir, progress);
+    }
     let version = rel.version().to_string();
     let name = install
         .asset_name(&version)
@@ -364,6 +451,83 @@ pub fn prepare(
         what,
         log: dir.join("update.log"),
     })
+}
+
+/// An appcast download: fetched, its Ed25519 signature (and length) checked, then unpacked like
+/// a GitHub release file (.zip / .dmg on macOS, the Setup .exe, the Linux .tar.gz).
+fn prepare_signed(
+    rel: &Release,
+    enc: &appcast::Enclosure,
+    key: &str,
+    install: &Install,
+    dir: &Path,
+    progress: &dyn Fn(u64, u64),
+) -> Result<Staged, String> {
+    let version = rel.version().to_string();
+    let name = enc
+        .url
+        .split(['?', '#'])
+        .next()
+        .and_then(|u| u.rsplit('/').next())
+        .filter(|n| !n.is_empty() && !n.contains(".."))
+        .unwrap_or("update.bin")
+        .to_string();
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let file = dir.join(&name);
+    download(&agent(true), &enc.url, &file, progress)?;
+    let data = std::fs::read(&file).map_err(|e| e.to_string())?;
+    if enc.length > 0 && data.len() as u64 != enc.length {
+        let _ = std::fs::remove_file(&file);
+        return Err(format!("{name} has the wrong size — not installing it"));
+    }
+    if let Err(e) = appcast::verify_file(&data, &enc.signature, key) {
+        let _ = std::fs::remove_file(&file);
+        return Err(format!("{name}: {e} — not installing it"));
+    }
+    drop(data);
+    let lower = name.to_lowercase();
+    let what = match install {
+        Install::MacApp(target) => {
+            let new_app = if lower.ends_with(".zip") {
+                mac_unzip(&file, dir)?
+            } else {
+                mac_extract(&file, dir)?
+            };
+            mac_check_signature(target, &new_app)?;
+            StagedFile::MacApp {
+                new_app,
+                target: target.clone(),
+            }
+        }
+        Install::WinSetup { all_users } => StagedFile::WinSetup {
+            exe: file,
+            all_users: *all_users,
+        },
+        Install::LinuxBin(target) => StagedFile::LinuxBin {
+            new_bin: linux_extract(&file, dir, &version)?,
+            target: target.clone(),
+        },
+        Install::Manual(why) => return Err(why.clone()),
+    };
+    Ok(Staged {
+        version,
+        what,
+        log: dir.join("update.log"),
+    })
+}
+
+/// Unpack a zipped .app (how Sparkle ships macOS apps) with `ditto`.
+fn mac_unzip(zip: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let out = dir.join("unzipped");
+    let _ = std::fs::remove_dir_all(&out);
+    run(Command::new("ditto").arg("-x").arg("-k").arg(zip).arg(&out))?;
+    std::fs::read_dir(&out)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension() == Some(OsStr::new("app")))
+        .ok_or_else(|| "the .zip has no app in it".to_string())
 }
 
 fn get_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
@@ -992,6 +1156,104 @@ mod tests {
         assert!(!detect_from(Path::new("/usr/bin/foxgit")).automatic());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_signed_appcast_download_is_checked_and_swapped_in() {
+        use base64::Engine;
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src/FoxLayers-9.9.9-linux-x64");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("foxlayers"), "#!/bin/sh\necho new\n").unwrap();
+        let tgz = t.path().join("rel.tar.gz");
+        assert!(Command::new("tar")
+            .arg("-czf")
+            .arg(&tgz)
+            .arg("-C")
+            .arg(t.path().join("src"))
+            .arg("FoxLayers-9.9.9-linux-x64")
+            .status()
+            .unwrap()
+            .success());
+        let bytes = std::fs::read(&tgz).unwrap();
+        let name = "FoxLayers-9.9.9-linux-x64.tar.gz";
+        let base = serve(vec![(name.into(), bytes.clone())]);
+        let kp = appcast::key_pair(&base64::engine::general_purpose::STANDARD.encode([3u8; 32]))
+            .unwrap();
+        let key = appcast::public_of(&kp);
+        let enc = appcast::Enclosure {
+            url: format!("{base}/{name}"),
+            length: bytes.len() as u64,
+            os: None,
+            signature: appcast::sign_file(&bytes, &kp),
+        };
+        let rel = |enc: &appcast::Enclosure| Release {
+            tag_name: "9.9.9".into(),
+            html_url: String::new(),
+            draft: false,
+            prerelease: false,
+            assets: Vec::new(),
+            notes: String::new(),
+            enclosure: Some(enc.clone()),
+        };
+        let target = t.path().join("bin/foxlayers");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, "old").unwrap();
+        let install = Install::LinuxBin(target.clone());
+        let dir = t.path().join("updates");
+        // signed by another key: refused
+        let mut forged = enc.clone();
+        forged.signature = appcast::sign_file(
+            &bytes,
+            &appcast::key_pair(&base64::engine::general_purpose::STANDARD.encode([4u8; 32]))
+                .unwrap(),
+        );
+        let err =
+            prepare_signed(&rel(&forged), &forged, &key, &install, &dir, &|_, _| {}).unwrap_err();
+        assert!(err.contains("signature"), "{err}");
+        // the wrong size: refused
+        let mut short = enc.clone();
+        short.length += 1;
+        let err =
+            prepare_signed(&rel(&short), &short, &key, &install, &dir, &|_, _| {}).unwrap_err();
+        assert!(err.contains("size"), "{err}");
+        // good: staged and swapped in
+        let st = prepare_signed(&rel(&enc), &enc, &key, &install, &dir, &|_, _| {}).unwrap();
+        assert_eq!(st.version, "9.9.9");
+        // the swap waits for "FoxLayers" (here: a short sleep) to quit
+        let mut fake = Command::new("sleep").arg("0.3").spawn().unwrap();
+        let StagedFile::LinuxBin {
+            new_bin,
+            target: tgt,
+        } = &st.what
+        else {
+            panic!("a Linux binary is staged")
+        };
+        helper(
+            LINUX_SWAP,
+            &[
+                fake.id().to_string().as_ref(),
+                new_bin.as_os_str(),
+                tgt.as_os_str(),
+                "0".as_ref(),
+            ],
+            &st.log,
+        )
+        .unwrap();
+        fake.wait().unwrap();
+        for _ in 0..100 {
+            if std::fs::read_to_string(&target)
+                .unwrap_or_default()
+                .contains("echo new")
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(std::fs::read_to_string(&target)
+            .unwrap()
+            .contains("echo new"));
+    }
+
     /// A local HTTP server for a few files (one request per connection).
     fn serve(files: Vec<(String, Vec<u8>)>) -> String {
         use std::io::BufRead;
@@ -1052,6 +1314,8 @@ mod tests {
                     browser_download_url: format!("{base}/{n}"),
                 })
                 .collect(),
+            notes: String::new(),
+            enclosure: None,
         }
     }
 

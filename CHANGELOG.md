@@ -6,6 +6,17 @@ into the GitHub Release notes.
 ## [Unreleased]
 
 ### New
+- **Updates from the website, the way FOXTRACE updates.** FoxLayers reads a Sparkle appcast
+  from its website (`/updates/macos-arm64.xml`, `windows-x64.xml`, `linux-x64.xml` …) — the
+  same format FOXTRACE uses, so one website and one set of tools serve both — and installs a
+  download only when the feed and the file carry a valid Ed25519 signature and the right size.
+  A new version brings up an update window like Sparkle's: what's new, then **Install Update**,
+  **Skip This Version** or **Remind Me Later**, a progress bar while it downloads and **Install
+  and Relaunch** once it's checked (with "Automatically download updates" it downloads first and
+  asks when it's ready). Releasing: `foxlayers appcast keygen` makes the key, `foxlayers appcast
+  build` writes the signed feeds and a `latest.json` for the website's download page, and the
+  release workflow does it automatically once the key is set (docs/RELEASING.md). Until the
+  website is live, updates keep coming from GitHub Releases.
 - **ClickUp: watch Lists and hear about new work right away.** 🔔 **Watch** on the ClickUp page
   (or Settings → ClickUp) picks the Lists to keep an eye on — optionally only tasks assigned to
   you. Every two minutes while FoxLayers is open it asks ClickUp what changed and tells you

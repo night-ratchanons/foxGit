@@ -1283,6 +1283,7 @@ dependencies = [
 name = "foxlayers"
 version = "0.2.0"
 dependencies = [
+ "base64",
  "chrono",
  "eframe",
  "egui",
@@ -1296,6 +1297,7 @@ dependencies = [
  "regex",
  "rfd",
  "ring",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2",

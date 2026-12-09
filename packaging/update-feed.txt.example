@@ -1,0 +1,5 @@
+# The website's update feed (Sparkle appcast, the way FOXTRACE updates). Copy this file to
+# packaging/update-feed.txt and commit it together with packaging/update-ed.pub — builds then
+# check the website instead of GitHub Releases. {platform} becomes macos-arm64, macos-x64,
+# windows-x64, linux-x64 … (the files `foxlayers appcast build` writes).
+https://foxlayers.com/updates/{platform}.xml

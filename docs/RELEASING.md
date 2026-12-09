@@ -69,6 +69,34 @@
 - ทดสอบบนเครื่อง: debug build รองรับ `FOXGIT_DEMO=update:downloading|ready|failed|confirm` (ดูหน้าตาปุ่ม)
   และ `FOXGIT_DEMO=updatenow` + `FOXGIT_UPDATE_URL` (ติดตั้งแล้วเปิดใหม่ทันทีที่โหลดเสร็จ)
 
+### อัปเดตผ่านเว็บไซต์ (แบบ FOXTRACE)
+
+FOXTRACE ใช้ Sparkle: แอปอ่าน appcast ที่ `https://foxtrace.app/updates/macos-arm64.xml` (ตัวฟีดและไฟล์ดาวน์โหลดเซ็นด้วย Ed25519)
+FoxLayers อ่าน **รูปแบบเดียวกันเป๊ะ** (`src/update/appcast.rs` — ทดสอบกับฟีดจริงของ FOXTRACE แล้ว) แต่ทำงานได้ทั้ง macOS / Windows / Linux
+และมีหน้าต่างแบบ Sparkle: release notes + **Install Update / Skip This Version / Remind Me Later**
+
+ตั้งค่าครั้งแรก:
+1. สร้าง key (ครั้งเดียวตลอดชีพ — ถ้าหาย เครื่องที่ติดตั้งไปแล้วจะอัปเดตต่อไม่ได้):
+   ```bash
+   cargo run --release -- appcast keygen          # → ~/.foxlayers-release/update-ed.key (เก็บเป็นความลับ)
+   ```
+   (ใช้ key จาก Sparkle ก็ได้: `generate_keys --account foxlayers` แล้ว `generate_keys --account foxlayers -x key.txt`)
+2. เอา public key ที่พิมพ์ออกมาใส่ `packaging/update-ed.pub` และคัดลอก `packaging/update-feed.txt.example`
+   เป็น `packaging/update-feed.txt` (ใส่ URL ของเว็บ) แล้ว commit ทั้งสองไฟล์ — build ถัดไปจะเช็กที่เว็บแทน GitHub
+3. GitHub → Settings → Secrets: `UPDATE_ED_KEY` = เนื้อหาไฟล์ key, Variables: `UPDATE_DOWNLOAD_URL` = URL ที่เว็บให้ดาวน์โหลดไฟล์
+   (เช่น `https://foxlayers.com/api/v1/download/` แบบ FOXTRACE)
+
+ทุกครั้งที่ปล่อยเวอร์ชัน workflow จะสร้าง artifact **website-updates**: `macos-arm64.xml`, `macos-x64.xml`, `windows-x64.xml`,
+`linux-x64.xml` (เซ็นแล้ว) + `latest.json` (เวอร์ชัน, notes, ลิงก์ดาวน์โหลดแต่ละระบบ — ให้หน้าดาวน์โหลดของเว็บใช้)
+→ อัปโหลด `.xml` ไว้ที่ `/updates/` ของเว็บ และไฟล์ release ไว้ที่ URL ดาวน์โหลด ทำเองบนเครื่องก็ได้:
+```bash
+target/release/foxlayers appcast build --key ~/.foxlayers-release/update-ed.key --version 0.3.0 \
+  --url https://foxlayers.com/api/v1/download/ --notes notes.md --out site/updates dist/*
+```
+- แอปเช็กวันละครั้ง (และจากเมนู 🦊 → Check for updates…) ฟีดที่ลายเซ็นไม่ตรง / ไฟล์ที่ลายเซ็นหรือขนาดไม่ตรงจะไม่ติดตั้งเด็ดขาด
+- ทดสอบกับเว็บ staging: `FOXLAYERS_APPCAST=https://staging.example/updates/{platform}.xml` ตอนรัน (key ยังต้องตรงกับที่ compile ไว้)
+- ดูหน้าต่าง: `FOXGIT_DEMO=update:offer|offerdownloading|offerready`
+
 ### เมื่อได้ Apple Developer ID
 
 ใส่ secrets ตามหัวข้อ "Sign + notarize" ด้านบน ที่เหลือเป็นอัตโนมัติ:

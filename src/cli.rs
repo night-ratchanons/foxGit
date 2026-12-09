@@ -385,6 +385,10 @@ pub fn main() -> Outcome {
         .skip(1)
         .filter(|a| !a.starts_with("-psn_"))
         .collect();
+    // releasing: the website's signed update feeds (update/tool.rs), never sent to the app
+    if args.first().map(String::as_str) == Some("appcast") {
+        return Outcome::Exit(crate::update::tool::run(&args[1..]));
+    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     match parse(&args, &cwd) {
         Ok(None) => Outcome::Gui(args),

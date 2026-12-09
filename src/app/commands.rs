@@ -526,8 +526,22 @@ impl FoxGitApp {
                         draft: false,
                         prerelease: false,
                         assets: Vec::new(),
+                        notes: "## What's new\n\n- **Watch ClickUp Lists** — new and reopened tasks get an orange dot\n- Tasks an agent already has say so\n- Faster history on big repositories\n\n## Fixed\n\n- The branch glyph in commit labels".into(),
+                        enclosure: None,
                     });
-                    self.updater.demo(arg);
+                    // offer / offerready = the update window
+                    match arg {
+                        "offer" => self.update_offer = true,
+                        "offerready" => {
+                            self.updater.demo("ready");
+                            self.update_offer = true;
+                        }
+                        "offerdownloading" => {
+                            self.updater.demo("downloading");
+                            self.update_offer = true;
+                        }
+                        _ => self.updater.demo(arg),
+                    }
                     if arg == "confirm" {
                         self.updater.demo("ready");
                         self.update_confirm = true;

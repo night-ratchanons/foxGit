@@ -24,6 +24,11 @@ portable-pty = "0.9.0"
 vt100 = "0.18.1"
 sha2 = "0.11"
 minisign-verify = "0.2"
+# updates from the website's Sparkle appcast (update/appcast.rs): Ed25519 via ring and base64
+# (both already in the tree through ureq / rustls), the feed's XML via roxmltree
+ring = "0.17"
+base64 = "0.23"
+roxmltree = "0.21"
 yaml-rust2 = { version = "0.13", default-features = false }
 notify = "8"
 regex = "1"
@@ -43,7 +48,6 @@ codegen-units = 1
 strip = true
 
 [dev-dependencies]
-ring = "0.17"
 tempfile = "3"
 
 [target."cfg(windows)".build-dependencies]

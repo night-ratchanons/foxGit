@@ -128,15 +128,25 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.deb
+      # the release job signs the website's update feeds with it (`foxlayers appcast build`)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tool
+          path: target/release/foxlayers
 
   release:
     needs: [version, macos, windows, linux]
     runs-on: ubuntu-22.04
+    env:
+      # the website's update feeds (like FOXTRACE's Sparkle appcasts) — only when the key is set
+      UPDATE_ED_KEY: ${{ secrets.UPDATE_ED_KEY }}
+      UPDATE_DOWNLOAD_URL: ${{ vars.UPDATE_DOWNLOAD_URL }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          pattern: "{macos,windows,linux}"
           merge-multiple: true
       - name: Checksums and release notes
         run: |
@@ -147,6 +157,29 @@ jobs:
             on && /^## \[/ { exit }
             on { print }' CHANGELOG.md > notes.md
           sed "s/<version>/$VERSION/g" packaging/release-notes-footer.md >> notes.md
+      - uses: actions/download-artifact@v4
+        if: ${{ env.UPDATE_ED_KEY != '' && env.UPDATE_DOWNLOAD_URL != '' }}
+        with:
+          name: tool
+          path: tool
+      - name: Website update feeds (signed appcasts + latest.json)
+        if: ${{ env.UPDATE_ED_KEY != '' && env.UPDATE_DOWNLOAD_URL != '' }}
+        run: |
+          VERSION=${{ needs.version.outputs.version }}
+          awk -v v="$VERSION" '
+            $0 ~ "^## \\[" v "\\]" { on=1; next }
+            on && /^## \[/ { exit }
+            on { print }' CHANGELOG.md > changes.md
+          umask 077 && printf '%s\n' "$UPDATE_ED_KEY" > ed.key
+          chmod +x tool/foxlayers 2>/dev/null || true
+          ./tool/foxlayers appcast build --key ed.key --version "$VERSION" \
+            --url "$UPDATE_DOWNLOAD_URL" --notes changes.md --out updates artifacts/*
+          rm -f ed.key
+      - uses: actions/upload-artifact@v4
+        if: ${{ env.UPDATE_ED_KEY != '' && env.UPDATE_DOWNLOAD_URL != '' }}
+        with:
+          name: website-updates
+          path: updates/
       - uses: softprops/action-gh-release@v2
         with:
           name: FoxLayers ${{ needs.version.outputs.version }}
