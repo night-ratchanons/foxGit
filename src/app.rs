@@ -4501,10 +4501,10 @@ impl eframe::App for FoxGitApp {
         let place = self.place(&ctx);
         self.remember_place(place);
         use crate::nav::model::{HomeItem, Item, Place};
-        self.clickup.project = match place {
+        self.clickup.set_project(match place {
             Place::Project(i, Item::Tasks) => Some(self.tabs[i].path.clone()),
             _ => None,
-        };
+        });
         match place {
             Place::Projects => {
                 egui::CentralPanel::default().show(ui, |ui| self.launcher_ui(ui));
@@ -4618,7 +4618,7 @@ impl eframe::App for FoxGitApp {
             custom_agents: agents::custom::list(),
             automations: self.agents.auto.list.clone(),
             linear: self.linear.account.clone(),
-            clickup: self.clickup.cfg.clone(),
+            clickup: self.clickup.config_to_save(),
             show_project_tabs: self.show_tabs,
             nav: self.nav.clone(),
         };

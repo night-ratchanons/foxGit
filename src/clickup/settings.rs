@@ -67,14 +67,15 @@ impl ClickUp {
             });
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("When tasks start:").color(p.subtext));
-            ui.checkbox(&mut self.cfg.move_status, "move them to “in progress”");
+            ui.label(RichText::new("Defaults:").color(p.subtext));
+            ui.checkbox(&mut self.cfg.move_status, "move tasks to “in progress”");
             ui.checkbox(&mut self.cfg.tick, "tick finished checklist items");
             ui.checkbox(&mut self.cfg.comment, "comment when done");
         });
         ui.label(
             RichText::new(
-                "Also in the start bar under the ticked tasks (it remembers what you tick there).",
+                "For projects that haven't picked their own — the start bar under the ticked tasks \
+                 remembers the agent, model and these per project.",
             )
             .small()
             .color(p.faint),

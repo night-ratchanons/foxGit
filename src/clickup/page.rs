@@ -854,7 +854,31 @@ impl ClickUp {
                 })
         };
         let (mapped, unmapped) = self.repos_of(ticked, repos);
+        // the projects the ticked tasks go to, in order
+        let mut used: Vec<PathBuf> = Vec::new();
+        for (_, r) in &mapped {
+            if !used.contains(r) {
+                used.push(r.clone());
+            }
+        }
+        // whose choices the bar shows and changes: those projects, else the project whose Tasks
+        // page this is (none = the defaults)
+        let keys: Vec<PathBuf> = if used.is_empty() {
+            self.project.iter().cloned().collect()
+        } else {
+            used.clone()
+        };
+        let remembered = if keys.is_empty() {
+            "Remembered until FoxGit quits".to_string()
+        } else {
+            format!(
+                "Remembered for {}",
+                keys.iter().map(&repo_name).collect::<Vec<_>>().join(", ")
+            )
+        };
+        let mut w = self.bar_write(&keys);
         let mut start: Option<bool> = None;
+        let mut chosen: Option<(AgentKind, String)> = None;
         let frame = egui::Frame::new()
             .fill(p.raised)
             .stroke(egui::Stroke::new(1.0, p.border))
@@ -893,12 +917,20 @@ impl ClickUp {
                         .filter(|(_, ok)| *ok)
                         .map(|(k, _)| *k)
                         .collect();
-                    let kind = self
-                        .bar
-                        .kind
+                    let (saved_kind, saved_model) = self.bar_agent(&keys);
+                    let kind = saved_kind
                         .filter(|k| installed.contains(k))
                         .or_else(|| installed.contains(&agents.last_kind).then_some(agents.last_kind))
                         .or_else(|| installed.first().copied());
+                    let last_model = |k: AgentKind| {
+                        agents
+                            .last_models
+                            .iter()
+                            .rev()
+                            .find(|(x, _)| *x == k)
+                            .map(|(_, m)| m.clone())
+                            .unwrap_or_default()
+                    };
                     match kind {
                         None => {
                             ui.label(
@@ -908,26 +940,27 @@ impl ClickUp {
                         }
                         Some(kind) => {
                             ui.label(RichText::new("Agent").color(p.subtext));
+                            let mut picked: Option<AgentKind> = None;
                             egui::ComboBox::from_id_salt("cu_agent")
                                 .selected_text(kind.name())
                                 .width(120.0)
                                 .show_ui(ui, |ui| {
                                     for k in &installed {
                                         if ui.selectable_label(*k == kind, k.name()).clicked() {
-                                            self.bar.kind = Some(*k);
-                                            self.bar.model = None;
+                                            picked = Some(*k);
                                         }
                                     }
-                                });
+                                })
+                                .response
+                                .on_hover_text(&remembered);
                             let models = crate::prompts::models(kind);
-                            let last = agents
-                                .last_models
-                                .iter()
-                                .rev()
-                                .find(|(k, _)| *k == kind)
-                                .map(|(_, m)| m.clone())
-                                .unwrap_or_default();
-                            let model = self.bar.model.get_or_insert(last);
+                            // the remembered model goes with the remembered agent
+                            let mut model_text = match (saved_kind, &saved_model) {
+                                (Some(k), Some(m)) if k == kind => m.clone(),
+                                _ => last_model(kind),
+                            };
+                            let before = model_text.clone();
+                            let model = &mut model_text;
                             egui::ComboBox::from_id_salt("cu_model")
                                 .selected_text(
                                     models
@@ -950,8 +983,22 @@ impl ClickUp {
                                     ui.separator();
                                     ui.label(RichText::new("Other model id:").small().weak());
                                     ui.text_edit_singleline(model);
-                                });
-                            self.bar.kind = Some(kind);
+                                })
+                                .response
+                                .on_hover_text(&remembered);
+                            chosen = Some(match picked {
+                                Some(k) => {
+                                    let m = last_model(k);
+                                    self.set_bar_agent(&keys, k, m.clone());
+                                    (k, m)
+                                }
+                                None => {
+                                    if model_text != before {
+                                        self.set_bar_agent(&keys, kind, model_text.clone());
+                                    }
+                                    (kind, model_text)
+                                }
+                            });
                         }
                     }
                     // project(s)
@@ -1057,16 +1104,7 @@ impl ClickUp {
                         });
                 }
                 ui.add_space(4.0);
-                // what happens when it starts / when it's done (all remembered)
-                let used: Vec<PathBuf> = {
-                    let mut v: Vec<PathBuf> = Vec::new();
-                    for (_, r) in &mapped {
-                        if !v.contains(r) {
-                            v.push(r.clone());
-                        }
-                    }
-                    v
-                };
+                // what happens when it starts / when it's done (remembered per project)
                 for r in &used {
                     self.want_branches(r);
                 }
@@ -1107,24 +1145,45 @@ impl ClickUp {
                     if !used.is_empty() {
                         ui.add_space(6.0);
                     }
-                    ui.checkbox(&mut self.cfg.move_status, "Move to")
-                        .on_hover_text("Set the task's status when its agent starts on it");
-                    ui.add_enabled_ui(self.cfg.move_status, |ui| {
+                    if ui
+                        .checkbox(&mut w.move_status, "Move to")
+                        .on_hover_text(format!(
+                            "Set the task's status when its agent starts on it · {remembered}"
+                        ))
+                        .changed()
+                    {
+                        self.set_write(&keys, Write::Move, w.move_status);
+                    }
+                    ui.add_enabled_ui(w.move_status, |ui| {
                         self.status_picker(ui, ticked, false)
                     });
                 });
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
                     head(ui, "When it's done:");
-                    ui.checkbox(&mut self.cfg.tick, "Tick finished checklist items")
-                        .on_hover_text("The agent lists the checklist items it finished; FoxGit ticks those (exact matches only)");
+                    if ui
+                        .checkbox(&mut w.tick, "Tick finished checklist items")
+                        .on_hover_text(format!(
+                            "The agent lists the checklist items it finished; FoxGit ticks those (exact matches only) · {remembered}"
+                        ))
+                        .changed()
+                    {
+                        self.set_write(&keys, Write::Tick, w.tick);
+                    }
                     ui.add_space(6.0);
                     ui.label(RichText::new("Move to").color(p.text))
                         .on_hover_text("The task's status when it's done — with a pull request, once the pull request is open. Never moves a task backwards; a failed or stopped turn never moves it.");
                     self.status_picker(ui, ticked, true);
                     ui.add_space(6.0);
-                    ui.checkbox(&mut self.cfg.comment, "Comment")
-                        .on_hover_text("A short comment when it's done (agent, branch, files changed) — with a pull request, its link once it's open");
+                    if ui
+                        .checkbox(&mut w.comment, "Comment")
+                        .on_hover_text(format!(
+                            "A short comment when it's done (agent, branch, files changed) — with a pull request, its link once it's open · {remembered}"
+                        ))
+                        .changed()
+                    {
+                        self.set_write(&keys, Write::Comment, w.comment);
+                    }
                 });
                 if !used.is_empty() {
                     ui.add_space(2.0);
@@ -1170,7 +1229,7 @@ impl ClickUp {
                 }
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
-                    let ready = unmapped.is_none() && self.bar.kind.is_some() && self.preparing.is_none();
+                    let ready = unmapped.is_none() && chosen.is_some() && self.preparing.is_none();
                     let one_repo = mapped
                         .iter()
                         .all(|(_, r)| Some(r) == mapped.first().map(|(_, r)| r));
@@ -1223,8 +1282,7 @@ impl ClickUp {
                 });
             });
         self.bar.height = frame.response.rect.height();
-        if let (Some(one_by_one), Some(kind)) = (start, self.bar.kind) {
-            let model = self.bar.model.clone().unwrap_or_default();
+        if let (Some(one_by_one), Some((kind, model))) = (start, chosen) {
             self.start(one_by_one, kind, model, mapped);
         }
     }
@@ -1578,26 +1636,20 @@ impl ClickUp {
                         .unwrap_or_default();
                     let target =
                         work::status_target(&t.status, &statuses, self.cfg.status_for(&t.list.id));
-                    let start_to = target.as_deref().filter(|_| self.cfg.move_status);
+                    // this project's write-back choices; the New chat dialog has its own Auto
+                    // PR, so the done status moves after a good turn
+                    let opts = work::WriteOpts {
+                        pr: false,
+                        ..self.cfg.write_opts(&repo)
+                    };
+                    let start_to = target.as_deref().filter(|_| opts.move_status);
                     let done = work::done_target(
                         &t.status,
                         start_to,
                         &statuses,
                         self.cfg.done_status_for(&t.list.id),
                     );
-                    // the New chat dialog has its own Auto PR: the done status moves after a
-                    // good turn
-                    let prep = work::prepare(
-                        &d,
-                        target.as_deref(),
-                        done.as_deref(),
-                        work::WriteOpts {
-                            move_status: self.cfg.move_status,
-                            tick: self.cfg.tick,
-                            comment: self.cfg.comment,
-                            pr: false,
-                        },
-                    );
+                    let prep = work::prepare(&d, target.as_deref(), done.as_deref(), opts);
                     self.events.push(Event::AskAgent {
                         repo,
                         prompt: prep.prompt,

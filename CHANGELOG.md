@@ -6,6 +6,14 @@ into the GitHub Release notes.
 ## [Unreleased]
 
 ### New
+- **ClickUp remembers each project's own choices.** Every project's Tasks page keeps its own
+  filters (Assigned to me / Everyone, Space, List, status), its own ticked tasks and the task
+  that's open — switching projects no longer carries one project's filters to the next; a
+  project you open for the first time starts in the Space its Lists are linked to. The start bar
+  remembers, per project, the **agent and model**, **Move to**, **Tick finished checklist
+  items** and **Comment** (next to the start-from branch and pull request it already kept);
+  Settings → Integrations → ClickUp holds the defaults for projects that haven't picked their
+  own. Ask an agent on a task page uses its project's choices too.
 - **ClickUp: choose what happens when the work is done.** The start bar now has two rows.
   **When it starts:** *start from [develop ▾]* (the chat's copy starts from `develop` when the
   project has it — local or `origin/develop` —, else the default branch, else the current one)

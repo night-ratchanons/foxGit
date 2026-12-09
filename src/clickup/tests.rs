@@ -1546,6 +1546,7 @@ fn start_bar_choices_are_remembered_per_list_and_project() {
         pr: true,
         pr_base: "develop".into(),
         draft: false,
+        ..Default::default()
     });
     c.set_prefs(ProjectPrefs {
         pr_base: "main".into(),
@@ -1567,4 +1568,133 @@ fn start_bar_choices_are_remembered_per_list_and_project() {
     let l: Link = serde_json::from_str(r#"{"id": "a", "key": "DEV-1", "comment": true}"#).unwrap();
     assert!(l.done_to.is_empty() && !l.pr && !l.done_moved);
     assert!(!on_finished(&l).move_done);
+}
+
+#[test]
+fn each_project_page_keeps_its_own_filters() {
+    let ctx = egui::Context::default();
+    let mut c = ClickUp::new(&ctx, Config::default());
+    let a = std::path::PathBuf::from("/w/askmepagev3");
+    let b = std::path::PathBuf::from("/w/game-01-lotto");
+    // a: picks a Space + List, everyone, every status
+    c.set_project(Some(a.clone()));
+    c.filter.space = Some("s-ask".into());
+    c.filter.list = Some("l-tester".into());
+    c.filter.mine = false;
+    c.filter.status = StatusFilter::All;
+    // b starts fresh (not a's filters)
+    c.set_project(Some(b.clone()));
+    assert_eq!(c.filter, Filter::default());
+    c.filter.space = Some("s-lotto".into());
+    // back to a: its own filters again; b's are remembered too
+    c.set_project(Some(a.clone()));
+    assert_eq!(c.filter.space.as_deref(), Some("s-ask"));
+    assert_eq!(c.filter.list.as_deref(), Some("l-tester"));
+    assert!(!c.filter.mine);
+    c.set_project(None);
+    assert_eq!(c.filter, Filter::default(), "Inbox / Home has its own");
+    c.set_project(Some(b.clone()));
+    assert_eq!(c.filter.space.as_deref(), Some("s-lotto"));
+    // saved with the config (and loaded back)
+    let saved = c.config_to_save();
+    let json = serde_json::to_string(&saved).unwrap();
+    let back: Config = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        back.filter_for(&a.display().to_string())
+            .unwrap()
+            .list
+            .as_deref(),
+        Some("l-tester")
+    );
+    assert_eq!(
+        back.filter_for(&b.display().to_string())
+            .unwrap()
+            .space
+            .as_deref(),
+        Some("s-lotto")
+    );
+}
+
+#[test]
+fn a_new_project_page_starts_in_its_linked_space() {
+    let mut cfg = Config::default();
+    let p = std::path::PathBuf::from("/w/askmepagev3");
+    cfg.set_list_repo(ListRepo {
+        list_id: "l-tester".into(),
+        space_id: "s-ask".into(),
+        repo: p.clone(),
+        ..Default::default()
+    });
+    let f = cfg.default_filter(&p);
+    assert_eq!(f.space.as_deref(), Some("s-ask"));
+    assert_eq!(f.list.as_deref(), Some("l-tester"), "its only List");
+    assert_eq!(
+        cfg.default_filter(std::path::Path::new("/w/other")),
+        Filter::default()
+    );
+    // older saved configs (no `filters`) still load
+    let old: Config = serde_json::from_str(r#"{"account":"Krabi","lists":[]}"#).unwrap();
+    assert!(old.filters.is_empty());
+}
+
+#[test]
+fn each_project_remembers_its_own_start_choices() {
+    let ctx = egui::Context::default();
+    let mut c = ClickUp::new(&ctx, Config::default());
+    let a = std::path::PathBuf::from("/w/askmepagev3");
+    let b = std::path::PathBuf::from("/w/game-01-lotto");
+    // nothing picked yet: the defaults, and no agent (the start bar falls back to the last one)
+    assert_eq!(c.bar_agent(std::slice::from_ref(&a)), (None, None));
+    let w = c.bar_write(std::slice::from_ref(&a));
+    assert!(w.move_status && w.tick && w.comment && !w.pr);
+    // a: Codex on gpt-5, don't move the status, no comment
+    c.set_bar_agent(std::slice::from_ref(&a), AgentKind::Codex, "gpt-5".into());
+    c.set_write(std::slice::from_ref(&a), Write::Move, false);
+    c.set_write(std::slice::from_ref(&a), Write::Comment, false);
+    // b: Claude on Opus, everything on
+    c.set_bar_agent(
+        std::slice::from_ref(&b),
+        AgentKind::Claude,
+        "claude-opus-5-5".into(),
+    );
+    assert_eq!(
+        c.bar_agent(std::slice::from_ref(&a)),
+        (Some(AgentKind::Codex), Some("gpt-5".into()))
+    );
+    assert_eq!(
+        c.bar_agent(std::slice::from_ref(&b)),
+        (Some(AgentKind::Claude), Some("claude-opus-5-5".into()))
+    );
+    let wa = c.cfg.write_opts(&a);
+    assert!(!wa.move_status && wa.tick && !wa.comment);
+    let wb = c.cfg.write_opts(&b);
+    assert!(
+        wb.move_status && wb.tick && wb.comment,
+        "b keeps the defaults"
+    );
+    assert!(
+        c.cfg.move_status && c.cfg.comment,
+        "a project's choice doesn't change the defaults"
+    );
+    // a default changed in Settings reaches projects that never picked their own
+    c.cfg.tick = false;
+    assert!(!c.cfg.write_opts(&b).tick && !c.cfg.write_opts(&a).tick);
+    c.set_write(std::slice::from_ref(&a), Write::Tick, true);
+    assert!(c.cfg.write_opts(&a).tick && !c.cfg.write_opts(&b).tick);
+    // no project (Home, nothing mapped): this session's agent and the defaults
+    c.set_bar_agent(&[], AgentKind::Codex, String::new());
+    assert_eq!(
+        c.bar_agent(&[]),
+        (Some(AgentKind::Codex), Some(String::new()))
+    );
+    c.set_write(&[], Write::Comment, false);
+    assert!(!c.cfg.comment && !c.cfg.write_opts(&b).comment);
+    // saved and loaded back; an older saved project (no such fields) still loads
+    let json = serde_json::to_string(&c.config_to_save()).unwrap();
+    let back: Config = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.prefs(&a).agent, Some(AgentKind::Codex));
+    assert_eq!(back.prefs(&a).move_status, Some(false));
+    let old: ProjectPrefs =
+        serde_json::from_str(r#"{"repo": "/w/x", "start": "develop", "pr": true}"#).unwrap();
+    assert_eq!((old.agent, old.move_status, old.tick), (None, None, None));
 }

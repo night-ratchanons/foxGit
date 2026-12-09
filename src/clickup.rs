@@ -290,7 +290,11 @@ pub struct Config {
     pub spaces: Vec<SpaceRepo>,
     /// The "in progress" status picked per List: (list id, status name).
     pub statuses: Vec<(String, String)>,
-    /// Write-back, as ticked in the start bar last time (all on at first).
+    /// Each project's Tasks page remembers its own filters (key = the project's path; "" =
+    /// Inbox / Home).
+    pub filters: Vec<(String, Filter)>,
+    /// Write-back defaults (all on at first) for projects that haven't picked their own in the
+    /// start bar (`ProjectPrefs::move_status` …; `write_opts`).
     pub move_status: bool,
     pub tick: bool,
     pub comment: bool,
@@ -314,6 +318,14 @@ pub struct ProjectPrefs {
     /// Its base ("" = `Branches::pr_default`).
     pub pr_base: String,
     pub draft: bool,
+    /// The agent and model this project's chats start with (None = the last one used).
+    pub agent: Option<AgentKind>,
+    pub model: Option<String>,
+    /// "Move to" / "Tick" / "Comment" for this project (None = `Config::move_status` …, the
+    /// defaults in Settings).
+    pub move_status: Option<bool>,
+    pub tick: Option<bool>,
+    pub comment: Option<bool>,
 }
 
 impl Default for Config {
@@ -323,6 +335,7 @@ impl Default for Config {
             team: None,
             lists: Vec::new(),
             spaces: Vec::new(),
+            filters: Vec::new(),
             statuses: Vec::new(),
             move_status: true,
             tick: true,
@@ -356,6 +369,37 @@ impl Config {
             Some(_) => Scope::Elsewhere,
             None => Scope::Unlinked,
         }
+    }
+
+    /// The filters remembered for a project's page ("" = Inbox / Home).
+    pub fn filter_for(&self, key: &str) -> Option<&Filter> {
+        self.filters.iter().find(|(k, _)| k == key).map(|(_, f)| f)
+    }
+
+    pub fn set_filter(&mut self, key: &str, f: Filter) {
+        self.filters.retain(|(k, _)| k != key);
+        self.filters.push((key.to_string(), f));
+    }
+
+    /// A project's first look: its own Space when it's linked to one, or the Space (and the List,
+    /// when there's only one) of the Lists linked to it; else everything.
+    pub fn default_filter(&self, project: &std::path::Path) -> Filter {
+        let mut f = Filter::default();
+        let same = |r: &PathBuf| crate::shell::model::same(r, project);
+        if let Some(s) = self.spaces.iter().find(|s| same(&s.repo)) {
+            f.space = Some(s.space_id.clone());
+            return f;
+        }
+        let lists: Vec<&ListRepo> = self.lists.iter().filter(|l| same(&l.repo)).collect();
+        if let Some(first) = lists.first() {
+            if !first.space_id.is_empty() && lists.iter().all(|l| l.space_id == first.space_id) {
+                f.space = Some(first.space_id.clone());
+            }
+            if lists.len() == 1 {
+                f.list = Some(first.list_id.clone());
+            }
+        }
+        f
     }
 
     pub fn set_list_repo(&mut self, m: ListRepo) {
@@ -410,6 +454,17 @@ impl Config {
         self.projects
             .retain(|x| !crate::shell::model::same(&x.repo, &p.repo));
         self.projects.push(p);
+    }
+
+    /// What chats of this project write back to ClickUp: its own choices, else the defaults.
+    pub fn write_opts(&self, repo: &std::path::Path) -> work::WriteOpts {
+        let p = self.prefs(repo);
+        work::WriteOpts {
+            move_status: p.move_status.unwrap_or(self.move_status),
+            tick: p.tick.unwrap_or(self.tick),
+            comment: p.comment.unwrap_or(self.comment),
+            pr: p.pr,
+        }
     }
 }
 
@@ -1337,7 +1392,7 @@ pub struct AgentChoice {
     pub last_models: Vec<(AgentKind, String)>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum StatusFilter {
     /// Not done / closed.
     Open,
@@ -1345,11 +1400,16 @@ pub enum StatusFilter {
     Named(String),
 }
 
+/// The task list's filters — one set per project's Tasks page (`Config::filters`) and one for
+/// Inbox / Home.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Filter {
     pub mine: bool,
     pub space: Option<String>,
     pub list: Option<String>,
     pub status: StatusFilter,
+    #[serde(skip)]
     pub search: String,
 }
 
@@ -1365,9 +1425,18 @@ impl Default for Filter {
     }
 }
 
+/// One of the start bar's write-back checkboxes.
+#[derive(Clone, Copy)]
+enum Write {
+    Move,
+    Tick,
+    Comment,
+}
+
 /// The start bar's choices.
 #[derive(Default)]
 struct Bar {
+    /// Agent and model while the ticked tasks have no project yet (else `ProjectPrefs::agent`).
     kind: Option<AgentKind>,
     model: Option<String>,
     /// Remember the repository for the whole space (the "which project?" question).
@@ -1395,6 +1464,9 @@ pub struct ClickUp {
     /// Ticked task ids, in the order they were ticked (= the order "one by one" runs them).
     ticked: Vec<String>,
     selected: Option<String>,
+    /// Ticks and the open task of the other pages (key as in `Config::filters`), kept for the
+    /// session while another page shows.
+    parked: HashMap<String, (Vec<String>, Option<String>)>,
     /// Group headers folded / unfolded by hand this session (`page::fold_key` → folded); the
     /// rest follow `Group::finished` (done / closed groups start folded).
     folds: HashMap<String, bool>,
@@ -1439,6 +1511,7 @@ impl Default for ClickUp {
             project: None,
             ticked: Vec::new(),
             selected: None,
+            parked: HashMap::new(),
             folds: HashMap::new(),
             bar: Bar::default(),
             preparing: None,
@@ -1461,6 +1534,45 @@ impl Default for ClickUp {
 }
 
 impl ClickUp {
+    /// The page key of a project ("" = Inbox / Home).
+    fn page_key(project: Option<&std::path::Path>) -> String {
+        project.map(|p| p.display().to_string()).unwrap_or_default()
+    }
+
+    /// Show the list for `project` (a project's Tasks page) or for every project (None): each
+    /// page keeps its own filters (saved) and its own ticks / open task (this session).
+    pub fn set_project(&mut self, project: Option<PathBuf>) {
+        if self.project == project {
+            return;
+        }
+        let old = Self::page_key(self.project.as_deref());
+        self.cfg.set_filter(&old, self.filter.clone());
+        self.parked.insert(
+            old,
+            (std::mem::take(&mut self.ticked), self.selected.take()),
+        );
+        let new = Self::page_key(project.as_deref());
+        self.filter = match (self.cfg.filter_for(&new), &project) {
+            (Some(f), _) => f.clone(),
+            (None, Some(p)) => self.cfg.default_filter(p),
+            (None, None) => Filter::default(),
+        };
+        let (ticked, selected) = self.parked.remove(&new).unwrap_or_default();
+        self.ticked = ticked;
+        self.selected = selected;
+        self.project = project;
+    }
+
+    /// What to save: the config with the shown page's filters written in.
+    pub fn config_to_save(&self) -> Config {
+        let mut c = self.cfg.clone();
+        c.set_filter(
+            &Self::page_key(self.project.as_deref()),
+            self.filter.clone(),
+        );
+        c
+    }
+
     /// Start-up with the saved settings (the token is read from the keychain only if an account
     /// was connected).
     pub fn new(ctx: &egui::Context, cfg: Config) -> Self {
@@ -1786,6 +1898,69 @@ impl ClickUp {
 
     // ------------------------------------------------------------------ starting chats
 
+    // ------------------------------------------------------------------ the start bar's choices
+
+    /// The agent + model the start bar shows: the first project's, else this session's.
+    fn bar_agent(&self, keys: &[PathBuf]) -> (Option<AgentKind>, Option<String>) {
+        match keys.first() {
+            Some(r) => {
+                let p = self.cfg.prefs(r);
+                (p.agent, p.model)
+            }
+            None => (self.bar.kind, self.bar.model.clone()),
+        }
+    }
+
+    /// Remember the agent + model for these projects (or for this session when there are none).
+    fn set_bar_agent(&mut self, keys: &[PathBuf], kind: AgentKind, model: String) {
+        if keys.is_empty() {
+            self.bar.kind = Some(kind);
+            self.bar.model = Some(model);
+            return;
+        }
+        for r in keys {
+            let mut p = self.cfg.prefs(r);
+            p.agent = Some(kind);
+            p.model = Some(model.clone());
+            self.cfg.set_prefs(p);
+        }
+    }
+
+    /// Move to / Tick / Comment as the start bar shows them: the first project's, else the
+    /// defaults.
+    fn bar_write(&self, keys: &[PathBuf]) -> work::WriteOpts {
+        match keys.first() {
+            Some(r) => self.cfg.write_opts(r),
+            None => work::WriteOpts {
+                move_status: self.cfg.move_status,
+                tick: self.cfg.tick,
+                comment: self.cfg.comment,
+                pr: false,
+            },
+        }
+    }
+
+    /// Change one of them for these projects (the defaults when there are none).
+    fn set_write(&mut self, keys: &[PathBuf], which: Write, on: bool) {
+        if keys.is_empty() {
+            *match which {
+                Write::Move => &mut self.cfg.move_status,
+                Write::Tick => &mut self.cfg.tick,
+                Write::Comment => &mut self.cfg.comment,
+            } = on;
+            return;
+        }
+        for r in keys {
+            let mut p = self.cfg.prefs(r);
+            *match which {
+                Write::Move => &mut p.move_status,
+                Write::Tick => &mut p.tick,
+                Write::Comment => &mut p.comment,
+            } = Some(on);
+            self.cfg.set_prefs(p);
+        }
+    }
+
     /// "Do them one by one" / "Start them side by side": read the ticked tasks in full (and their
     /// lists' statuses), then start (`finish_start`).
     fn start(
@@ -1810,8 +1985,8 @@ impl ClickUp {
             .filter(|id| self.details.get(id).and_then(Load::done).is_none())
             .collect();
         let mut lists: Vec<String> = Vec::new();
-        if self.cfg.move_status {
-            for (t, _) in &tasks {
+        for (t, repo) in &tasks {
+            if self.cfg.write_opts(repo).move_status {
                 let have = self.statuses.get(&t.list.id).and_then(Load::done).is_some();
                 if !have && !t.list.id.is_empty() && !lists.contains(&t.list.id) {
                     lists.push(t.list.id.clone());
@@ -1887,12 +2062,7 @@ impl ClickUp {
             let Some(d) = self.details.get(&t.id).and_then(Load::done) else {
                 continue;
             };
-            let opts = work::WriteOpts {
-                move_status: self.cfg.move_status,
-                tick: self.cfg.tick,
-                comment: self.cfg.comment,
-                pr: self.cfg.prefs(repo).pr,
-            };
+            let opts = self.cfg.write_opts(repo);
             let statuses = self
                 .statuses
                 .get(&t.list.id)
