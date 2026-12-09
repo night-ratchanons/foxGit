@@ -2053,8 +2053,9 @@ impl FoxGitApp {
                 {
                     actions.push(Action::Dialog(Dialog::Pull { rebase: false }));
                 }
-            } else if view == View::History && changes > 0 {
-                if look::button(
+            } else if view == View::History
+                && changes > 0
+                && look::button(
                     ui,
                     "changes",
                     &format!("Commit {changes}"),
@@ -2064,10 +2065,9 @@ impl FoxGitApp {
                 )
                 .on_hover_text("Stage and commit your changes")
                 .clicked()
-                {
-                    if let Some(t) = self.tabs.get_mut(self.active) {
-                        t.view = View::FileStatus;
-                    }
+            {
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.view = View::FileStatus;
                 }
             }
             if look::button(
@@ -2143,8 +2143,39 @@ impl FoxGitApp {
         let i = self.active;
         let mut mention = None;
         let mut note = None;
+        let (path, name) = (self.tabs[i].path.clone(), self.tabs[i].name.clone());
+        let n = self.shell.files(&path).len();
+        egui::Panel::top("files_header")
+            .show_separator_line(false)
+            .frame(theme::panel(p.base, 28, 4))
+            .show(ui, |ui| {
+                ui.add_space(14.0);
+                let lead = if n == 0 {
+                    "The project's files — pick one for a preview".to_string()
+                } else {
+                    format!("{n} files in git and new ones — pick one for a preview")
+                };
+                crate::look::page_header(ui, &format!("Code · {name}"), "Files", &lead, |ui| {
+                    if crate::look::button(
+                        ui,
+                        "code",
+                        "Open in editor",
+                        crate::look::Kind::Secondary,
+                        false,
+                        true,
+                    )
+                    .on_hover_text("Open the project in your code editor")
+                    .clicked()
+                    {
+                        if let Err(e) = crate::desktop::open_in_editor(&path, None, None) {
+                            note = Some(e);
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+            });
         egui::CentralPanel::default()
-            .frame(theme::panel(p.base, 14, 10))
+            .frame(theme::panel(p.base, 20, 4))
             .show(ui, |ui| {
                 let t = &mut self.tabs[i];
                 let dir = t.path.clone();
@@ -2207,21 +2238,16 @@ impl FoxGitApp {
         };
         let mut out = Vec::new();
         egui::CentralPanel::default()
-            .frame(theme::panel(p.base, 22, 16))
+            .frame(theme::panel(p.base, 28, 4))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Tasks").size(20.0).strong().color(p.text_strong));
-                    ui.label(RichText::new(format!("· {name}")).size(16.0).color(p.subtext));
-                });
-                ui.label(
-                    RichText::new(match src {
-                        Source::ClickUp => "ClickUp tasks of Lists linked to this project, and of Lists not linked to any project yet (Settings → Integrations → ClickUp)",
-                        Source::GitHub => "GitHub issues and pull requests of this repository assigned to you",
-                        Source::Linear => "Linear issues assigned to you",
-                    })
-                    .color(p.faint),
-                );
-                ui.add_space(10.0);
+                ui.add_space(14.0);
+                let lead = match src {
+                    Source::ClickUp => "Tasks of the ClickUp Lists linked to this project, and of Lists not linked yet — tick them and hand them to an agent",
+                    Source::GitHub => "Issues and pull requests of this repository assigned to you — tick them and hand them to an agent",
+                    Source::Linear => "Linear issues assigned to you — tick them and hand them to an agent",
+                };
+                crate::look::page_header(ui, &format!("Tasks · {name}"), src.name(), lead, |_| {});
+                ui.add_space(14.0);
                 match (src, &rows) {
                     (Source::ClickUp, _) => {
                         self.clickup.ui(ui, &repos, &agents);

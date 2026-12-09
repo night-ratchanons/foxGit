@@ -1318,43 +1318,48 @@ impl Agents {
         let mut drop_draft = None;
         let mut workspace = false;
         egui::CentralPanel::default()
-            .frame(theme::panel(pal(ui).base, 18, 14))
+            .frame(theme::panel(pal(ui).base, 28, 4))
             .show(ui, |ui| {
+                use crate::look::{self, Kind};
                 let p = pal(ui);
                 let mine: Vec<&Task> = self.tasks.iter().rev().filter(|t| t.repo == repo).collect();
                 let running = mine.iter().filter(|t| t.runner.is_some()).count();
                 let cost: f64 = mine.iter().map(|t| t.cost).sum();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Agents").size(20.0).strong().color(p.text_strong));
-                    let mut info = format!("{} chat(s)", mine.len());
-                    if running > 0 {
-                        info.push_str(&format!(" · {running} working"));
+                let mut info = match mine.len() {
+                    1 => "1 chat".to_string(),
+                    n => format!("{n} chats"),
+                };
+                if running > 0 {
+                    info.push_str(&format!(" · {running} working"));
+                }
+                if cost > 0.0 {
+                    info.push_str(&format!(" · ≈ ${cost:.2} at API prices"));
+                }
+                let name = repo.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                ui.add_space(14.0);
+                look::page_header(ui, &format!("AI · {name}"), "Board", &info, |ui| {
+                    if look::button(ui, "spark", "New chat", Kind::Primary, false, installed).clicked() {
+                        self.last_mode = StartMode::Chat;
+                        out.push(BoardAction::New);
                     }
-                    if cost > 0.0 {
-                        info.push_str(&format!(" · ≈ ${cost:.2} at API prices"));
+                    if look::button(ui, "term", "Terminal session", Kind::Secondary, false, installed)
+                        .on_hover_text("An agent in a terminal, in its own copy")
+                        .clicked()
+                    {
+                        self.last_mode = StartMode::Terminal;
+                        out.push(BoardAction::New);
                     }
-                    ui.label(RichText::new(info).color(p.subtext));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("📘 Instructions").on_hover_text("CLAUDE.md / AGENTS.md — what every agent should know about this project").clicked() {
-                            out.push(BoardAction::Act(instructions_action(repo)));
-                        }
-                        if ui.button("⚙ Workspace").on_hover_text("Files to copy, install, run and test commands for every agent copy").clicked() {
-                            workspace = true;
-                        }
-                        if ui.button("◔ Usage").on_hover_text("Tokens, cost and plan limits of your agents").clicked() {
-                            crate::usage::request_open();
-                        }
-                        if ui.add_enabled(installed, egui::Button::new("⌨  New terminal session")).clicked() {
-                            self.last_mode = StartMode::Terminal;
-                            out.push(BoardAction::New);
-                        }
-                        if theme::primary_button(ui, "💬  New chat", installed).clicked() {
-                            self.last_mode = StartMode::Chat;
-                            out.push(BoardAction::New);
-                        }
-                    });
+                    if look::button(ui, "gauge", "", Kind::Secondary, false, true).on_hover_text("Usage — tokens, cost and plan limits of your agents").clicked() {
+                        crate::usage::request_open();
+                    }
+                    if look::button(ui, "sliders", "", Kind::Secondary, false, true).on_hover_text("Workspace — files to copy, install, run and test commands for every agent copy").clicked() {
+                        workspace = true;
+                    }
+                    if look::button(ui, "file", "", Kind::Secondary, false, true).on_hover_text("Instructions — CLAUDE.md / AGENTS.md: what every agent should know about this project").clicked() {
+                        out.push(BoardAction::Act(instructions_action(repo)));
+                    }
                 });
-                ui.add_space(10.0);
+                ui.add_space(16.0);
                 egui::ScrollArea::vertical().id_salt("agent_board").auto_shrink(false).show(ui, |ui| {
                     // runs of one task, side by side
                     let mut seen = std::collections::HashSet::new();
@@ -1415,8 +1420,9 @@ impl Agents {
                                 ui.allocate_ui_with_layout(vec2(col_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                                     ui.set_width(col_w);
                                     egui::Frame::new()
-                                        .fill(theme::alpha(p.crust, 0.6))
-                                        .corner_radius(10.0)
+                                        .fill(if p.dark { theme::alpha(p.crust, 0.6) } else { p.mantle })
+                                        .stroke(egui::Stroke::new(1.0, p.border))
+                                        .corner_radius(12.0)
                                         .inner_margin(egui::Margin::same(8))
                                         .show(ui, |ui| {
                                             ui.set_width(col_w - 16.0);

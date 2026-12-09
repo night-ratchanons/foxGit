@@ -1442,58 +1442,156 @@ impl Hub {
         out
     }
 
+    // ------------------------------------------------------------------ page header
+
+    /// The page's header (the FoxTrace look): GitHub · owner/repo, the list's name, how many,
+    /// and the list's main actions (New pull request / View #n, reload).
+    pub fn page_header(&mut self, ui: &mut egui::Ui, info: &RepoInfo) -> Vec<HubAction> {
+        use crate::look::{self, Kind};
+        let mut out = Vec::new();
+        let overline = match &info.slug {
+            Some(s) => format!("GitHub · {s}"),
+            None => "GitHub".to_string(),
+        };
+        let rh = self.repos.entry(info.path.clone()).or_default();
+        let kind = rh.kind;
+        let title = match kind {
+            ListKind::Pulls => "Pull requests",
+            ListKind::Issues => "Issues",
+            ListKind::Actions => "Actions",
+            ListKind::Releases => "Releases",
+        };
+        let state = if rh.closed { "closed" } else { "open" };
+        let count = |n: Option<usize>, one: &str| match n {
+            None => "Reading from GitHub…".to_string(),
+            Some(0) => format!("No {state} {one}s"),
+            Some(1) => format!("1 {state} {one}"),
+            Some(n) => format!("{n} {state} {one}s"),
+        };
+        let lead = if info.slug.is_none() {
+            "This project has no GitHub remote yet".to_string()
+        } else if info.token.is_none() {
+            "Connect a GitHub account to see pull requests, issues and CI".to_string()
+        } else {
+            match kind {
+                ListKind::Pulls => count(rh.pulls.value.as_ref().map(Vec::len), "pull request"),
+                ListKind::Issues => count(rh.issues.value.as_ref().map(Vec::len), "issue"),
+                ListKind::Actions => "Workflow runs — pick one for its jobs and logs".to_string(),
+                ListKind::Releases => "Published releases and drafts".to_string(),
+            }
+        };
+        let loading = match kind {
+            ListKind::Pulls => rh.pulls.loading,
+            ListKind::Issues => rh.issues.loading,
+            _ => false,
+        };
+        let existing = match (kind, info.branch.as_deref()) {
+            (ListKind::Pulls, Some(b)) => pr_for_branch(rh, b),
+            _ => None,
+        };
+        let (mut create, mut view, mut reload) = (false, None, false);
+        ui.add_space(14.0);
+        look::page_header(ui, &overline, title, &lead, |ui| {
+            if info.slug.is_none() {
+                if look::button(ui, "plus", "Add remote…", Kind::Primary, false, true).clicked() {
+                    out.push(HubAction::AddRemote);
+                }
+                return;
+            }
+            if info.token.is_none() {
+                if look::button(ui, "gh", "Connect GitHub", Kind::Primary, false, true).clicked() {
+                    out.push(HubAction::SignIn);
+                }
+                return;
+            }
+            if kind == ListKind::Pulls {
+                match existing {
+                    Some(n) => {
+                        if look::button(ui, "pr", &format!("View #{n}"), Kind::Primary, false, true)
+                            .on_hover_text("The current branch already has an open pull request")
+                            .clicked()
+                        {
+                            view = Some(n);
+                        }
+                    }
+                    None => {
+                        if look::button(
+                            ui,
+                            "plus",
+                            "New pull request",
+                            Kind::Primary,
+                            false,
+                            info.branch.is_some(),
+                        )
+                        .on_hover_text("Open a pull request for the current branch")
+                        .clicked()
+                        {
+                            create = true;
+                        }
+                    }
+                }
+            }
+            if matches!(kind, ListKind::Pulls | ListKind::Issues) {
+                if loading {
+                    ui.add(egui::Spinner::new().size(16.0));
+                } else if look::button(ui, "refresh", "", Kind::Secondary, false, true)
+                    .on_hover_text("Reload from GitHub")
+                    .clicked()
+                {
+                    reload = true;
+                }
+            }
+        });
+        ui.add_space(14.0);
+        let rh = self.repos.entry(info.path.clone()).or_default();
+        if let Some(n) = view {
+            rh.selected = Some(n);
+            rh.tab = DetailTab::Conversation;
+        }
+        if reload {
+            rh.pulls.at = None;
+            rh.pulls.error = None;
+            rh.issues.at = None;
+            rh.issues.error = None;
+            rh.details.clear();
+        }
+        if create {
+            if let Err(e) = self.open_create_for_branch(info) {
+                out.push(HubAction::Notify(e, false));
+            }
+        }
+        out
+    }
+
     // ------------------------------------------------------------------ sidebar
 
     pub fn sidebar(&mut self, ui: &mut egui::Ui, info: &RepoInfo) -> Vec<HubAction> {
-        let mut out = Vec::new();
+        let out = Vec::new();
         let p = pal(ui);
         if info.slug.is_some() && info.token.is_some() {
             self.load_list(info);
         }
         egui::Panel::left("sidebar")
             .resizable(true)
-            .default_size(300.0)
+            .default_size(320.0)
             .size_range(220.0..=520.0)
-            .frame(theme::panel(p.mantle, 8, 6))
+            .frame(theme::panel(p.base, 20, 6))
             .show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.label(RichText::new("GITHUB").small().color(p.faint));
-                ui.add_space(4.0);
-                let Some(slug) = &info.slug else {
-                    ui.label(
-                        RichText::new("This repository has no GitHub remote.").color(p.subtext),
-                    );
-                    if ui.button("Add remote…").clicked() {
-                        out.push(HubAction::AddRemote);
-                    }
-                    return;
-                };
-                ui.label(RichText::new(slug).strong().color(p.text_strong));
-                if info.token.is_none() {
+                // the page header names the repository and the list (`page_header`)
+                if info.slug.is_none() || info.token.is_none() {
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("Connect a GitHub account to see pull requests and issues.")
-                            .color(p.subtext),
+                        RichText::new(if info.slug.is_none() {
+                            "Add a GitHub remote (the button above) to see its pull requests, issues and CI."
+                        } else {
+                            "Connect a GitHub account (the button above) to see pull requests and issues."
+                        })
+                        .color(p.subtext),
                     );
-                    if theme::primary_button(ui, "Connect GitHub", true).clicked() {
-                        out.push(HubAction::SignIn);
-                    }
                     return;
                 }
                 let rh = self.repos.entry(info.path.clone()).or_default();
-                // the project menu (GitHub group) picks the list; its name heads the column
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new(match rh.kind {
-                        ListKind::Pulls => "Pull requests",
-                        ListKind::Issues => "Issues",
-                        ListKind::Actions => "Actions",
-                        ListKind::Releases => "Releases",
-                    })
-                    .size(16.0)
-                    .strong()
-                    .color(p.text_strong),
-                );
                 if rh.kind == ListKind::Actions {
                     ui.add_space(6.0);
                     self.actions.sidebar(ui, info);
@@ -1505,84 +1603,26 @@ impl Hub {
                     self.releases.sidebar(ui, info, default.as_deref());
                     return;
                 }
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui.selectable_label(!rh.closed, "Open").clicked() && rh.closed {
-                        rh.closed = false;
-                        rh.pulls = Loadable::default();
-                        rh.issues = Loadable::default();
-                    }
-                    if ui.selectable_label(rh.closed, "Closed").clicked() && !rh.closed {
-                        rh.closed = true;
-                        rh.pulls = Loadable::default();
-                        rh.issues = Loadable::default();
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let loading = match rh.kind {
-                            ListKind::Pulls => rh.pulls.loading,
-                            ListKind::Issues => rh.issues.loading,
-                            ListKind::Actions | ListKind::Releases => false,
-                        };
-                        if loading {
-                            ui.add(egui::Spinner::new().size(14.0));
-                        } else if ui
-                            .small_button("⟳")
-                            .on_hover_text("Reload from GitHub")
-                            .clicked()
-                        {
-                            rh.pulls.at = None;
-                            rh.pulls.error = None;
-                            rh.issues.at = None;
-                            rh.issues.error = None;
-                            rh.details.clear();
-                        }
+                    let mut sel = usize::from(rh.closed);
+                    ui.push_id("gh_state", |ui| {
+                        theme::segmented(ui, &["Open", "Closed"], &mut sel);
                     });
+                    let closed = sel == 1;
+                    if closed != rh.closed {
+                        rh.closed = closed;
+                        rh.pulls = Loadable::default();
+                        rh.issues = Loadable::default();
+                    }
                 });
+                ui.add_space(6.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut rh.filter)
-                        .hint_text("🔍  Filter")
+                        .hint_text("Filter")
                         .desired_width(f32::INFINITY),
                 );
-                ui.add_space(6.0);
-                let existing = info.branch.as_deref().and_then(|b| pr_for_branch(rh, b));
-                if let (ListKind::Pulls, Some(n)) = (rh.kind, existing) {
-                    let w = ui.available_width();
-                    let r = ui.add(
-                        egui::Button::new(
-                            RichText::new(format!("View pull request #{n}")).strong(),
-                        )
-                        .min_size(vec2(w, 30.0)),
-                    );
-                    if r.on_hover_text("The current branch already has an open pull request")
-                        .clicked()
-                    {
-                        rh.selected = Some(n);
-                        rh.tab = DetailTab::Conversation;
-                    }
-                    ui.add_space(6.0);
-                } else if rh.kind == ListKind::Pulls {
-                    let w = ui.available_width();
-                    let has_branch = info.branch.is_some();
-                    let r = ui.add_enabled(
-                        has_branch,
-                        egui::Button::new(
-                            RichText::new("✚  New pull request")
-                                .strong()
-                                .color(p.on_accent),
-                        )
-                        .fill(p.accent)
-                        .stroke(Stroke::NONE)
-                        .min_size(vec2(w, 30.0)),
-                    );
-                    if r.on_hover_text("Open a pull request for the current branch")
-                        .clicked()
-                    {
-                        if let Err(e) = self.open_create_for_branch(info) {
-                            out.push(HubAction::Notify(e, false));
-                        }
-                    }
-                    ui.add_space(6.0);
-                }
+                ui.add_space(8.0);
                 let rh = self.repos.entry(info.path.clone()).or_default();
                 let q = rh.filter.trim().to_lowercase();
                 egui::ScrollArea::vertical()

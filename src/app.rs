@@ -4102,13 +4102,34 @@ impl FoxGitApp {
         match view {
             View::GitHub => {
                 let info = info.as_ref().expect("computed for the GitHub view");
-                let mut acts = self.hub.sidebar(ui, info);
+                let mut acts = Vec::new();
+                egui::Panel::top("gh_header")
+                    .show_separator_line(false)
+                    .frame(theme::panel(p.base, 28, 4))
+                    .show(ui, |ui| acts = self.hub.page_header(ui, info));
+                acts.extend(self.hub.sidebar(ui, info));
                 acts.extend(self.hub.main(ui, info));
                 self.apply_hub_actions(acts, actions);
                 return;
             }
             View::Search => {
                 let dir = tab.path.clone();
+                let name = tab.name.clone();
+                egui::Panel::top("search_header")
+                    .show_separator_line(false)
+                    .frame(theme::panel(p.base, 28, 4))
+                    .show(ui, |ui| {
+                        ui.add_space(14.0);
+                        crate::look::page_header(
+                            ui,
+                            &format!("Code · {name}"),
+                            "Search",
+                            "Find text in every file of the project — click a result to open it in your editor",
+                            |_| {},
+                        );
+                        ui.add_space(10.0);
+                    });
+                let tab = &mut self.tabs[active];
                 tab.find.sidebar(ui, &dir);
                 if let Some(e) = tab.find.main(ui, &dir) {
                     actions.push(Action::Notify(e, false));

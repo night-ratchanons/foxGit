@@ -143,7 +143,7 @@ impl Search {
             .resizable(true)
             .default_size(280.0)
             .size_range(200.0..=520.0)
-            .frame(theme::panel(p.mantle, 8, 6))
+            .frame(theme::panel(p.base, 20, 6))
             .show(ui, |ui| {
                 ui.add_space(6.0);
                 ui.label(RichText::new("SEARCH IN FILES").small().color(p.faint));
