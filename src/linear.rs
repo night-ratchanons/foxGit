@@ -522,6 +522,18 @@ impl Linear {
         }
     }
 
+    /// Open issues assigned to you, once read (Home's menu; reads nothing itself).
+    pub fn home_count(&self) -> Option<usize> {
+        match self.lists.get(&Scope::Mine).map(|(_, l)| l) {
+            Some(Load::Done(v)) => Some(
+                v.iter()
+                    .filter(|i| i.state_type != "completed" && i.state_type != "canceled")
+                    .count(),
+            ),
+            _ => None,
+        }
+    }
+
     fn spawn(&self, f: impl FnOnce() -> Msg + Send + 'static) {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();

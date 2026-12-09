@@ -169,10 +169,23 @@ pub struct Session {
     scanned: Instant,
 }
 
+/// A session as the project menu lists it (Code → Run).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionInfo {
+    pub index: usize,
+    pub title: String,
+    pub command: Option<String>,
+    pub url: Option<String>,
+    pub alive: bool,
+}
+
 #[derive(Default)]
 pub struct RunPanel {
     pub open: bool,
     sessions: Vec<Session>,
+    /// Dev only (`FOXGIT_DEMO=nav…`): made-up live sessions, nothing runs.
+    #[cfg(debug_assertions)]
+    pub demo: Vec<SessionInfo>,
     active: usize,
     tasks: Option<(Instant, PathBuf, Vec<Task>)>,
     /// Extra environment for every new shell (an agent profile's config dir).
@@ -201,6 +214,35 @@ impl RunPanel {
             self.tasks = Some((Instant::now(), dir.to_path_buf(), detect(dir)));
         }
         self.tasks.as_ref().map(|t| t.2.clone()).unwrap_or_default()
+    }
+
+    /// Every session (live or finished), with the localhost URL it printed.
+    pub fn sessions(&mut self) -> Vec<SessionInfo> {
+        let _ = self.live(); // look for URLs now and then
+        #[allow(unused_mut)]
+        let mut v: Vec<SessionInfo> = self
+            .sessions
+            .iter()
+            .enumerate()
+            .map(|(index, s)| SessionInfo {
+                index,
+                title: s.title.clone(),
+                command: s.command.clone(),
+                url: s.url.clone(),
+                alive: !s.term.exited(),
+            })
+            .collect();
+        #[cfg(debug_assertions)]
+        v.extend(self.demo.iter().cloned());
+        v
+    }
+
+    /// Show session `i` in the panel.
+    pub fn focus(&mut self, i: usize) {
+        if i < self.sessions.len() {
+            self.active = i;
+        }
+        self.open = true;
     }
 
     /// Sessions whose shell is still alive.

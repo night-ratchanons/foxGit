@@ -787,7 +787,8 @@ fn sub_diff_ui(
 pub fn sidebar_section(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     use crate::views::{section, side_row, SideRow};
     let subs = tab.tools.snap.subs.clone();
-    if !section(ui, "SUBMODULES", subs.len()) {
+    // none: Add submodule… lives in the ☰ Repository menu
+    if subs.is_empty() || !section(ui, "🗃", "Submodules", &subs.len().to_string(), false) {
         return;
     }
     let p = pal(ui);

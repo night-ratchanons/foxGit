@@ -1,15 +1,12 @@
-//! The app shell around every page: the activity rail (Home · Workspaces · Source control ·
-//! Search · Tasks · GitHub · Settings), the WORKSPACES sidebar (projects → main checkout +
-//! agent chats), pieces of the top bar (jump bar, run chip, notification bell) and the status
-//! bar, plus the notification log and the file list the jump bar searches.
+//! Pieces of the window around every page: the jump bar (⌘K) of the title bar, chips, the
+//! notification bell's popup, spinners / progress bars / chat status dots, plus the
+//! notification log and the file list the jump bar searches. The project rail and menu are
+//! `crate::nav`.
 //!
 //! Like the views, these draw from plain data and return what was clicked; `app/chrome.rs`
 //! builds the data from the app's state and applies the result.
 
 pub mod model;
-mod sidebar;
-
-pub use sidebar::{workspace_sidebar, SideData, SideEvent, SideOn};
 
 use crate::theme::{self, pal};
 use eframe::egui;
@@ -18,93 +15,6 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
-
-/// Where the rail goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Place {
-    Home,
-    Workspaces,
-    SourceControl,
-    Search,
-    Tasks,
-    GitHub,
-    Settings,
-}
-
-impl Place {
-    pub const RAIL: [Place; 6] = [
-        Place::Home,
-        Place::Workspaces,
-        Place::SourceControl,
-        Place::Search,
-        Place::Tasks,
-        Place::GitHub,
-    ];
-
-    pub fn icon(self) -> &'static str {
-        match self {
-            Place::Home => "⌂",
-            Place::Workspaces => "✨",
-            Place::SourceControl => theme::BRANCH,
-            Place::Search => "🔍",
-            Place::Tasks => "☑",
-            Place::GitHub => "\u{E624}", // egui::special_emojis::GITHUB
-            Place::Settings => "⚙",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Place::Home => "Home",
-            Place::Workspaces => "Workspaces — agent chats",
-            Place::SourceControl => "Source control — changes and history",
-            Place::Search => "Search in files",
-            Place::Tasks => "Tasks — GitHub, Linear, ClickUp",
-            Place::GitHub => "GitHub — pull requests, CI, issues",
-            Place::Settings => "Settings",
-        }
-    }
-
-    /// The key that goes with ⌘⇧ (Ctrl+Shift elsewhere); Settings is ⌘, .
-    pub fn key(self) -> Option<egui::Key> {
-        use egui::Key;
-        Some(match self {
-            Place::Home => Key::H,
-            Place::Workspaces => Key::A,
-            Place::SourceControl => Key::G,
-            Place::Search => Key::F,
-            Place::Tasks => Key::I,
-            Place::GitHub => Key::U,
-            Place::Settings => return None,
-        })
-    }
-
-    /// "⌘Shift+G" / "Ctrl+Shift+G".
-    pub fn shortcut(self) -> String {
-        match self.key() {
-            Some(k) => theme::shortcut(&format!("Shift+{}", k.name())),
-            None => theme::shortcut(","),
-        }
-    }
-
-    /// Needs an open project.
-    pub fn needs_repo(self) -> bool {
-        matches!(
-            self,
-            Place::Workspaces | Place::SourceControl | Place::Search | Place::GitHub
-        )
-    }
-}
-
-/// The rail's keyboard shortcuts, consumed before any widget sees them.
-pub fn place_keys(ctx: &egui::Context) -> Option<Place> {
-    ctx.input_mut(|i| {
-        let m = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
-        Place::RAIL
-            .into_iter()
-            .find(|p| p.key().is_some_and(|k| i.consume_key(m, k)))
-    })
-}
 
 /// ⌘N on macOS (Ctrl+Shift+N elsewhere: Ctrl+N belongs to the shell in the terminal).
 pub fn new_workspace_key(ctx: &egui::Context) -> bool {
@@ -261,150 +171,19 @@ impl ShellState {
 }
 
 // ---------------------------------------------------------------------------
-// Activity rail
-// ---------------------------------------------------------------------------
-
-/// What the rail shows.
-pub struct RailData {
-    /// The place shown now.
-    pub on: Option<Place>,
-    pub has_repo: bool,
-    /// Uncommitted files of the current project (Source control badge).
-    pub changes: usize,
-    /// Chats that need you (Workspaces badge) and whether any works.
-    pub needs: usize,
-    pub working: bool,
-    pub settings_open: bool,
-}
-
-pub const RAIL_W: f32 = 48.0;
-
-/// The leftmost column. Returns the place clicked.
-pub fn rail(ui: &mut egui::Ui, d: &RailData) -> Option<Place> {
-    let p = pal(ui);
-    let mut out = None;
-    egui::Panel::left("activity_rail")
-        .resizable(false)
-        .exact_size(RAIL_W)
-        .show_separator_line(true)
-        .frame(
-            egui::Frame::new()
-                .fill(p.crust)
-                .inner_margin(egui::Margin::symmetric(7, 8)),
-        )
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            for place in Place::RAIL {
-                let badge = match place {
-                    Place::SourceControl => d.changes,
-                    Place::Workspaces => d.needs,
-                    _ => 0,
-                };
-                let enabled = d.has_repo || !place.needs_repo();
-                let busy = place == Place::Workspaces && d.working;
-                let r = rail_button(ui, place.icon(), d.on == Some(place), badge, busy, enabled);
-                let tip = format!("{}   {}", place.label(), place.shortcut());
-                let r = if enabled {
-                    r.on_hover_text(tip)
-                } else {
-                    r.on_hover_text(format!("{tip}\nOpen a project first"))
-                };
-                if r.clicked() && enabled {
-                    out = Some(place);
-                }
-            }
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                let r = rail_button(ui, Place::Settings.icon(), d.settings_open, 0, false, true)
-                    .on_hover_text(format!("Settings   {}", Place::Settings.shortcut()));
-                if r.clicked() {
-                    out = Some(Place::Settings);
-                }
-            });
-        });
-    out
-}
-
-fn rail_button(
-    ui: &mut egui::Ui,
-    icon: &str,
-    selected: bool,
-    badge: usize,
-    busy: bool,
-    enabled: bool,
-) -> egui::Response {
-    let p = pal(ui);
-    let size = 34.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), size), Sense::click());
-    let painter = ui.painter();
-    let r = Rect::from_center_size(rect.center(), vec2(size, size));
-    if selected {
-        painter.rect_filled(r, 8.0, p.surface1);
-        painter.rect_filled(
-            Rect::from_min_size(
-                pos2(rect.left() - 7.0, r.top() + 8.0),
-                vec2(3.0, size - 16.0),
-            ),
-            1.5,
-            p.accent,
-        );
-    } else if resp.hovered() && enabled {
-        painter.rect_filled(r, 8.0, p.hover);
-    }
-    let color = if !enabled {
-        theme::alpha(p.faint, 0.5)
-    } else if selected {
-        p.accent_hover
-    } else if resp.hovered() {
-        p.text
-    } else {
-        p.subtext
-    };
-    painter.text(
-        r.center(),
-        egui::Align2::CENTER_CENTER,
-        icon,
-        FontId::proportional(17.0),
-        color,
-    );
-    if badge > 0 {
-        let t = if badge > 99 {
-            "99+".to_string()
-        } else {
-            badge.to_string()
-        };
-        let w = theme::pill_width(painter, &t);
-        theme::paint_pill(
-            painter,
-            r.right() - w + 6.0,
-            r.top() + 3.0,
-            &t,
-            p.accent,
-            p.on_accent,
-        );
-    }
-    if busy {
-        let c = r.left_top() + vec2(5.0, 5.0);
-        painter.circle_filled(c, 3.5, p.accent_hover);
-        painter.circle_stroke(c, 3.5, Stroke::new(1.5, p.crust));
-        ui.ctx().request_repaint_after(Duration::from_millis(500));
-    }
-    resp
-}
-
-// ---------------------------------------------------------------------------
 // Top bar pieces
 // ---------------------------------------------------------------------------
 
 /// The jump bar in the middle of the top bar: looks like a search field, opens the palette.
 pub fn jump_bar(ui: &mut egui::Ui, width: f32) -> egui::Response {
     let p = pal(ui);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 27.0), Sense::click());
     let painter = ui.painter();
     let hover = resp.hovered();
     painter.rect(
         rect,
         8.0,
-        if hover { p.surface0 } else { p.base },
+        if hover { p.surface0 } else { p.mantle },
         Stroke::new(1.0, if hover { p.border_strong } else { p.border }),
         egui::StrokeKind::Inside,
     );
@@ -420,10 +199,12 @@ pub fn jump_bar(ui: &mut egui::Ui, width: f32) -> egui::Response {
         kg,
         p.faint,
     );
-    let text = if width > 300.0 {
-        "🔍  Go to file, workspace, task or command…"
+    let text = if width > 380.0 {
+        "⌕  Search files, chats, tasks and commands in every project"
+    } else if width > 240.0 {
+        "⌕  Files, chats, tasks, commands…"
     } else {
-        "🔍  Go to…"
+        "⌕  Go to…"
     };
     let clip = Rect::from_min_max(rect.min, pos2(rect.right() - kw - 16.0, rect.bottom()));
     painter.with_clip_rect(clip).text(
@@ -434,34 +215,6 @@ pub fn jump_bar(ui: &mut egui::Ui, width: f32) -> egui::Response {
         if hover { p.subtext } else { p.faint },
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// A rounded chip in the top bar (run state …): returns its response.
-pub fn chip(ui: &mut egui::Ui, text: RichText, color: Color32, filled: bool) -> egui::Response {
-    let p = pal(ui);
-    ui.add(
-        egui::Button::new(text.small())
-            .fill(if filled {
-                theme::alpha(color, 0.12)
-            } else {
-                Color32::TRANSPARENT
-            })
-            .stroke(Stroke::new(
-                1.0,
-                if filled {
-                    theme::alpha(color, 0.4)
-                } else {
-                    p.border
-                },
-            ))
-            .corner_radius(12.0)
-            .min_size(vec2(0.0, 24.0)),
-    )
-}
-
-/// The notification bell with a count; `active` keeps it highlighted (popup open).
-pub fn bell(ui: &mut egui::Ui, count: usize, active: bool) -> egui::Response {
-    theme::ghost_button(ui, "🔔", "", count, active)
 }
 
 /// The bell's popup: review requests, then the notification log (newest first).
@@ -563,33 +316,6 @@ pub fn progress_bar(ui: &mut egui::Ui, fraction: Option<f32>, color: Color32) {
                 painter.rect_filled(r, 2.0, color);
             }
             ui.ctx().request_repaint_after(Duration::from_millis(40));
-        }
-    }
-}
-
-/// The status dot / spinner of a chat group.
-pub fn paint_group(
-    ui: &egui::Ui,
-    center: egui::Pos2,
-    g: crate::agents::overview::Group,
-    failed: bool,
-) {
-    use crate::agents::overview::Group;
-    let p = pal(ui);
-    let painter = ui.painter();
-    match g {
-        Group::Working => paint_spinner(ui, center, 4.5, p.accent_hover),
-        Group::NeedsYou => {
-            painter.circle_filled(center, 4.0, if failed { p.red } else { p.yellow });
-        }
-        Group::Ready => {
-            painter.circle_filled(center, 4.0, p.accent_hover);
-        }
-        Group::Idle => {
-            painter.circle_filled(center, 4.0, p.faint);
-        }
-        Group::Done => {
-            painter.circle_stroke(center, 3.5, Stroke::new(1.2, p.faint));
         }
     }
 }

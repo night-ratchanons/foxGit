@@ -202,14 +202,19 @@ impl ClickUp {
                     for t in &shown[range] {
                         let order = self.ticked.iter().position(|x| x == &t.id).map(|i| i + 1);
                         let (row, check) = home_row(ui, t, order, numbered);
-                        if row.double_clicked() {
+                        if check.clicked() {
+                            toggle = Some(t.id.clone());
+                        } else if row
+                            .on_hover_text(
+                                "Click for the task · tick the box to hand it to an agent",
+                            )
+                            .clicked()
+                        {
                             if !self.details.contains_key(&t.id) && !self.demo {
                                 self.load_detail(&t.id);
                             }
                             self.selected = Some(t.id.clone());
                             open_page = true;
-                        } else if check.clicked() || row.clicked() {
-                            toggle = Some(t.id.clone());
                         }
                     }
                 });
@@ -232,6 +237,7 @@ impl ClickUp {
         };
         let q = self.filter.search.trim().to_lowercase();
         all.iter()
+            .filter(|t| self.in_project(t))
             .filter(|t| match &self.filter.status {
                 StatusFilter::Open => !t.status.finished(),
                 StatusFilter::All => true,
@@ -245,6 +251,43 @@ impl ClickUp {
             })
             .cloned()
             .collect()
+    }
+
+    /// The task's List (or space) is mapped to the project the list is narrowed to (a project's
+    /// Tasks page), or no project is picked.
+    fn in_project(&self, t: &Task) -> bool {
+        self.project.as_ref().is_none_or(|p| {
+            self.cfg
+                .repo_for(&t.list.id, &t.space)
+                .is_some_and(|r| crate::shell::model::same(r, p))
+        })
+    }
+
+    /// Open tasks loaded so far, every project (Home's menu).
+    pub fn count_all(&self) -> Option<usize> {
+        match &self.tasks {
+            Some((_, _, Load::Done(all))) => {
+                Some(all.iter().filter(|t| !t.status.finished()).count())
+            }
+            _ => None,
+        }
+    }
+
+    /// Open tasks loaded so far whose List is mapped to `project` (the menu's "CU 6").
+    pub fn count_for(&self, project: &std::path::Path) -> Option<usize> {
+        let Some((_, _, Load::Done(all))) = &self.tasks else {
+            return None;
+        };
+        Some(
+            all.iter()
+                .filter(|t| !t.status.finished())
+                .filter(|t| {
+                    self.cfg
+                        .repo_for(&t.list.id, &t.space)
+                        .is_some_and(|r| crate::shell::model::same(r, project))
+                })
+                .count(),
+        )
     }
 
     /// Ticked tasks (in tick order) that are still in the loaded list.

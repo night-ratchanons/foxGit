@@ -1148,6 +1148,8 @@ pub struct ClickUp {
     tasks: Option<(Query, Instant, Load<Vec<Task>>)>,
     details: HashMap<String, Load<Detail>>,
     pub filter: Filter,
+    /// Only the tasks of this project's Lists (a project's Tasks page); None = all.
+    pub project: Option<PathBuf>,
     /// Ticked task ids, in the order they were ticked (= the order "one by one" runs them).
     ticked: Vec<String>,
     selected: Option<String>,
@@ -1188,6 +1190,7 @@ impl Default for ClickUp {
             tasks: None,
             details: HashMap::new(),
             filter: Filter::default(),
+            project: None,
             ticked: Vec::new(),
             selected: None,
             bar: Bar::default(),

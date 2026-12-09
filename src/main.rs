@@ -41,6 +41,7 @@ mod lfs;
 mod linear;
 mod markdown;
 mod mergecheck;
+mod nav;
 mod palette;
 mod partial;
 mod preview;

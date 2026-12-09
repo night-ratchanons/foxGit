@@ -273,7 +273,7 @@ pub fn sidebar_section(ui: &mut egui::Ui, tab: &RepoTab, actions: &mut Vec<Actio
         return;
     }
     let p = theme::pal(ui);
-    if !crate::views::plain_section(ui, "WORKTREES", own.len()) {
+    if !crate::views::plain_section(ui, "⧉", "Worktrees", own.len()) {
         return;
     }
     for w in &own {

@@ -53,6 +53,8 @@ pub fn format_time(c: &CommitInfo) -> String {
 
 const SIDE_ROW_H: f32 = 24.0;
 const TREE_INDENT: f32 = 14.0;
+/// Rows under a section start this far in (the section's icon column).
+const SIDE_INDENT: f32 = 24.0;
 
 /// One row of the sidebar (nav item, folder, branch, tag, stash).
 pub(crate) struct SideRow<'a> {
@@ -81,7 +83,7 @@ impl<'a> SideRow<'a> {
             icon,
             icon_color: p.subtext,
             label,
-            label_color: p.text,
+            label_color: p.subtext,
             selected: false,
             chips: Vec::new(),
             count: None,
@@ -90,23 +92,30 @@ impl<'a> SideRow<'a> {
 }
 
 pub(crate) fn side_row(ui: &mut egui::Ui, r: SideRow<'_>) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(
+    let (outer, resp) = ui.allocate_exact_size(
         vec2(ui.available_width(), SIDE_ROW_H),
         Sense::click_and_drag(),
     );
-    if !ui.is_rect_visible(rect) {
+    if !ui.is_rect_visible(outer) {
         return resp;
     }
     let p = pal(ui);
     let painter = ui.painter().clone();
+    // under a section row of the project menu (`nav::item`): indented, 6 pt from the edge
+    let rect = Rect::from_min_max(
+        pos2(outer.left() + SIDE_INDENT, outer.top() + 1.0),
+        pos2(outer.right() - 6.0, outer.bottom() - 1.0),
+    );
     if r.selected {
-        painter.rect_filled(rect, 6.0, p.selection);
+        painter.rect_filled(rect, 6.0, p.surface1);
         painter.rect_filled(
-            Rect::from_min_size(
-                rect.left_top() + vec2(0.0, 5.0),
-                vec2(3.0, SIDE_ROW_H - 10.0),
-            ),
-            1.5,
+            Rect::from_min_size(rect.left_top(), vec2(2.0, rect.height())),
+            egui::CornerRadius {
+                nw: 6,
+                sw: 6,
+                ne: 0,
+                se: 0,
+            },
             p.accent,
         );
     } else if resp.hovered() {
@@ -118,34 +127,34 @@ pub(crate) fn side_row(ui: &mut egui::Ui, r: SideRow<'_>) -> egui::Response {
         if let Some(open) = r.caret {
             let c = if resp.hovered() { p.text } else { p.faint };
             theme::paint_caret(&painter, pos2(x + 4.0, cy), open, c);
+            x += 13.0;
         }
-        x += 13.0;
     }
     if !r.icon.is_empty() {
         painter.text(
-            pos2(x + 7.0, cy),
+            pos2(x + 6.0, cy),
             egui::Align2::CENTER_CENTER,
             r.icon,
-            FontId::proportional(12.5),
+            FontId::proportional(11.5),
             if r.selected {
                 p.accent_hover
             } else {
                 r.icon_color
             },
         );
-        x += 21.0;
+        x += 17.0;
     }
 
-    // right side: count pill, then chips
-    let mut right = rect.right() - 6.0;
+    // right side: count, then chips
+    let mut right = rect.right() - 8.0;
     if let Some(n) = r.count {
-        let t = n.to_string();
-        let w = theme::pill_width(&painter, &t);
-        theme::paint_pill(&painter, right - w, cy, &t, p.surface1, p.subtext);
-        right -= w + 6.0;
+        let g = painter.layout_no_wrap(n.to_string(), FontId::proportional(11.0), p.faint);
+        right -= g.size().x;
+        painter.galley(pos2(right, cy - g.size().y / 2.0), g, p.faint);
+        right -= 6.0;
     }
     for (t, c) in r.chips.iter().rev() {
-        let g = painter.layout_no_wrap(t.clone(), FontId::monospace(10.5), *c);
+        let g = painter.layout_no_wrap(t.clone(), FontId::proportional(11.0), *c);
         right -= g.size().x;
         let gh = g.size().y;
         painter.galley(pos2(right, cy - gh / 2.0), g, *c);
@@ -157,7 +166,7 @@ pub(crate) fn side_row(ui: &mut egui::Ui, r: SideRow<'_>) -> egui::Response {
     } else {
         r.label_color
     };
-    let g = painter.layout_no_wrap(r.label.to_string(), FontId::proportional(13.0), color);
+    let g = painter.layout_no_wrap(r.label.to_string(), FontId::proportional(12.0), color);
     let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(right - 2.0, rect.bottom()))
         .intersect(ui.clip_rect());
     let clipped = g.size().x > clip.width();
@@ -168,7 +177,7 @@ pub(crate) fn side_row(ui: &mut egui::Ui, r: SideRow<'_>) -> egui::Response {
     if clipped && clip.width() > 12.0 {
         // fade out instead of a hard cut
         let bg = if r.selected {
-            p.selection
+            p.surface1
         } else if resp.hovered() {
             p.hover
         } else {
@@ -190,40 +199,38 @@ pub(crate) fn side_row(ui: &mut egui::Ui, r: SideRow<'_>) -> egui::Response {
     resp
 }
 
-/// Collapsible section header ("BRANCHES 12"). Returns whether it is open.
-pub(crate) fn section(ui: &mut egui::Ui, title: &str, count: usize) -> bool {
+/// A collapsible section of the project menu's Git group ("⎇ Branches  7"), drawn like the
+/// menu's other rows; its rows follow, indented. Returns whether it is open (remembered).
+pub(crate) fn section(
+    ui: &mut egui::Ui,
+    icon: &str,
+    title: &str,
+    right: &str,
+    default_open: bool,
+) -> bool {
     let id = egui::Id::unique(("sidebar_section", title));
-    let mut open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, true));
-    ui.add_space(10.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
-    let p = pal(ui);
-    let painter = ui.painter();
-    let color = if resp.hovered() { p.text } else { p.faint };
-    let cy = rect.center().y;
-    painter.text(
-        pos2(rect.left() + 8.0, cy),
-        egui::Align2::LEFT_CENTER,
-        title,
-        FontId::proportional(10.5),
-        color,
-    );
-    if resp.hovered() || !open {
-        theme::paint_caret(painter, pos2(rect.right() - 10.0, cy), open, color);
-    }
-    if count > 0 {
-        painter.text(
-            pos2(rect.right() - 22.0, cy),
-            egui::Align2::RIGHT_CENTER,
-            count.to_string(),
-            FontId::proportional(10.5),
+    let mut open = ui
+        .ctx()
+        .data_mut(|d| *d.get_persisted_mut_or(id, default_open));
+    let resp = crate::nav::item(ui, icon, title, crate::nav::Right::Faint(right), false, 0.0);
+    if resp.hovered() {
+        let p = pal(ui);
+        theme::paint_caret(
+            ui.painter(),
+            pos2(resp.rect.left() + 11.0, resp.rect.center().y),
+            open,
             p.faint,
         );
     }
+    let resp = resp.on_hover_text(if open {
+        format!("Hide {}", title.to_lowercase())
+    } else {
+        format!("Show {}", title.to_lowercase())
+    });
     if resp.clicked() {
         open = !open;
         ui.ctx().data_mut(|d| d.insert_persisted(id, open));
     }
-    ui.add_space(2.0);
     open
 }
 
@@ -277,174 +284,183 @@ pub(crate) fn plain_row(ui: &mut egui::Ui, r: PlainRow<'_>) -> egui::Response {
     side_row(ui, row)
 }
 
-/// A collapsible sidebar section header for another module ("WORKTREES 3").
-pub(crate) fn plain_section(ui: &mut egui::Ui, title: &str, count: usize) -> bool {
-    section(ui, title, count)
+/// A collapsible section of the Git group for another module ("⧉ Worktrees  3").
+pub(crate) fn plain_section(ui: &mut egui::Ui, icon: &str, title: &str, count: usize) -> bool {
+    let right = if count > 0 {
+        count.to_string()
+    } else {
+        String::new()
+    };
+    section(ui, icon, title, &right, false)
 }
 
-/// The git sidebar of Source control: branches, worktrees, remotes, tags, stashes, submodules,
-/// Git LFS.
-pub fn sidebar(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
+/// The git sections of a project's menu (its Git group, under Changes / History): branches
+/// (folder tree, hide / solo / pin, drag a branch onto another), stashes, tags, remotes,
+/// worktrees, submodules and Git LFS — each a collapsible row with its rows under it. The menu
+/// scrolls; this only adds rows.
+pub fn git_sections(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
     let p = pal(ui);
-    egui::Panel::left("sidebar")
-        .resizable(true)
-        .default_size(250.0)
-        .size_range(170.0..=480.0)
-        .frame(theme::panel(p.mantle, 8, 6))
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    let locals = tab.refs.locals.clone();
-                    if section(ui, "BRANCHES", locals.len()) {
-                        crate::histfilter::show_all_row(ui, tab);
-                        if locals.is_empty() {
-                            empty_row(ui, "No branches yet");
-                        }
-                        let names: Vec<&str> = locals.iter().map(|b| b.name.as_str()).collect();
-                        let tree = branchtree::build(&names);
-                        let head = locals.iter().position(|b| b.is_head);
-                        local_folder(ui, tab, &tree, 0, &locals, head, actions);
-                        if locals.len() > 1 {
-                            let mut row = SideRow::new(ui, "✂", "Clean up branches…");
-                            row.tree = true;
-                            row.icon_color = p.faint;
-                            row.label_color = p.faint;
-                            if side_row(ui, row)
-                                .on_hover_text("Delete merged, gone and stale branches")
-                                .clicked()
-                            {
-                                actions.push(Action::CleanupBranches);
-                            }
-                        }
-                    }
-                    crate::worktree::sidebar_section(ui, tab, actions);
+    let locals = tab.refs.locals.clone();
+    let n = if locals.is_empty() {
+        String::new()
+    } else {
+        locals.len().to_string()
+    };
+    if section(ui, theme::BRANCH, "Branches", &n, true) {
+        crate::histfilter::show_all_row(ui, tab);
+        if locals.is_empty() {
+            empty_row(ui, "No branches yet");
+        }
+        let names: Vec<&str> = locals.iter().map(|b| b.name.as_str()).collect();
+        let tree = branchtree::build(&names);
+        let head = locals.iter().position(|b| b.is_head);
+        local_folder(ui, tab, &tree, 0, &locals, head, actions);
+        if locals.len() > 1 {
+            let mut row = SideRow::new(ui, "✂", "Clean up branches…");
+            row.icon_color = p.faint;
+            row.label_color = p.faint;
+            if side_row(ui, row)
+                .on_hover_text("Delete merged, gone and stale branches")
+                .clicked()
+            {
+                actions.push(Action::CleanupBranches);
+            }
+        }
+    }
 
-                    let remotes = tab.refs.remotes.clone();
-                    let names = tab.refs.remote_names.clone();
-                    if section(ui, "REMOTES", names.len()) {
-                        let repo_key = tab.path.display().to_string();
-                        for remote in &names {
-                            let rbs: Vec<&RemoteBranch> =
-                                remotes.iter().filter(|r| &r.remote == remote).collect();
-                            let (id, mut open) =
-                                folder_open(ui, (&repo_key, "remote", remote), true);
-                            let mut row = SideRow::new(ui, "☁", remote);
-                            row.tree = true;
-                            row.caret = Some(open);
-                            row.icon_color = p.blue;
-                            row.count = (!open).then_some(rbs.len());
-                            let url = tab
-                                .refs
-                                .remote_urls
-                                .get(remote)
-                                .cloned()
-                                .unwrap_or_default();
-                            let r = side_row(ui, row).on_hover_text(if url.is_empty() {
-                                remote.clone()
-                            } else {
-                                format!("{remote}\n{url}")
-                            });
-                            if r.clicked() {
-                                open = !open;
-                                ui.ctx().data_mut(|d| d.insert_persisted(id, open));
-                            }
-                            remote_menu(&r, remote, &url, actions);
-                            if open {
-                                let bnames: Vec<&str> =
-                                    rbs.iter().map(|r| r.branch.as_str()).collect();
-                                let tree = branchtree::build(&bnames);
-                                remote_folder(ui, tab, &tree, 1, remote, &rbs, &locals, actions);
-                            }
-                        }
-                        let mut row = SideRow::new(ui, "✚", "Add remote…");
-                        row.tree = true;
-                        row.icon_color = p.accent_hover;
-                        row.label_color = p.subtext;
-                        if side_row(ui, row)
-                            .on_hover_text("Connect this repository to a server (GitHub, GitLab …)")
-                            .clicked()
-                        {
-                            actions.push(Action::AddRemote);
-                        }
-                    }
+    let stashes = tab.refs.stashes.clone();
+    let n = if stashes.is_empty() {
+        String::new()
+    } else {
+        stashes.len().to_string()
+    };
+    if section(ui, "▤", "Stashes", &n, false) {
+        if stashes.is_empty() {
+            empty_row(ui, "No stashes");
+        }
+        for s in &stashes {
+            let mut row = SideRow::new(ui, "📦", &s.message);
+            row.icon_color = p.purple;
+            row.selected = tab.view == View::History && tab.selected_commit == Some(s.oid);
+            let r = side_row(ui, row).on_hover_text(format!(
+                "stash@{{{}}}: {}\nClick to see its files · right-click to apply / pop / rename / drop",
+                s.index, s.message
+            ));
+            if r.clicked() {
+                crate::wc::stash::show(tab, s.oid);
+            }
+            crate::wc::menus::stash_row_menu(&r, s, actions);
+        }
+    }
 
-                    let tags = tab.refs.tags.clone();
-                    if section(ui, "TAGS", tags.len()) {
-                        if tags.is_empty() {
-                            empty_row(ui, "No tags");
-                        }
-                        for (name, oid) in &tags {
-                            let full = format!("refs/tags/{name}");
-                            let mut row = SideRow::new(ui, "🏷", name);
-                            row.icon_color = p.yellow;
-                            if !crate::histfilter::visible(tab, &full) {
-                                (row.icon_color, row.label_color) = (p.faint, p.faint);
-                            }
-                            let r = side_row(ui, row);
-                            let mut vis = crate::histfilter::eye(ui, &r, tab, &full);
-                            if r.clicked() {
-                                jump_to(tab, *oid);
-                                actions.push(Action::Branch(crate::branchui::Open::TagDetails(
-                                    name.clone(),
-                                )));
-                            }
-                            r.context_menu(|ui| {
-                                if ui.button("Checkout (detached)").clicked() {
-                                    actions.push(Action::Run(Op::CheckoutCommit(name.clone())));
-                                    ui.close();
-                                }
-                                if ui.button("Copy name").clicked() {
-                                    ui.ctx().copy_text(name.clone());
-                                    ui.close();
-                                }
-                                let cur = tab.refs.head_name.as_deref();
-                                crate::compare::ref_menu(ui, name, Some(*oid), cur, actions);
-                                crate::histfilter::ref_menu(ui, tab, &full, &mut vis);
-                                crate::branchui::tag_menu(ui, tab, name, actions);
-                                ui.separator();
-                                if ui.button("Delete tag…").clicked() {
-                                    actions.push(Action::Dialog(Dialog::Confirm {
-                                        title: "Delete tag".into(),
-                                        text: format!("Delete local tag '{name}'?"),
-                                        op: Op::DeleteTag(name.clone()),
-                                        danger: true,
-                                    }));
-                                    ui.close();
-                                }
-                            });
-                            if let Some(v) = vis {
-                                crate::histfilter::apply(tab, v, ui.ctx());
-                            }
-                        }
-                    }
+    let tags = tab.refs.tags.clone();
+    let n = if tags.is_empty() {
+        String::new()
+    } else {
+        tags.len().to_string()
+    };
+    if section(ui, "🏷", "Tags", &n, false) {
+        if tags.is_empty() {
+            empty_row(ui, "No tags");
+        }
+        for (name, oid) in &tags {
+            let full = format!("refs/tags/{name}");
+            let mut row = SideRow::new(ui, "🏷", name);
+            row.icon_color = p.yellow;
+            if !crate::histfilter::visible(tab, &full) {
+                (row.icon_color, row.label_color) = (p.faint, p.faint);
+            }
+            let r = side_row(ui, row);
+            let mut vis = crate::histfilter::eye(ui, &r, tab, &full);
+            if r.clicked() {
+                jump_to(tab, *oid);
+                actions.push(Action::Branch(crate::branchui::Open::TagDetails(
+                    name.clone(),
+                )));
+            }
+            r.context_menu(|ui| {
+                if ui.button("Checkout (detached)").clicked() {
+                    actions.push(Action::Run(Op::CheckoutCommit(name.clone())));
+                    ui.close();
+                }
+                if ui.button("Copy name").clicked() {
+                    ui.ctx().copy_text(name.clone());
+                    ui.close();
+                }
+                let cur = tab.refs.head_name.as_deref();
+                crate::compare::ref_menu(ui, name, Some(*oid), cur, actions);
+                crate::histfilter::ref_menu(ui, tab, &full, &mut vis);
+                crate::branchui::tag_menu(ui, tab, name, actions);
+                ui.separator();
+                if ui.button("Delete tag…").clicked() {
+                    actions.push(Action::Dialog(Dialog::Confirm {
+                        title: "Delete tag".into(),
+                        text: format!("Delete local tag '{name}'?"),
+                        op: Op::DeleteTag(name.clone()),
+                        danger: true,
+                    }));
+                    ui.close();
+                }
+            });
+            if let Some(v) = vis {
+                crate::histfilter::apply(tab, v, ui.ctx());
+            }
+        }
+    }
 
-                    let stashes = tab.refs.stashes.clone();
-                    if section(ui, "STASHES", stashes.len()) {
-                        if stashes.is_empty() {
-                            empty_row(ui, "No stashes");
-                        }
-                        for s in &stashes {
-                            let mut row = SideRow::new(ui, "📦", &s.message);
-                            row.icon_color = p.purple;
-                            row.selected = tab.view == View::History && tab.selected_commit == Some(s.oid);
-                            let r = side_row(ui, row).on_hover_text(format!(
-                                "stash@{{{}}}: {}\nClick to see its files · right-click to apply / pop / rename / drop",
-                                s.index, s.message
-                            ));
-                            if r.clicked() {
-                                crate::wc::stash::show(tab, s.oid);
-                            }
-                            crate::wc::menus::stash_row_menu(&r, s, actions);
-                        }
-                    }
-                    crate::submodule::sidebar_section(ui, tab, actions);
-                    crate::lfs::sidebar_section(ui, tab, actions);
-                    ui.add_space(12.0);
-                });
-            crate::branchdnd::overlay(ui, tab, actions);
-        });
+    let remotes = tab.refs.remotes.clone();
+    let names = tab.refs.remote_names.clone();
+    let right = match names.len() {
+        0 => String::new(),
+        1 => names[0].clone(),
+        n => n.to_string(),
+    };
+    if section(ui, "⇅", "Remotes", &right, false) {
+        let repo_key = tab.path.display().to_string();
+        for remote in &names {
+            let rbs: Vec<&RemoteBranch> = remotes.iter().filter(|r| &r.remote == remote).collect();
+            let (id, mut open) = folder_open(ui, (&repo_key, "remote", remote), true);
+            let mut row = SideRow::new(ui, "☁", remote);
+            row.tree = true;
+            row.caret = Some(open);
+            row.icon_color = p.blue;
+            row.count = (!open).then_some(rbs.len());
+            let url = tab
+                .refs
+                .remote_urls
+                .get(remote)
+                .cloned()
+                .unwrap_or_default();
+            let r = side_row(ui, row).on_hover_text(if url.is_empty() {
+                remote.clone()
+            } else {
+                format!("{remote}\n{url}")
+            });
+            if r.clicked() {
+                open = !open;
+                ui.ctx().data_mut(|d| d.insert_persisted(id, open));
+            }
+            remote_menu(&r, remote, &url, actions);
+            if open {
+                let bnames: Vec<&str> = rbs.iter().map(|r| r.branch.as_str()).collect();
+                let tree = branchtree::build(&bnames);
+                remote_folder(ui, tab, &tree, 1, remote, &rbs, &locals, actions);
+            }
+        }
+        let mut row = SideRow::new(ui, "✚", "Add remote…");
+        row.icon_color = p.accent_hover;
+        row.label_color = p.subtext;
+        if side_row(ui, row)
+            .on_hover_text("Connect this repository to a server (GitHub, GitLab …)")
+            .clicked()
+        {
+            actions.push(Action::AddRemote);
+        }
+    }
+    crate::worktree::sidebar_section(ui, tab, actions);
+    crate::submodule::sidebar_section(ui, tab, actions);
+    crate::lfs::sidebar_section(ui, tab, actions);
+    crate::branchdnd::overlay(ui, tab, actions);
 }
 
 /// Where the app leaves the connected GitHub logins for [`remote_menu`] each frame.
@@ -569,7 +585,7 @@ fn local_branch_row(
     actions: &mut Vec<Action>,
 ) {
     let p = pal(ui);
-    let mut row = SideRow::new(ui, if b.is_head { "●" } else { theme::BRANCH }, label);
+    let mut row = SideRow::new(ui, if b.is_head { "●" } else { "" }, label);
     row.depth = depth;
     row.tree = true;
     if b.is_head {

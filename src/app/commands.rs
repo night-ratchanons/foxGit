@@ -11,11 +11,12 @@ impl FoxGitApp {
     pub(super) fn palette_items(&mut self) -> Vec<Item> {
         let mut v = Vec::new();
         let in_repo = !self.tabs.is_empty() && !self.show_launcher;
-        v.push(Item::new("Go to", "Home", Cmd::Home).hint(crate::shell::Place::Home.shortcut()));
-        v.push(
-            Item::new("Go to", "Tasks — GitHub, Linear, ClickUp", Cmd::Tasks)
-                .hint(crate::shell::Place::Tasks.shortcut()),
-        );
+        v.push(Item::new("Go to", "Home", Cmd::Home).hint(crate::theme::shortcut("Shift+H")));
+        v.push(Item::new(
+            "Go to",
+            "Tasks of every project — GitHub, Linear, ClickUp",
+            Cmd::Tasks,
+        ));
         // workspaces: every project's main checkout and its agent chats
         let ws = self.agents.workspaces();
         let nodes = crate::shell::model::tree(&self.shell_projects(), &ws);
@@ -32,11 +33,13 @@ impl FoxGitApp {
                     .hint(crate::shell::new_workspace_shortcut()),
             );
             for (view, name) in [
-                (View::FileStatus, "Changes"),
-                (View::History, "History"),
+                (View::FileStatus, "Git — Changes"),
+                (View::History, "Git — History"),
                 (View::GitHub, "GitHub — pull requests & issues"),
-                (View::Search, "Search in files"),
-                (View::Agents, "Workspaces — agent chats & board"),
+                (View::Search, "Code — Search in files"),
+                (View::Files, "Code — Files"),
+                (View::Agents, "AI — agent chats & board"),
+                (View::Tasks, "Tasks of this project"),
             ] {
                 v.push(Item::new("Go to", name, Cmd::View(view)));
             }
@@ -191,7 +194,12 @@ impl FoxGitApp {
                 self.apply_theme(ctx);
                 return;
             }
-            Cmd::Home => return self.go(crate::shell::Place::Home, ctx),
+            Cmd::Home => {
+                return self.go(
+                    crate::nav::model::Place::Home(crate::nav::model::HomeItem::Overview),
+                    ctx,
+                )
+            }
             Cmd::Tasks => return self.go_tasks(None, ctx),
             Cmd::OpenMain(p) => return self.go_main(p, ctx),
             Cmd::OpenChat(p, id) => return self.go_chat(p, *id, ctx),
@@ -427,6 +435,8 @@ impl FoxGitApp {
                     }
                 }
                 "tabs" => self.show_tabs = true,
+                // nav[:git|github|code|tasks|home] = the project menu in each of its states
+                "nav" => self.nav_demo(arg, ctx),
                 // bell = the notification popup open (with two made-up lines)
                 "bell" => {
                     self.notify("Pushed main to origin".into(), true);

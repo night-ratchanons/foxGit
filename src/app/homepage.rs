@@ -240,7 +240,7 @@ impl FoxGitApp {
     }
 
     /// GitHub issues / pull requests assigned to you (the inbox's Assigned section).
-    fn github_rows(&mut self, signed_in: bool, p: &theme::Palette) -> Rows {
+    pub(super) fn github_rows(&mut self, signed_in: bool, p: &theme::Palette) -> Rows {
         if !signed_in {
             return Rows::NotConnected(
                 "Connect GitHub to see the issues and pull requests assigned to you.",
@@ -292,7 +292,7 @@ impl FoxGitApp {
     }
 
     /// Linear issues assigned to you.
-    fn linear_rows(&mut self, p: &theme::Palette) -> Rows {
+    pub(super) fn linear_rows(&mut self, p: &theme::Palette) -> Rows {
         if !self.linear.connected() {
             return Rows::NotConnected(
                 "Connect Linear (Settings → Integrations) to see the issues assigned to you.",
@@ -350,7 +350,7 @@ impl FoxGitApp {
         }
     }
 
-    fn apply_home_events(&mut self, events: Vec<HomeEvent>, ctx: &egui::Context) {
+    pub(super) fn apply_home_events(&mut self, events: Vec<HomeEvent>, ctx: &egui::Context) {
         for e in events {
             match e {
                 HomeEvent::Start(s) => {
