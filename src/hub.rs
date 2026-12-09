@@ -305,6 +305,9 @@ pub struct Hub {
     ctx: egui::Context,
     notes: Vec<(String, bool)>,
     created: Option<PathBuf>,
+    /// Pull requests created from FoxGit: (repository, head branch, URL) — for ClickUp's
+    /// comment on the tasks of that branch.
+    opened_prs: Vec<(PathBuf, String, String)>,
     actions: actions::Actions,
     releases: releases::Releases,
 }
@@ -332,6 +335,7 @@ impl Hub {
             ctx: ctx.clone(),
             notes: Vec::new(),
             created: None,
+            opened_prs: Vec::new(),
             actions: actions::Actions::new(tx.clone(), ctx.clone()),
             releases: releases::Releases::new(tx.clone(), ctx.clone()),
             tx,
@@ -438,6 +442,11 @@ impl Hub {
                         rh.pulls.at = None;
                         rh.selected = Some(pr.number);
                         rh.tab = DetailTab::Conversation;
+                        self.opened_prs.push((
+                            repo.clone(),
+                            pr.head.ref_name.clone(),
+                            pr.html_url.clone(),
+                        ));
                         self.created = Some(repo);
                         self.notes.push(match warning {
                             None => (
@@ -572,6 +581,11 @@ impl Hub {
     /// The repository whose pull request was just created (to show it).
     pub fn take_created(&mut self) -> Option<PathBuf> {
         self.created.take()
+    }
+
+    /// Pull requests created since the last call: (repository, head branch, URL).
+    pub fn take_opened_prs(&mut self) -> Vec<(PathBuf, String, String)> {
+        std::mem::take(&mut self.opened_prs)
     }
 
     fn load_list(&mut self, info: &RepoInfo) {

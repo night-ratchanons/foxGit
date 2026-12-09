@@ -19,7 +19,10 @@ mod meter;
 pub mod panes;
 pub mod remote;
 mod steps;
+mod tasklinks;
 pub mod workspace;
+
+pub use tasklinks::LinkedStart;
 
 use crate::prompts::{Profile, Snippet};
 use crate::shellenv;
@@ -743,6 +746,8 @@ struct Extra {
     panes: panes::Layout,
     /// Messages lined up, each sent when the agent finishes the one before (`steps.rs`).
     steps: steps::Steps,
+    /// ClickUp tasks this chat works on (`tasklinks.rs`).
+    links: Vec<crate::clickup::Link>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -799,6 +804,10 @@ pub struct SavedTask {
     /// Steps still waiting (`steps.rs`).
     #[serde(default)]
     steps: Vec<String>,
+    /// ClickUp tasks it works on (`tasklinks.rs`); for one by one, each step's task is found by
+    /// the tag line in its text.
+    #[serde(default)]
+    clickup: Vec<crate::clickup::Link>,
 }
 
 /// One row of the sidebar's AGENTS section.
@@ -1013,6 +1022,8 @@ pub struct Agents {
     pub auto: automations::Automations,
     /// Branch name for the next chat of an issue (Linear's `branchName`, `remote.rs`).
     branch_hint: Option<remote::BranchHint>,
+    /// What chats linked to ClickUp tasks reported (`tasklinks.rs`), for the app.
+    link_events: Vec<crate::clickup::ChatEvent>,
 }
 
 impl Agents {
@@ -1087,6 +1098,7 @@ impl Agents {
                         tokens: t.tokens,
                         panes: t.panes,
                         steps: steps::Steps::restore(t.steps),
+                        links: t.clickup,
                         run_cmd,
                         test_cmd,
                         ..Default::default()
@@ -1118,6 +1130,7 @@ impl Agents {
             installed: None,
             auto: Default::default(),
             branch_hint: None,
+            link_events: Vec::new(),
             worktree_root: eframe::storage_dir(crate::APP_NAME)
                 .unwrap_or_else(std::env::temp_dir)
                 .join("worktrees"),
@@ -1154,6 +1167,7 @@ impl Agents {
                 tokens: t.x.tokens,
                 panes: t.x.panes.clone(),
                 steps: t.x.steps.todo.clone(),
+                clickup: t.x.links.clone(),
             })
             .collect()
     }
@@ -2492,8 +2506,10 @@ impl Agents {
                 copy: cfg.copy.clone(),
                 cmd: cfg.setup.clone(),
             });
-        let branch = self
-            .hinted_branch(&f.repo, &f.prompt)
+        let hint = self.take_hint(&f.repo, &f.prompt);
+        let links = hint.as_ref().map(|h| h.links.clone()).unwrap_or_default();
+        let branch = hint
+            .and_then(|h| remote::hint_branch_name(&f.repo, &h.branch))
             .unwrap_or_else(|| format!("agent/{slug}"));
         let mut task = Task {
             id,
@@ -2534,6 +2550,7 @@ impl Agents {
                 test_cmd: cfg.test.clone(),
                 run_cmd: cfg.run.clone(),
                 setup,
+                links,
                 ..Default::default()
             },
         };
@@ -2625,6 +2642,7 @@ impl Agents {
                         Ok(_) => {
                             t.push(Role::Info, format!("✔ Tests pass (`{}`)", t.x.test_cmd));
                             t.x.auto_tries = 0;
+                            tasklinks::finished(t, &mut self.link_events);
                             if let Some(a) = t.auto_pr_action() {
                                 self.pending.push(a);
                             }
@@ -2719,6 +2737,7 @@ impl Agents {
                     }
                 }
                 if t.status == Status::Stopped {
+                    tasklinks::failed(t);
                     continue;
                 }
                 let (files, commits) = t.changes;
@@ -2747,6 +2766,11 @@ impl Agents {
                         self.pending.push(a);
                     }
                 }
+                if ok && !t.plan {
+                    tasklinks::finished(t, &mut self.link_events);
+                } else if !ok {
+                    tasklinks::failed(t);
+                }
                 self.notes.push((
                     if ok {
                         format!(
@@ -2764,6 +2788,7 @@ impl Agents {
         // steps: the next message once the agent is free
         for t in &mut self.tasks {
             steps::advance(t, &ctx);
+            tasklinks::observe(t, &mut self.link_events);
         }
         std::mem::take(&mut self.notes)
     }
@@ -2925,6 +2950,7 @@ impl Agents {
                     }
                     let r = ui.label(RichText::new(info).small().color(p.faint));
                     t.usage_badge(ui, r);
+                    tasklinks::header_pills(ui, &t.x.links);
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -4794,6 +4820,16 @@ mod tests {
         let t: SavedTask = serde_json::from_value(old).expect("old saved task loads");
         assert!(t.steps.is_empty());
         assert_eq!(t.panes, panes::Layout::default());
+        assert!(t.clickup.is_empty());
+        // a ClickUp link saved by a newer version, with fields missing, loads too
+        let newer = serde_json::json!({
+            "id": 8, "kind": "Codex", "title": "t", "repo": "/r", "worktree": "/w",
+            "branch": "cu/DEV-1-x", "base": "main", "run_commands": true, "status": "Idle",
+            "session": null, "steps": ["second"], "clickup": [{"id": "86a", "key": "DEV-1"}]
+        });
+        let t: SavedTask = serde_json::from_value(newer).expect("saved task with links loads");
+        assert_eq!(t.clickup[0].key, "DEV-1");
+        assert!(!t.clickup[0].tick && t.clickup[0].items.is_empty());
     }
 
     /// Steps run one after another; a failing step pauses the rest.

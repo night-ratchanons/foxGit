@@ -35,6 +35,8 @@ pub enum Cmd {
     OpenTerminalApp,
     Reveal,
     Dashboard,
+    /// Projects → Inbox → ClickUp.
+    ClickUp,
     Compare,
     /// Submodule / LFS / sparse commands (repotools.rs).
     Tool(crate::repotools::PaletteCmd),

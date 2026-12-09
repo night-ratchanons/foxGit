@@ -1,6 +1,7 @@
 //! Work that comes from outside the window: answers to the `foxgit` command-line tool
 //! (`cli.rs` — requests arrive from the single-instance listener and are answered between
-//! frames, from `logic()`), and Linear's "Ask an agent" (`linear.rs`).
+//! frames, from `logic()`), Linear's "Ask an agent" (`linear.rs`), and ClickUp's Ask an agent /
+//! Start plus its write-back plumbing (`clickup.rs`).
 
 use super::{Action, FoxGitApp, View};
 use crate::cli::{Reply, Request};
@@ -58,6 +59,147 @@ impl FoxGitApp {
             let (path, name) = (tab.path.clone(), tab.name.clone());
             self.agents.open_new(&path, &name, &base, &prompt);
             self.agents.hint_branch(&path, &identifier, &branch);
+        }
+    }
+
+    /// Projects ClickUp tasks can go to: the open ones (active first), then the other saved ones.
+    pub(super) fn clickup_repos(&self) -> Vec<(PathBuf, String)> {
+        let mut v = self.linear_repos();
+        for pr in crate::tabs::sorted_projects(&self.projects) {
+            let path = PathBuf::from(&pr.path);
+            if !v.iter().any(|(p, _)| *p == path) {
+                v.push((path, pr.name()));
+            }
+        }
+        v
+    }
+
+    /// The tab of `repo` (opened when it isn't), selected.
+    fn tab_for_repo(&mut self, repo: &Path) -> Option<usize> {
+        let i = match self.tabs.iter().position(|t| t.path == repo) {
+            Some(i) => i,
+            None if self.open_repo_quiet(repo) => self.active,
+            None => {
+                self.notify(
+                    format!("{} isn't a git repository FoxGit can open", repo.display()),
+                    false,
+                );
+                return None;
+            }
+        };
+        self.select_tab(i);
+        if self.tabs[i].repo.is_head_unborn() {
+            self.notify(
+                "Make a first commit before starting an agent — it works on a copy of your branch"
+                    .into(),
+                false,
+            );
+            return None;
+        }
+        Some(i)
+    }
+
+    /// The branch (or commit) a new agent chat in tab `i` starts from.
+    fn agent_base(&self, i: usize) -> String {
+        let tab = &self.tabs[i];
+        if tab.refs.head_detached {
+            tab.refs
+                .head_oid
+                .map(|o| o.to_string())
+                .unwrap_or_else(|| "HEAD".into())
+        } else {
+            tab.refs.head_name.clone().unwrap_or_else(|| "HEAD".into())
+        }
+    }
+
+    /// ClickUp → ✨ Ask an agent (New chat dialog, prefilled) or Start (chats right away).
+    pub(super) fn apply_clickup_events(&mut self, events: Vec<crate::clickup::Event>) {
+        use crate::clickup::Event;
+        for e in events {
+            match e {
+                Event::AskAgent {
+                    repo,
+                    prompt,
+                    branch,
+                    link,
+                } => {
+                    let Some(i) = self.tab_for_repo(&repo) else {
+                        continue;
+                    };
+                    self.tabs[i].view = View::Agents;
+                    let base = self.agent_base(i);
+                    let (path, name) = (self.tabs[i].path.clone(), self.tabs[i].name.clone());
+                    let key = crate::clickup::work::tag(&link.id);
+                    self.agents.open_new(&path, &name, &base, &prompt);
+                    self.agents.hint_task(&path, &key, &branch, vec![link]);
+                }
+                Event::Start {
+                    repo,
+                    kind,
+                    model,
+                    one_by_one,
+                    tasks,
+                } => {
+                    let Some(i) = self.tab_for_repo(&repo) else {
+                        continue;
+                    };
+                    let Some(exe) = kind.find() else {
+                        self.notify(format!("{} isn't installed", kind.name()), false);
+                        continue;
+                    };
+                    let n = tasks.len();
+                    let base = self.agent_base(i);
+                    let ids = self.agents.start_linked(crate::agents::LinkedStart {
+                        repo: self.tabs[i].path.clone(),
+                        repo_name: self.tabs[i].name.clone(),
+                        base,
+                        kind,
+                        exe,
+                        model,
+                        one_by_one,
+                        tasks,
+                    });
+                    self.tabs[i].view = View::Agents;
+                    self.tabs[i].agent_chat = if ids.len() == 1 {
+                        ids.first().copied()
+                    } else {
+                        None
+                    };
+                    self.notify(
+                        match (one_by_one, n) {
+                            (_, 1) => format!("{} started on the ClickUp task", kind.name()),
+                            (true, _) => format!(
+                                "{} works through {n} ClickUp tasks one by one",
+                                kind.name()
+                            ),
+                            (false, _) => format!("Started {n} chats side by side"),
+                        },
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every frame: ClickUp's results, the chats' reports → write-back, pull requests opened.
+    pub(super) fn clickup_logic(&mut self) {
+        for (text, ok) in self.clickup.poll() {
+            self.notify(text, ok);
+        }
+        for (chat, text) in self.clickup.take_chat_notes() {
+            self.agents.chat_note(chat, text);
+        }
+        for e in self.agents.take_link_events() {
+            self.clickup.on_chat_event(e);
+        }
+        for (repo, head, url) in self.hub.take_opened_prs() {
+            for e in self.agents.pr_opened(&repo, &head, &url) {
+                self.clickup.on_chat_event(e);
+            }
+        }
+        let events = self.clickup.take_events();
+        if !events.is_empty() {
+            self.apply_clickup_events(events);
         }
     }
 

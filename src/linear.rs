@@ -1193,29 +1193,33 @@ fn issue_row(ui: &mut egui::Ui, i: &Issue, h: f32) -> egui::Response {
     resp.on_hover_text(format!("{} — {}", i.identifier, i.title))
 }
 
-/// The Inbox page's switch between GitHub and Linear (kept in egui memory).
-pub fn inbox_switch(ui: &mut egui::Ui) -> bool {
-    let id = egui::Id::unique("inbox_linear_tab");
-    let mut linear: bool = ui.data(|d| d.get_temp(id)).unwrap_or(false);
-    let mut idx = usize::from(linear);
+/// The Inbox page's switch between GitHub, Linear and ClickUp (kept in egui memory): 0 GitHub,
+/// 1 Linear, 2 ClickUp.
+pub fn inbox_switch(ui: &mut egui::Ui) -> usize {
+    let id = egui::Id::unique("inbox_source_tab");
+    let mut idx: usize = ui.data(|d| d.get_temp(id)).unwrap_or(0);
     let changed = ui
         .scope_builder(egui::UiBuilder::new().id_salt("inbox_source"), |ui| {
-            ui.horizontal(|ui| theme::segmented(ui, &["GitHub", "Linear"], &mut idx))
+            ui.horizontal(|ui| theme::segmented(ui, &["GitHub", "Linear", "ClickUp"], &mut idx))
                 .inner
         })
         .inner;
     if changed {
-        linear = idx == 1;
-        ui.data_mut(|d| d.insert_temp(id, linear));
+        ui.data_mut(|d| d.insert_temp(id, idx));
     }
     ui.add_space(8.0);
-    linear
+    idx
+}
+
+/// Show this source (see [`inbox_switch`]) in the Inbox page.
+pub fn show_source(ctx: &egui::Context, idx: usize) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("inbox_source_tab"), idx));
 }
 
 /// Dev only: show Linear in the Inbox page.
 #[cfg(debug_assertions)]
 pub fn show_in_inbox(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("inbox_linear_tab"), true));
+    show_source(ctx, 1);
 }
 
 /// `branch`, or `branch-2`, `-3` … if the repository has a branch of that name already.

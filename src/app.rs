@@ -642,6 +642,10 @@ struct Saved {
     /// Connected Linear account (its API key lives in the keychain).
     #[serde(default)]
     linear: Option<String>,
+    /// ClickUp: account, workspace, List → project mapping, write-back choices (the token
+    /// lives in the keychain).
+    #[serde(default)]
+    clickup: crate::clickup::Config,
 }
 
 /// Result of looking for `git` at startup.
@@ -749,6 +753,7 @@ pub struct FoxGitApp {
     hub: hub::Hub,
     inbox: crate::inbox::Inbox,
     linear: crate::linear::Linear,
+    clickup: crate::clickup::ClickUp,
     palette: crate::palette::Palette,
     settings: settings::SettingsState,
     editor_pref: Option<String>,
@@ -883,6 +888,7 @@ impl FoxGitApp {
             hub: hub::Hub::new(&cc.egui_ctx),
             inbox: crate::inbox::Inbox::default(),
             linear: crate::linear::Linear::new(&cc.egui_ctx, saved.linear.clone()),
+            clickup: crate::clickup::ClickUp::new(&cc.egui_ctx, saved.clickup.clone()),
             palette: Default::default(),
             settings: Default::default(),
             editor_pref: saved.editor.clone(),
@@ -3060,6 +3066,12 @@ impl FoxGitApp {
         let mut dash_events = Vec::new();
         let mut inbox_events = Vec::new();
         let linear_repos = self.linear_repos();
+        let clickup_repos = self.clickup_repos();
+        let clickup_agents = crate::clickup::AgentChoice {
+            installed: self.agents.installed_kinds(),
+            last_kind: self.agents.last_kind,
+            last_models: self.agents.last_models.clone(),
+        };
         let dash = (self.launcher.mode == LauncherMode::Overview).then(|| self.dashboard_cards());
         let inbox_count = self.inbox.review_count();
         #[allow(unused_mut)]
@@ -3072,6 +3084,7 @@ impl FoxGitApp {
         let projects = &self.projects;
         let inbox = &mut self.inbox;
         let (linear, mut linear_events) = (&mut self.linear, Vec::new());
+        let clickup = &mut self.clickup;
         let events = tabs::launcher(
             ui,
             &mut self.launcher,
@@ -3088,8 +3101,10 @@ impl FoxGitApp {
                     }
                 },
                 inbox: &mut |ui| {
-                    if crate::linear::inbox_switch(ui) {
-                        return linear_events.extend(linear.ui(ui, &linear_repos));
+                    match crate::linear::inbox_switch(ui) {
+                        1 => return linear_events.extend(linear.ui(ui, &linear_repos)),
+                        2 => return clickup.ui(ui, &clickup_repos, &clickup_agents),
+                        _ => {}
                     }
                     let mut local =
                         |slug: &str| github.borrow_mut().local_path(slug, projects).is_some();
@@ -3099,6 +3114,8 @@ impl FoxGitApp {
             },
         );
         self.apply_linear_events(linear_events);
+        let cu_events = self.clickup.take_events();
+        self.apply_clickup_events(cu_events);
         for e in inbox_events {
             match e {
                 crate::inbox::Event::Open {
@@ -4421,6 +4438,7 @@ impl eframe::App for FoxGitApp {
         for (text, ok) in self.linear.poll() {
             self.notify(text, ok);
         }
+        self.clickup_logic();
         let tokens = self.github.tokens();
         for text in self.inbox.tick(ctx, &tokens) {
             os_notify(ctx, "Review requested", &text);
@@ -4730,6 +4748,7 @@ impl eframe::App for FoxGitApp {
             custom_agents: agents::custom::list(),
             automations: self.agents.auto.list.clone(),
             linear: self.linear.account.clone(),
+            clickup: self.clickup.cfg.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
@@ -4928,6 +4947,17 @@ fn repo_name_from_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::repo_name_from_url;
+
+    /// State saved before ClickUp existed still loads, with every write-back choice on.
+    #[test]
+    fn saved_state_from_older_versions_still_loads() {
+        let old =
+            serde_json::json!({"open_tabs": ["/r"], "active": 0, "dark": true, "linear": "Mali"});
+        let s: super::Saved = serde_json::from_value(old).expect("old saved state loads");
+        assert_eq!(s.clickup, crate::clickup::Config::default());
+        assert!(s.clickup.move_status && s.clickup.tick && s.clickup.comment);
+        assert_eq!(s.linear.as_deref(), Some("Mali"));
+    }
 
     #[test]
     fn repo_names() {

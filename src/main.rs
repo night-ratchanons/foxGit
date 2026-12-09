@@ -15,6 +15,7 @@ mod branchui;
 mod browse;
 mod cleanup;
 mod cli;
+mod clickup;
 mod codeline;
 mod compare;
 mod conflict;

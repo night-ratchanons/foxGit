@@ -111,28 +111,53 @@ pub fn list(a: &Agents) -> Value {
 }
 
 /// A branch for the next chat started on `repo` whose first message mentions `key` — Linear's
-/// `branchName` for "Ask an agent" (the New chat dialog may still change the message).
+/// `branchName` for "Ask an agent", ClickUp's `cu/<id>-<slug>` with the task links (the New
+/// chat dialog may still change the message).
 pub struct BranchHint {
     pub repo: PathBuf,
     pub key: String,
     pub branch: String,
+    /// ClickUp tasks the chat works on (`tasklinks.rs`).
+    pub links: Vec<crate::clickup::Link>,
+}
+
+/// `branch` if it's a valid name, made free in `repo` (`-2`, `-3` … when taken).
+pub(super) fn hint_branch_name(repo: &Path, branch: &str) -> Option<String> {
+    crate::linear::valid_branch(branch).then(|| crate::linear::free_branch(repo, branch))
 }
 
 impl Agents {
     pub fn hint_branch(&mut self, repo: &Path, key: &str, branch: &str) {
+        self.hint_task(repo, key, branch, Vec::new());
+    }
+
+    /// Like [`Agents::hint_branch`], and the chat is linked to these ClickUp tasks.
+    pub fn hint_task(
+        &mut self,
+        repo: &Path,
+        key: &str,
+        branch: &str,
+        links: Vec<crate::clickup::Link>,
+    ) {
         self.branch_hint = Some(BranchHint {
             repo: repo.to_path_buf(),
             key: key.to_string(),
             branch: branch.to_string(),
+            links,
         });
     }
 
+    /// The hint, when it is for this new chat (used once).
+    pub(super) fn take_hint(&mut self, repo: &Path, prompt: &str) -> Option<BranchHint> {
+        self.branch_hint
+            .take_if(|h| h.repo == repo && !h.key.is_empty() && prompt.contains(&h.key))
+    }
+
     /// The branch for a new chat: the hint's, when it is for this one (and free).
+    #[cfg(test)]
     pub(super) fn hinted_branch(&mut self, repo: &Path, prompt: &str) -> Option<String> {
-        let h = self
-            .branch_hint
-            .take_if(|h| h.repo == repo && !h.key.is_empty() && prompt.contains(&h.key))?;
-        crate::linear::valid_branch(&h.branch).then(|| crate::linear::free_branch(repo, &h.branch))
+        let h = self.take_hint(repo, prompt)?;
+        hint_branch_name(repo, &h.branch)
     }
 }
 

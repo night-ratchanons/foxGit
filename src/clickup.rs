@@ -1,0 +1,1644 @@
+//! ClickUp tasks: personal API token in the OS keychain (like Linear's key), validated with
+//! `GET /user`; Projects → Inbox → ClickUp lists the tasks assigned to you (workspace, space /
+//! list, status and text filters), with a checkbox per row. Ticked tasks go to an AI agent —
+//! **one by one** in one chat (the others become its Steps) or **side by side** (a chat each) —
+//! in the repository their ClickUp List is mapped to. FoxGit writes back what you allowed when
+//! starting: the status (e.g. "in progress"), the checklist items the agent says it finished
+//! (its ```` ```clickup-done ```` block), a short comment when done and the PR link.
+//!
+//! API: REST v2 at https://api.clickup.com/api/v2 with `Authorization: <token>` (no "Bearer"
+//! for personal `pk_…` tokens). All network on threads, results over a channel (`ClickUp::poll`,
+//! like linear.rs); a 429 waits for `X-RateLimit-Reset` and tries again. Parsing, queries,
+//! prompts and the write-back plans are pure and unit-tested (`work.rs`); `cargo test
+//! clickup_live -- --ignored` with `CLICKUP_API_TOKEN` set checks the real API (read-only).
+//!
+//! Children: `work.rs` (prompts, ```` ```clickup-done ```` parsing, checklist matching, branch
+//! names, status choice, write-back plans — pure), `page.rs` (the Inbox page: list, detail,
+//! start bar, repository mapping), `settings.rs` (Settings → Integrations → ClickUp).
+
+mod page;
+mod settings;
+pub mod work;
+
+use crate::agents::AgentKind;
+use crate::theme::pal;
+use eframe::egui;
+use egui::RichText;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::RwLock;
+use std::time::{Duration, Instant};
+
+pub use work::{Call, Link, Prepared};
+
+pub const API: &str = "https://api.clickup.com/api/v2";
+const KEYCHAIN_SERVICE: &str = "FoxGit ClickUp";
+const KEYCHAIN_USER: &str = "api-token";
+/// ClickUp → avatar → Settings → Apps → API Token.
+pub const TOKEN_URL: &str = "https://app.clickup.com/settings/apps";
+/// Pages of 100 tasks read for the list at most.
+const MAX_PAGES: u32 = 5;
+
+// ---------------------------------------------------------------------------
+// Data
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct User {
+    pub id: u64,
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Team {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Status {
+    pub name: String,
+    pub color: String,
+    /// open / custom / done / closed
+    pub kind: String,
+    pub order: i64,
+}
+
+impl Status {
+    /// Done or closed (not "open" work any more).
+    pub fn finished(&self) -> bool {
+        self.kind == "closed" || self.kind == "done"
+    }
+}
+
+/// A space, folder or list: id + name.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Place {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Task {
+    pub id: String,
+    pub custom_id: Option<String>,
+    pub name: String,
+    pub status: Status,
+    /// 1 urgent, 2 high, 3 normal, 4 low, 0 none.
+    pub priority: u8,
+    pub priority_label: String,
+    pub assignees: Vec<String>,
+    /// Unix milliseconds.
+    pub due: Option<i64>,
+    pub updated: Option<i64>,
+    pub url: String,
+    pub list: Place,
+    pub folder: Place,
+    pub space: String,
+    pub team: String,
+    pub parent: Option<String>,
+}
+
+impl Task {
+    /// How the task is shown and named: its custom id ("DEV-12"), else `#id`.
+    pub fn key(&self) -> String {
+        match &self.custom_id {
+            Some(c) if !c.is_empty() => c.clone(),
+            _ => format!("#{}", self.id),
+        }
+    }
+
+    /// The reference ClickUp's GitHub integration links in commits: the custom id or `CU-<id>`.
+    pub fn commit_ref(&self) -> String {
+        match &self.custom_id {
+            Some(c) if !c.is_empty() => c.clone(),
+            _ => format!("CU-{}", self.id),
+        }
+    }
+}
+
+/// A checklist item (saved with an agent chat, to tick it later).
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct CheckItem {
+    #[serde(default)]
+    pub checklist: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub resolved: bool,
+    /// Nesting (0 = top level).
+    #[serde(default)]
+    pub depth: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Checklist {
+    pub id: String,
+    pub name: String,
+    pub items: Vec<CheckItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Comment {
+    pub author: String,
+    pub text: String,
+    pub date: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Detail {
+    pub task: Task,
+    /// Markdown description (or the plain text when there's none).
+    pub markdown: String,
+    pub checklists: Vec<Checklist>,
+    pub subtasks: Vec<Task>,
+    /// Newest first.
+    pub comments: Vec<Comment>,
+}
+
+impl Detail {
+    pub fn items(&self) -> Vec<CheckItem> {
+        self.checklists
+            .iter()
+            .flat_map(|c| c.items.iter().cloned())
+            .collect()
+    }
+}
+
+/// A space and its lists (folders flattened: "Folder / List").
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Space {
+    pub id: String,
+    pub name: String,
+}
+
+// ---------------------------------------------------------------------------
+// Saved settings (`Saved::clickup`)
+// ---------------------------------------------------------------------------
+
+/// The repository a ClickUp List's tasks are worked on in.
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ListRepo {
+    pub list_id: String,
+    pub list: String,
+    pub space_id: String,
+    pub space: String,
+    pub repo: PathBuf,
+}
+
+/// The repository for every List of a Space that has no mapping of its own.
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SpaceRepo {
+    pub space_id: String,
+    pub space: String,
+    pub repo: PathBuf,
+}
+
+/// Everything ClickUp remembers (the token itself lives in the keychain).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// The connected account's name.
+    pub account: Option<String>,
+    /// Workspace (team) id.
+    pub team: Option<String>,
+    pub lists: Vec<ListRepo>,
+    pub spaces: Vec<SpaceRepo>,
+    /// The "in progress" status picked per List: (list id, status name).
+    pub statuses: Vec<(String, String)>,
+    /// Write-back, as ticked in the start bar last time (all on at first).
+    pub move_status: bool,
+    pub tick: bool,
+    pub comment: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            account: None,
+            team: None,
+            lists: Vec::new(),
+            spaces: Vec::new(),
+            statuses: Vec::new(),
+            move_status: true,
+            tick: true,
+            comment: true,
+        }
+    }
+}
+
+impl Config {
+    /// The repository for a task of this list / space: the list's own mapping, else the space's.
+    pub fn repo_for(&self, list_id: &str, space_id: &str) -> Option<&PathBuf> {
+        self.lists
+            .iter()
+            .find(|l| l.list_id == list_id)
+            .map(|l| &l.repo)
+            .or_else(|| {
+                self.spaces
+                    .iter()
+                    .find(|s| !space_id.is_empty() && s.space_id == space_id)
+                    .map(|s| &s.repo)
+            })
+    }
+
+    pub fn set_list_repo(&mut self, m: ListRepo) {
+        self.lists.retain(|l| l.list_id != m.list_id);
+        self.lists.push(m);
+    }
+
+    pub fn set_space_repo(&mut self, m: SpaceRepo) {
+        self.spaces.retain(|s| s.space_id != m.space_id);
+        self.spaces.push(m);
+    }
+
+    pub fn status_for(&self, list_id: &str) -> Option<&str> {
+        self.statuses
+            .iter()
+            .find(|(l, _)| l == list_id)
+            .map(|(_, s)| s.as_str())
+    }
+
+    pub fn set_status(&mut self, list_id: &str, status: &str) {
+        self.statuses.retain(|(l, _)| l != list_id);
+        self.statuses
+            .push((list_id.to_string(), status.to_string()));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parsing (pure)
+// ---------------------------------------------------------------------------
+
+fn s(v: &Value, path: &str) -> String {
+    match v.pointer(path) {
+        Some(Value::String(x)) => x.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// A number that may come as a JSON number or a string ("1508369194377").
+fn num(v: Option<&Value>) -> Option<i64> {
+    match v? {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        Value::String(x) => x.trim().parse::<f64>().ok().map(|f| f as i64),
+        _ => None,
+    }
+}
+
+/// ClickUp's error answer (`{"err": "…", "ECODE": "…"}`) as one sentence.
+pub fn api_error(status: u16, body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let err = s(&v, "/err");
+    let code = s(&v, "/ECODE");
+    let token_gone = [
+        "OAUTH_017",
+        "OAUTH_019",
+        "OAUTH_021",
+        "OAUTH_025",
+        "OAUTH_077",
+    ];
+    if status == 401 || token_gone.contains(&code.as_str()) {
+        return "ClickUp rejected the token — check it, or create a new one".into();
+    }
+    if status == 429 {
+        return "ClickUp's rate limit was hit — try again in a minute".into();
+    }
+    match (err.is_empty(), code.is_empty()) {
+        (false, false) => format!("ClickUp: {err} ({code})"),
+        (false, true) => format!("ClickUp: {err}"),
+        _ => format!("ClickUp: HTTP {status}"),
+    }
+}
+
+pub fn parse_user(v: &Value) -> Result<User, String> {
+    let u = v.get("user").ok_or("ClickUp sent no user")?;
+    Ok(User {
+        id: num(u.get("id")).unwrap_or(0) as u64,
+        name: s(u, "/username"),
+        email: s(u, "/email"),
+    })
+}
+
+pub fn parse_teams(v: &Value) -> Vec<Team> {
+    v.get("teams")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|t| Team {
+                    id: s(t, "/id"),
+                    name: s(t, "/name"),
+                })
+                .filter(|t| !t.id.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn parse_status(v: &Value) -> Status {
+    Status {
+        name: s(v, "/status"),
+        color: s(v, "/color"),
+        kind: s(v, "/type"),
+        order: num(v.get("orderindex")).unwrap_or(0),
+    }
+}
+
+pub fn parse_statuses(v: &Value) -> Vec<Status> {
+    let mut out: Vec<Status> = v
+        .get("statuses")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(parse_status).collect())
+        .unwrap_or_default();
+    out.sort_by_key(|s| s.order);
+    out
+}
+
+fn place(v: &Value, key: &str) -> Place {
+    Place {
+        id: s(v, &format!("/{key}/id")),
+        name: s(v, &format!("/{key}/name")),
+    }
+}
+
+pub fn parse_task(v: &Value) -> Task {
+    let (priority, priority_label) = match v.get("priority") {
+        Some(p @ Value::Object(_)) => {
+            let label = s(p, "/priority");
+            let id = num(p.get("id")).unwrap_or(0) as u8;
+            let id = if id > 0 {
+                id
+            } else {
+                match label.as_str() {
+                    "urgent" => 1,
+                    "high" => 2,
+                    "normal" => 3,
+                    "low" => 4,
+                    _ => 0,
+                }
+            };
+            (id, label)
+        }
+        Some(Value::Number(n)) => (n.as_u64().unwrap_or(0) as u8, String::new()),
+        _ => (0, String::new()),
+    };
+    let priority_label = match (priority, priority_label.is_empty()) {
+        (_, false) => priority_label,
+        (1, true) => "urgent".into(),
+        (2, true) => "high".into(),
+        (3, true) => "normal".into(),
+        (4, true) => "low".into(),
+        _ => String::new(),
+    };
+    Task {
+        id: s(v, "/id"),
+        custom_id: v
+            .get("custom_id")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+            .map(String::from),
+        name: s(v, "/name"),
+        status: v.get("status").map(parse_status).unwrap_or_default(),
+        priority,
+        priority_label,
+        assignees: v
+            .get("assignees")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .map(|u| s(u, "/username"))
+                    .filter(|n| !n.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        due: num(v.get("due_date")),
+        updated: num(v.get("date_updated")),
+        url: s(v, "/url"),
+        list: place(v, "list"),
+        folder: place(v, "folder"),
+        space: s(v, "/space/id"),
+        team: s(v, "/team_id"),
+        parent: v
+            .get("parent")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+            .map(String::from),
+    }
+}
+
+/// `GET /team/{id}/task`: the tasks and whether this was the last page.
+pub fn parse_tasks(v: &Value) -> (Vec<Task>, bool) {
+    let tasks: Vec<Task> = v
+        .get("tasks")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(parse_task).collect())
+        .unwrap_or_default();
+    let last = v
+        .get("last_page")
+        .and_then(Value::as_bool)
+        .unwrap_or(tasks.len() < 100);
+    (tasks, last)
+}
+
+/// Checklist items in order, nested ones right after their parent. `children` may hold the
+/// child items themselves or only their ids (then they are in `items` with a `parent`).
+fn parse_checklist(v: &Value) -> Checklist {
+    let id = s(v, "/id");
+    let mut items: Vec<CheckItem> = Vec::new();
+    fn walk(
+        list: &str,
+        arr: &[Value],
+        depth: u8,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<CheckItem>,
+    ) {
+        let mut sorted: Vec<&Value> = arr.iter().filter(|x| x.is_object()).collect();
+        sorted.sort_by_key(|x| num(x.get("orderindex")).unwrap_or(0));
+        for it in sorted {
+            let id = s(it, "/id");
+            if id.is_empty() || !seen.insert(id.clone()) {
+                continue;
+            }
+            out.push(CheckItem {
+                checklist: list.to_string(),
+                id,
+                name: s(it, "/name"),
+                resolved: it.get("resolved").and_then(Value::as_bool).unwrap_or(false),
+                depth,
+            });
+            if let Some(ch) = it.get("children").and_then(Value::as_array) {
+                walk(list, ch, depth.saturating_add(1), seen, out);
+            }
+        }
+    }
+    let arr = v
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut seen = HashSet::new();
+    // top-level items first (no parent), their object children inline
+    let top: Vec<Value> = arr
+        .iter()
+        .filter(|x| x.get("parent").is_none_or(Value::is_null))
+        .cloned()
+        .collect();
+    walk(&id, &top, 0, &mut seen, &mut items);
+    // children given by id only: put them after their parent
+    let mut rest: Vec<Value> = arr
+        .iter()
+        .filter(|x| !seen.contains(&s(x, "/id")))
+        .cloned()
+        .collect();
+    rest.sort_by_key(|x| num(x.get("orderindex")).unwrap_or(0));
+    for it in rest {
+        let parent = s(&it, "/parent");
+        let item = CheckItem {
+            checklist: id.clone(),
+            id: s(&it, "/id"),
+            name: s(&it, "/name"),
+            resolved: it.get("resolved").and_then(Value::as_bool).unwrap_or(false),
+            depth: 0,
+        };
+        if item.id.is_empty() || !seen.insert(item.id.clone()) {
+            continue;
+        }
+        match items.iter().rposition(|x| x.id == parent) {
+            Some(pi) => {
+                let depth = items[pi].depth.saturating_add(1);
+                // after the parent and its earlier children
+                let mut at = pi + 1;
+                while at < items.len() && items[at].depth >= depth {
+                    at += 1;
+                }
+                items.insert(at, CheckItem { depth, ..item });
+            }
+            None => items.push(item),
+        }
+    }
+    Checklist {
+        id,
+        name: s(v, "/name"),
+        items,
+    }
+}
+
+/// `GET /task/{id}?include_subtasks=true&include_markdown_description=true`.
+pub fn parse_detail(v: &Value) -> Result<Detail, String> {
+    if v.get("id").is_none() {
+        return Err("ClickUp sent no task".into());
+    }
+    let markdown = ["/markdown_description", "/text_content", "/description"]
+        .iter()
+        .map(|p| s(v, p))
+        .find(|t| !t.trim().is_empty())
+        .unwrap_or_default();
+    let mut checklists: Vec<Checklist> = v
+        .get("checklists")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(parse_checklist).collect())
+        .unwrap_or_default();
+    checklists.retain(|c| !c.id.is_empty());
+    Ok(Detail {
+        task: parse_task(v),
+        markdown,
+        checklists,
+        subtasks: v
+            .get("subtasks")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(parse_task).collect())
+            .unwrap_or_default(),
+        comments: Vec::new(),
+    })
+}
+
+/// `GET /task/{id}/comment` — newest first.
+pub fn parse_comments(v: &Value) -> Vec<Comment> {
+    let mut c: Vec<Comment> = v
+        .get("comments")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|c| Comment {
+                    author: s(c, "/user/username"),
+                    text: s(c, "/comment_text"),
+                    date: num(c.get("date")),
+                })
+                .filter(|c| !c.text.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    c.sort_by_key(|c| std::cmp::Reverse(c.date.unwrap_or(0)));
+    c
+}
+
+pub fn parse_spaces(v: &Value) -> Vec<Space> {
+    v.get("spaces")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|x| Space {
+                    id: s(x, "/id"),
+                    name: s(x, "/name"),
+                })
+                .filter(|x| !x.id.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The lists of a space: those in its folders (`GET /space/{id}/folder`, shown "Folder / List")
+/// and the folderless ones (`GET /space/{id}/list`).
+pub fn parse_lists(folders: &Value, folderless: &Value) -> Vec<Place> {
+    let mut out = Vec::new();
+    for f in folders
+        .get("folders")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let fname = s(f, "/name");
+        for l in f
+            .get("lists")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let id = s(l, "/id");
+            if !id.is_empty() {
+                out.push(Place {
+                    id,
+                    name: format!("{fname} / {}", s(l, "/name")),
+                });
+            }
+        }
+    }
+    for l in folderless
+        .get("lists")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let id = s(l, "/id");
+        if !id.is_empty() {
+            out.push(Place {
+                id,
+                name: s(l, "/name"),
+            });
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Queries
+// ---------------------------------------------------------------------------
+
+/// Percent-encoding for a query key or value (everything but unreserved characters).
+pub fn enc(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// What the task list asks the server for (status and text are filtered here, they vary).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Query {
+    pub team: String,
+    /// Only tasks assigned to this user.
+    pub assignee: Option<u64>,
+    pub space: Option<String>,
+    pub list: Option<String>,
+    pub include_closed: bool,
+}
+
+/// `GET /team/{team}/task?…` for one page.
+pub fn tasks_path(q: &Query, page: u32) -> String {
+    let mut p = vec![
+        format!("page={page}"),
+        "order_by=updated".to_string(),
+        "subtasks=true".to_string(),
+    ];
+    if q.include_closed {
+        p.push("include_closed=true".into());
+    }
+    if let Some(a) = q.assignee {
+        p.push(format!("{}={a}", enc("assignees[]")));
+    }
+    if let Some(sp) = &q.space {
+        p.push(format!("{}={}", enc("space_ids[]"), enc(sp)));
+    }
+    if let Some(l) = &q.list {
+        p.push(format!("{}={}", enc("list_ids[]"), enc(l)));
+    }
+    format!("/team/{}/task?{}", enc(&q.team), p.join("&"))
+}
+
+pub fn task_path(id: &str) -> String {
+    format!(
+        "/task/{}?include_subtasks=true&include_markdown_description=true",
+        enc(id)
+    )
+}
+
+pub fn comments_path(id: &str) -> String {
+    format!("/task/{}/comment", enc(id))
+}
+
+pub fn task_url(id: &str) -> String {
+    format!("https://app.clickup.com/t/{id}")
+}
+
+pub fn custom_url(team: &str, custom: &str) -> String {
+    format!("https://app.clickup.com/t/{team}/{custom}")
+}
+
+// ---------------------------------------------------------------------------
+// HTTP
+// ---------------------------------------------------------------------------
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .http_status_as_error(false)
+        .user_agent("FoxGit")
+        .build()
+        .into()
+}
+
+/// Seconds to wait after a 429: until `X-RateLimit-Reset` (unix seconds), else a back-off.
+pub fn retry_after(reset: Option<&str>, now: i64, attempt: u32) -> u64 {
+    let fallback = 2u64.pow(attempt.min(5)).clamp(2, 30);
+    match reset.and_then(|r| r.trim().parse::<i64>().ok()) {
+        Some(at) if at > now => ((at - now) as u64).clamp(1, 65),
+        _ => fallback,
+    }
+}
+
+/// One REST call (on a background thread): waits and tries again (twice) on a 429.
+pub fn request(token: &str, call: &Call) -> Result<Value, String> {
+    let url = format!("{API}{}", call.path);
+    let a = agent();
+    for attempt in 0..3 {
+        let res = match call.method {
+            "PUT" | "POST" => {
+                let req = if call.method == "PUT" {
+                    a.put(&url)
+                } else {
+                    a.post(&url)
+                }
+                .header("Authorization", token.trim())
+                .header("Content-Type", "application/json");
+                req.send_json(call.body.clone().unwrap_or(json!({})))
+            }
+            _ => a.get(&url).header("Authorization", token.trim()).call(),
+        };
+        let mut r = res.map_err(|e| format!("Network error: {e}"))?;
+        let status = r.status().as_u16();
+        let reset = r
+            .headers()
+            .get("x-ratelimit-reset")
+            .and_then(|h| h.to_str().ok())
+            .map(String::from);
+        let body = r
+            .body_mut()
+            .with_config()
+            .limit(16 << 20)
+            .read_to_string()
+            .map_err(|e| e.to_string())?;
+        if status == 429 && attempt < 2 {
+            let wait = retry_after(reset.as_deref(), chrono::Utc::now().timestamp(), attempt);
+            std::thread::sleep(Duration::from_secs(wait));
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            return Err(api_error(status, &body));
+        }
+        return Ok(serde_json::from_str(&body).unwrap_or(Value::Null));
+    }
+    Err(api_error(429, ""))
+}
+
+fn get(token: &str, path: &str) -> Result<Value, String> {
+    request(token, &Call::get(path))
+}
+
+/// Every page of the task list (≤ `MAX_PAGES` × 100).
+fn load_tasks(token: &str, q: &Query) -> Result<Vec<Task>, String> {
+    let mut all = Vec::new();
+    for page in 0..MAX_PAGES {
+        let (tasks, last) = parse_tasks(&get(token, &tasks_path(q, page))?);
+        all.extend(tasks);
+        if last {
+            break;
+        }
+    }
+    Ok(all)
+}
+
+/// A task with its comments.
+fn load_detail(token: &str, id: &str) -> Result<Detail, String> {
+    let mut d = parse_detail(&get(token, &task_path(id))?)?;
+    // comments are extra: the task still shows without them
+    if let Ok(c) = get(token, &comments_path(id)) {
+        d.comments = parse_comments(&c);
+    }
+    Ok(d)
+}
+
+fn load_statuses(token: &str, list: &str) -> Result<Vec<Status>, String> {
+    Ok(parse_statuses(&get(
+        token,
+        &format!("/list/{}", enc(list)),
+    )?))
+}
+
+/// Files changed in an agent's copy since it left `base` (committed or not, new ones too).
+pub fn changed_files(worktree: &std::path::Path, base: &str) -> Option<usize> {
+    let r = git2::Repository::open(worktree).ok()?;
+    let head = r.head().ok()?.peel_to_commit().ok()?.id();
+    let base = r.revparse_single(base).ok()?.peel_to_commit().ok()?.id();
+    let mb = r.merge_base(head, base).unwrap_or(base);
+    let tree = r.find_commit(mb).ok()?.tree().ok()?;
+    let mut o = git2::DiffOptions::new();
+    o.include_untracked(true).recurse_untracked_dirs(true);
+    let d = r
+        .diff_tree_to_workdir_with_index(Some(&tree), Some(&mut o))
+        .ok()?;
+    Some(d.deltas().len())
+}
+
+// ---------------------------------------------------------------------------
+// Keychain + what History needs while connected
+// ---------------------------------------------------------------------------
+
+fn save_token(token: &str) -> Result<(), String> {
+    keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_USER)
+        .and_then(|e| e.set_password(token))
+        .map_err(|e| e.to_string())
+}
+
+fn load_token() -> Option<String> {
+    keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_USER)
+        .and_then(|e| e.get_password())
+        .ok()
+}
+
+fn delete_token() {
+    if let Ok(e) = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_USER) {
+        let _ = e.delete_credential();
+    }
+}
+
+/// While connected: the workspace, custom-id prefixes and task ids seen (for History links).
+#[derive(Clone, Default)]
+struct Known {
+    team: String,
+    prefixes: Vec<String>,
+    ids: HashSet<String>,
+}
+
+static KNOWN: RwLock<Option<Known>> = RwLock::new(None);
+
+fn set_known(k: Option<Known>) {
+    if let Ok(mut w) = KNOWN.write() {
+        *w = k;
+    }
+}
+
+/// A ClickUp task mentioned in a commit message or branch name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mention {
+    pub label: String,
+    pub url: String,
+}
+
+/// ClickUp references in `text`: `CU-<id>` (ClickUp's GitHub style, any task), custom ids with
+/// a known prefix (`DEV-12`), and `#<id>` only for task ids FoxGit has seen (so `#12` issue
+/// numbers and colours stay alone). Each once, in order.
+pub fn find_ids(
+    text: &str,
+    team: &str,
+    prefixes: &[String],
+    ids: &HashSet<String>,
+) -> Vec<Mention> {
+    let mut out: Vec<Mention> = Vec::new();
+    let mut add = |label: String, url: String| {
+        if !out.iter().any(|m| m.url == url) {
+            out.push(Mention { label, url });
+        }
+    };
+    let b = text.as_bytes();
+    let boundary = |i: usize| i == 0 || !b[i - 1].is_ascii_alphanumeric();
+    let mut i = 0;
+    while i < b.len() {
+        // #<id>
+        if b[i] == b'#' && boundary(i) {
+            let mut j = i + 1;
+            while j < b.len() && b[j].is_ascii_alphanumeric() {
+                j += 1;
+            }
+            let id = text[i + 1..j].to_ascii_lowercase();
+            if j > i + 1 && ids.contains(&id) {
+                add(format!("#{id}"), task_url(&id));
+            }
+            i = j.max(i + 1);
+            continue;
+        }
+        if !(b[i].is_ascii_alphabetic() && boundary(i)) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < b.len() && b[j].is_ascii_alphanumeric() {
+            j += 1;
+        }
+        if j + 1 < b.len() && (b[j] == b'-' || b[j] == b'_') && b[j + 1].is_ascii_alphanumeric() {
+            let mut k = j + 1;
+            while k < b.len() && b[k].is_ascii_alphanumeric() {
+                k += 1;
+            }
+            let word = &text[i..j];
+            let rest = &text[j + 1..k];
+            let digits = rest.bytes().all(|c| c.is_ascii_digit());
+            let custom = digits
+                && b[j] == b'-'
+                && !rest.starts_with('0')
+                && prefixes.iter().any(|p| p.eq_ignore_ascii_case(word));
+            if custom && !team.is_empty() {
+                let key = format!("{}-{rest}", word.to_ascii_uppercase());
+                add(key.clone(), custom_url(team, &key));
+                i = k;
+                continue;
+            }
+            if word.eq_ignore_ascii_case("cu")
+                && (5..=12).contains(&rest.len())
+                && rest.bytes().any(|c| c.is_ascii_digit())
+            {
+                let id = rest.to_ascii_lowercase();
+                add(format!("CU-{id}"), task_url(&id));
+                i = k;
+                continue;
+            }
+        }
+        i = j.max(i + 1);
+    }
+    out
+}
+
+/// Under a commit message in History: links to the ClickUp tasks it mentions.
+pub fn task_links(ui: &mut egui::Ui, text: &str) {
+    let Some(k) = KNOWN.read().ok().and_then(|k| k.clone()) else {
+        return;
+    };
+    let found = find_ids(text, &k.team, &k.prefixes, &k.ids);
+    if found.is_empty() {
+        return;
+    }
+    let p = pal(ui);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("ClickUp").small().color(p.faint));
+        for m in found {
+            if ui
+                .link(RichText::new(format!("{} ↗", m.label)).small())
+                .on_hover_text("Open the task in ClickUp")
+                .clicked()
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(m.url));
+            }
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+enum Load<T> {
+    Idle,
+    Busy,
+    Done(T),
+    Failed(String),
+}
+
+impl<T> Load<T> {
+    fn done(&self) -> Option<&T> {
+        match self {
+            Load::Done(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+fn load<T>(r: Result<T, String>) -> Load<T> {
+    match r {
+        Ok(v) => Load::Done(v),
+        Err(e) => Load::Failed(e),
+    }
+}
+
+/// Ticked tasks being read in full before their chats start.
+struct Preparing {
+    one_by_one: bool,
+    kind: AgentKind,
+    model: String,
+    /// (task, repository) in the order they start.
+    tasks: Vec<(Task, PathBuf)>,
+}
+
+enum Msg {
+    Connected(String, Result<(User, Vec<Team>), String>),
+    Tasks(Query, Result<Vec<Task>, String>),
+    Detail(String, Result<Box<Detail>, String>),
+    Statuses(String, Result<Vec<Status>, String>),
+    Spaces(String, Result<Vec<Space>, String>),
+    Lists(String, Result<Vec<Place>, String>),
+    /// Details + list statuses for a start; then the start itself.
+    Prepared(
+        Vec<(String, Result<Box<Detail>, String>)>,
+        Vec<(String, Result<Vec<Status>, String>)>,
+    ),
+    /// Write-back results: the chat, and its lines (text, ok).
+    Wrote(u64, Vec<(String, bool)>),
+}
+
+/// What the ClickUp page asks the app to do.
+pub enum Event {
+    /// ✨ Ask an agent on one task: the New chat dialog, prefilled.
+    AskAgent {
+        repo: PathBuf,
+        prompt: String,
+        branch: String,
+        link: Link,
+    },
+    /// Start ticked tasks now: one chat with steps, or a chat per task (all in `repo`).
+    Start {
+        repo: PathBuf,
+        kind: AgentKind,
+        model: String,
+        one_by_one: bool,
+        tasks: Vec<Prepared>,
+    },
+}
+
+/// What an agent chat linked to ClickUp tasks reports (from `agents::tasklinks`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChatEvent {
+    /// The task's turn started (move it to `link.status_to`).
+    Started { chat: u64, link: Link },
+    /// A turn for the task ended well: tick what the agent says it finished, comment once.
+    Finished {
+        chat: u64,
+        link: Link,
+        /// What the agent said in that turn.
+        text: String,
+        /// Post the "done" comment (the first time only).
+        comment: bool,
+        worktree: PathBuf,
+        base: String,
+        branch: String,
+        agent: String,
+    },
+    /// A pull request was opened for the chat's branch.
+    PrOpened { chat: u64, link: Link, url: String },
+}
+
+/// The agents the start bar offers (from the app every frame).
+pub struct AgentChoice {
+    pub installed: Vec<(AgentKind, bool)>,
+    pub last_kind: AgentKind,
+    pub last_models: Vec<(AgentKind, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StatusFilter {
+    /// Not done / closed.
+    Open,
+    All,
+    Named(String),
+}
+
+pub struct Filter {
+    pub mine: bool,
+    pub space: Option<String>,
+    pub list: Option<String>,
+    pub status: StatusFilter,
+    pub search: String,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Filter {
+            mine: true,
+            space: None,
+            list: None,
+            status: StatusFilter::Open,
+            search: String::new(),
+        }
+    }
+}
+
+/// The start bar's choices.
+#[derive(Default)]
+struct Bar {
+    kind: Option<AgentKind>,
+    model: Option<String>,
+    /// Remember the repository for the whole space (the "which project?" question).
+    whole_space: bool,
+}
+
+pub struct ClickUp {
+    token: Option<String>,
+    /// Saved: `Saved::clickup`.
+    pub cfg: Config,
+    me: Load<User>,
+    teams: Load<Vec<Team>>,
+    spaces: HashMap<String, Load<Vec<Space>>>,
+    lists: HashMap<String, Load<Vec<Place>>>,
+    statuses: HashMap<String, Load<Vec<Status>>>,
+    tasks: Option<(Query, Instant, Load<Vec<Task>>)>,
+    details: HashMap<String, Load<Detail>>,
+    pub filter: Filter,
+    /// Ticked task ids, in the order they were ticked (= the order "one by one" runs them).
+    ticked: Vec<String>,
+    selected: Option<String>,
+    bar: Bar,
+    preparing: Option<Preparing>,
+    /// Repository for ✨ Ask an agent in the detail, and the task it was picked for.
+    repo: Option<PathBuf>,
+    repo_for_task: Option<String>,
+    token_input: String,
+    note: Option<(String, bool)>,
+    events: Vec<Event>,
+    /// Lines for agent chats: (chat, text).
+    chat_notes: Vec<(u64, String)>,
+    /// Settings: space / list / repository of the "add a mapping" row.
+    new_map: (Option<String>, Option<String>, Option<PathBuf>),
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    ctx: Option<egui::Context>,
+    /// Dev only: made-up data, no network.
+    demo: bool,
+    /// Dev only: Settings scrolls to the ClickUp section once.
+    #[cfg(debug_assertions)]
+    demo_scroll: bool,
+    copied: Option<Instant>,
+}
+
+impl Default for ClickUp {
+    fn default() -> Self {
+        let (tx, rx) = channel();
+        ClickUp {
+            token: None,
+            cfg: Config::default(),
+            me: Load::Idle,
+            teams: Load::Idle,
+            spaces: HashMap::new(),
+            lists: HashMap::new(),
+            statuses: HashMap::new(),
+            tasks: None,
+            details: HashMap::new(),
+            filter: Filter::default(),
+            ticked: Vec::new(),
+            selected: None,
+            bar: Bar::default(),
+            preparing: None,
+            repo: None,
+            repo_for_task: None,
+            token_input: String::new(),
+            note: None,
+            events: Vec::new(),
+            chat_notes: Vec::new(),
+            new_map: (None, None, None),
+            tx,
+            rx,
+            ctx: None,
+            demo: false,
+            #[cfg(debug_assertions)]
+            demo_scroll: false,
+            copied: None,
+        }
+    }
+}
+
+impl ClickUp {
+    /// Start-up with the saved settings (the token is read from the keychain only if an account
+    /// was connected).
+    pub fn new(ctx: &egui::Context, cfg: Config) -> Self {
+        let mut c = ClickUp {
+            cfg,
+            ctx: Some(ctx.clone()),
+            ..Default::default()
+        };
+        if c.cfg.account.is_some() {
+            c.token = load_token();
+            match c.token.clone() {
+                Some(t) => c.validate(t),
+                None => c.cfg.account = None,
+            }
+        }
+        c
+    }
+
+    pub fn connected(&self) -> bool {
+        self.token.is_some() || self.demo
+    }
+
+    fn spawn(&self, f: impl FnOnce() -> Msg + Send + 'static) {
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
+        });
+    }
+
+    fn validate(&mut self, token: String) {
+        self.me = Load::Busy;
+        self.spawn(move || {
+            let r = get(&token, "/user").and_then(|u| {
+                let user = parse_user(&u)?;
+                let teams = parse_teams(&get(&token, "/team")?);
+                Ok((user, teams))
+            });
+            Msg::Connected(token, r)
+        });
+    }
+
+    /// Check a token typed in Settings / the page, and keep it if ClickUp accepts it.
+    fn connect(&mut self, token: String) {
+        let token = token.trim().to_string();
+        if token.is_empty() {
+            self.note = Some(("Paste a personal API token first".into(), false));
+            return;
+        }
+        self.note = Some(("Checking the token…".into(), true));
+        self.validate(token);
+    }
+
+    pub fn disconnect(&mut self) {
+        delete_token();
+        self.token = None;
+        self.cfg.account = None;
+        self.me = Load::Idle;
+        self.teams = Load::Idle;
+        self.tasks = None;
+        self.details.clear();
+        self.spaces.clear();
+        self.lists.clear();
+        self.statuses.clear();
+        self.ticked.clear();
+        self.selected = None;
+        self.note = Some((
+            "Disconnected — the token was removed from the keychain".into(),
+            true,
+        ));
+        set_known(None);
+    }
+
+    /// The workspace in use: the saved one if it's still there, else the first.
+    fn team(&self) -> Option<Team> {
+        let teams = self.teams.done()?;
+        teams
+            .iter()
+            .find(|t| Some(&t.id) == self.cfg.team.as_ref())
+            .or_else(|| teams.first())
+            .cloned()
+    }
+
+    fn query(&self) -> Option<Query> {
+        let team = self.team()?;
+        let me = self.me.done().map(|u| u.id);
+        Some(Query {
+            team: team.id,
+            assignee: if self.filter.mine { me } else { None },
+            space: self.filter.space.clone(),
+            list: self.filter.list.clone(),
+            include_closed: self.filter.status != StatusFilter::Open,
+        })
+    }
+
+    fn load_list(&mut self, q: Query) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.tasks = Some((q.clone(), Instant::now(), Load::Busy));
+        self.spawn(move || {
+            let r = load_tasks(&token, &q);
+            Msg::Tasks(q, r)
+        });
+    }
+
+    fn load_detail(&mut self, id: &str) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.details.insert(id.to_string(), Load::Busy);
+        let id = id.to_string();
+        self.spawn(move || {
+            let r = load_detail(&token, &id).map(Box::new);
+            Msg::Detail(id, r)
+        });
+    }
+
+    fn want_statuses(&mut self, list: &str) {
+        if list.is_empty() || self.statuses.contains_key(list) || self.demo {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.statuses.insert(list.to_string(), Load::Busy);
+        let list = list.to_string();
+        self.spawn(move || {
+            let r = load_statuses(&token, &list);
+            Msg::Statuses(list, r)
+        });
+    }
+
+    fn want_spaces(&mut self, team: &str) {
+        if team.is_empty() || self.spaces.contains_key(team) || self.demo {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.spaces.insert(team.to_string(), Load::Busy);
+        let team = team.to_string();
+        self.spawn(move || {
+            let r = get(&token, &format!("/team/{}/space", enc(&team))).map(|v| parse_spaces(&v));
+            Msg::Spaces(team, r)
+        });
+    }
+
+    fn want_lists(&mut self, space: &str) {
+        if space.is_empty() || self.lists.contains_key(space) || self.demo {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.lists.insert(space.to_string(), Load::Busy);
+        let space = space.to_string();
+        self.spawn(move || {
+            let r = get(&token, &format!("/space/{}/folder", enc(&space))).and_then(|f| {
+                let l = get(&token, &format!("/space/{}/list", enc(&space)))?;
+                Ok(parse_lists(&f, &l))
+            });
+            Msg::Lists(space, r)
+        });
+    }
+
+    /// Keep History's links up to date with what's loaded.
+    fn refresh_known(&self) {
+        let Some(team) = self.team() else {
+            return;
+        };
+        let mut k = Known {
+            team: team.id,
+            ..Default::default()
+        };
+        if let Some((_, _, Load::Done(tasks))) = &self.tasks {
+            for t in tasks {
+                k.ids.insert(t.id.to_ascii_lowercase());
+                if let Some((prefix, _)) = t.custom_id.as_deref().and_then(|c| c.rsplit_once('-')) {
+                    if !prefix.is_empty() && !k.prefixes.iter().any(|p| p == prefix) {
+                        k.prefixes.push(prefix.to_string());
+                    }
+                }
+            }
+        }
+        set_known(Some(k));
+    }
+
+    /// Results from the threads (call every frame). Returns toasts.
+    pub fn poll(&mut self) -> Vec<(String, bool)> {
+        let mut notes = Vec::new();
+        while let Ok(m) = self.rx.try_recv() {
+            match m {
+                Msg::Connected(token, Ok((user, teams))) => {
+                    let first = self.token.as_deref() != Some(token.as_str());
+                    if first {
+                        if let Err(e) = save_token(&token) {
+                            notes.push((
+                                format!("Connected to ClickUp, but the keychain said: {e}"),
+                                false,
+                            ));
+                        }
+                        self.token = Some(token);
+                        self.token_input.clear();
+                        self.tasks = None;
+                        notes.push((format!("Connected to ClickUp as {}", user.name), true));
+                    }
+                    self.note = Some((format!("Connected as {}", user.name), true));
+                    self.cfg.account = Some(user.name.clone());
+                    if teams.is_empty() {
+                        self.note = Some(("This ClickUp account has no workspace".into(), false));
+                    }
+                    self.me = Load::Done(user);
+                    self.teams = Load::Done(teams);
+                    self.refresh_known();
+                }
+                Msg::Connected(_, Err(e)) => {
+                    self.note = Some((e.clone(), false));
+                    self.me = Load::Failed(e);
+                }
+                Msg::Tasks(q, r) => {
+                    // an answer for an older query is dropped
+                    if self.tasks.as_ref().is_some_and(|(cur, _, _)| *cur == q) {
+                        self.tasks = Some((q, Instant::now(), load(r)));
+                        self.refresh_known();
+                    }
+                }
+                Msg::Detail(id, r) => {
+                    self.details.insert(id, load(r.map(|d| *d)));
+                }
+                Msg::Statuses(list, r) => {
+                    self.statuses.insert(list, load(r));
+                }
+                Msg::Spaces(team, r) => {
+                    self.spaces.insert(team, load(r));
+                }
+                Msg::Lists(space, r) => {
+                    self.lists.insert(space, load(r));
+                }
+                Msg::Prepared(details, statuses) => {
+                    let mut failed = Vec::new();
+                    for (id, r) in details {
+                        if let Err(e) = &r {
+                            failed.push(e.clone());
+                        }
+                        self.details.insert(id, load(r.map(|d| *d)));
+                    }
+                    for (list, r) in statuses {
+                        self.statuses.insert(list, load(r));
+                    }
+                    match failed.first() {
+                        Some(e) => {
+                            self.preparing = None;
+                            notes.push((
+                                format!("Couldn't read the tasks from ClickUp: {e}"),
+                                false,
+                            ));
+                        }
+                        None => notes.extend(self.finish_start()),
+                    }
+                }
+                Msg::Wrote(chat, lines) => {
+                    for (text, ok) in lines {
+                        self.chat_notes.push((chat, text.clone()));
+                        if !ok {
+                            notes.push((text, false));
+                        }
+                    }
+                }
+            }
+        }
+        notes
+    }
+
+    /// What the page asked for since the last call (✨ Ask an agent, Start).
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Lines to show in agent chats: (chat id, text).
+    pub fn take_chat_notes(&mut self) -> Vec<(u64, String)> {
+        std::mem::take(&mut self.chat_notes)
+    }
+
+    // ------------------------------------------------------------------ starting chats
+
+    /// "Do them one by one" / "Start them side by side": read the ticked tasks in full (and their
+    /// lists' statuses), then start (`finish_start`).
+    fn start(
+        &mut self,
+        one_by_one: bool,
+        kind: AgentKind,
+        model: String,
+        tasks: Vec<(Task, PathBuf)>,
+    ) {
+        if tasks.is_empty() || self.preparing.is_some() {
+            return;
+        }
+        self.preparing = Some(Preparing {
+            one_by_one,
+            kind,
+            model,
+            tasks: tasks.clone(),
+        });
+        let need: Vec<String> = tasks
+            .iter()
+            .map(|(t, _)| t.id.clone())
+            .filter(|id| self.details.get(id).and_then(Load::done).is_none())
+            .collect();
+        let mut lists: Vec<String> = Vec::new();
+        if self.cfg.move_status {
+            for (t, _) in &tasks {
+                let have = self.statuses.get(&t.list.id).and_then(Load::done).is_some();
+                if !have && !t.list.id.is_empty() && !lists.contains(&t.list.id) {
+                    lists.push(t.list.id.clone());
+                }
+            }
+        }
+        if (need.is_empty() && lists.is_empty()) || self.demo {
+            let notes = self.finish_start();
+            self.note = notes.into_iter().next();
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            self.preparing = None;
+            return;
+        };
+        self.spawn(move || {
+            let details = need
+                .into_iter()
+                .map(|id| {
+                    let r = load_detail(&token, &id).map(Box::new);
+                    (id, r)
+                })
+                .collect();
+            let statuses = lists
+                .into_iter()
+                .map(|l| {
+                    let r = load_statuses(&token, &l);
+                    (l, r)
+                })
+                .collect();
+            Msg::Prepared(details, statuses)
+        });
+    }
+
+    /// Everything is read: build the prompts / links and hand them to the app.
+    fn finish_start(&mut self) -> Vec<(String, bool)> {
+        let Some(pr) = self.preparing.take() else {
+            return Vec::new();
+        };
+        let opts = work::WriteOpts {
+            move_status: self.cfg.move_status,
+            tick: self.cfg.tick,
+            comment: self.cfg.comment,
+        };
+        // one start per repository, in the order of the first task of each
+        let mut by_repo: Vec<(PathBuf, Vec<Prepared>)> = Vec::new();
+        for (t, repo) in &pr.tasks {
+            let Some(d) = self.details.get(&t.id).and_then(Load::done) else {
+                continue;
+            };
+            let statuses = self
+                .statuses
+                .get(&t.list.id)
+                .and_then(Load::done)
+                .cloned()
+                .unwrap_or_default();
+            let target =
+                work::status_target(&d.task.status, &statuses, self.cfg.status_for(&t.list.id));
+            let p = work::prepare(d, target.as_deref(), opts);
+            match by_repo.iter_mut().find(|(r, _)| r == repo) {
+                Some((_, v)) => v.push(p),
+                None => by_repo.push((repo.clone(), vec![p])),
+            }
+        }
+        let n: usize = by_repo.iter().map(|(_, v)| v.len()).sum();
+        if self.demo {
+            return vec![(
+                format!("(demo) would start {n} task(s) — demos never run an agent"),
+                true,
+            )];
+        }
+        for (repo, tasks) in by_repo {
+            self.events.push(Event::Start {
+                repo,
+                kind: pr.kind,
+                model: pr.model.clone(),
+                one_by_one: pr.one_by_one,
+                tasks,
+            });
+        }
+        self.ticked.clear();
+        if let Some(c) = &self.ctx {
+            c.request_repaint();
+        }
+        Vec::new()
+    }
+
+    // ------------------------------------------------------------------ write-back
+
+    /// What an agent chat reported: send the write-back it allows, on a thread.
+    pub fn on_chat_event(&mut self, e: ChatEvent) {
+        let token = self.token.clone();
+        let demo = self.demo;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let (chat, calls, mut lines) = match &e {
+                ChatEvent::Started { chat, link } => (
+                    *chat,
+                    work::plan_started(link).into_iter().collect::<Vec<_>>(),
+                    Vec::new(),
+                ),
+                ChatEvent::PrOpened { chat, link, url } => (
+                    *chat,
+                    work::plan_pr(link, url).into_iter().collect(),
+                    Vec::new(),
+                ),
+                ChatEvent::Finished {
+                    chat,
+                    link,
+                    text,
+                    comment,
+                    worktree,
+                    base,
+                    branch,
+                    agent,
+                } => {
+                    let files = changed_files(worktree, base);
+                    let plan = work::plan_finished(link, text, *comment, files, branch, agent);
+                    (*chat, plan.calls, plan.notes)
+                }
+            };
+            lines.extend(work::execute(calls, |c| match (&token, demo) {
+                (_, true) => Err("demo — nothing is sent".to_string()),
+                (Some(t), false) => request(t, c).map(|_| ()),
+                (None, false) => Err("ClickUp isn't connected any more".to_string()),
+            }));
+            if !lines.is_empty() {
+                let _ = tx.send(Msg::Wrote(chat, lines));
+                if let Some(c) = ctx {
+                    c.request_repaint();
+                }
+            }
+        });
+    }
+
+    /// Dev only (`FOXGIT_DEMO=clickup[:detail|start|settings]`): made-up tasks, no network.
+    #[cfg(debug_assertions)]
+    pub fn demo(&mut self, arg: &str, repos: &[(PathBuf, String)]) {
+        page::demo(self, arg, repos);
+    }
+}
+
+/// Dev only: the Inbox page shows ClickUp.
+#[cfg(debug_assertions)]
+pub fn show_in_inbox(ctx: &egui::Context) {
+    crate::linear::show_source(ctx, 2);
+}
+
+#[cfg(test)]
+mod tests;

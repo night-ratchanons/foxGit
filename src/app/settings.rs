@@ -209,6 +209,9 @@ impl FoxGitApp {
 
                 heading(ui, "INTEGRATIONS");
                 self.linear.settings_ui(ui);
+                ui.add_space(8.0);
+                let repos = self.clickup_repos();
+                self.clickup.settings_ui(ui, &repos);
 
                 heading(ui, "SAFETY");
                 egui::Grid::new("settings_grid_g")

@@ -107,6 +107,10 @@ impl FoxGitApp {
             "Dashboard — all projects and agents",
             Cmd::Dashboard,
         ));
+        v.push(
+            Item::new("ClickUp", "ClickUp tasks", Cmd::ClickUp)
+                .hint("tick tasks and hand them to an agent"),
+        );
         v.push(Item::new("FoxGit", "Projects…", Cmd::Projects));
         v.push(Item::new("FoxGit", "Settings…", Cmd::Settings));
         v.push(Item::new(
@@ -134,6 +138,12 @@ impl FoxGitApp {
             }
             Cmd::Settings => {
                 self.settings.open = true;
+                return;
+            }
+            Cmd::ClickUp => {
+                self.open_launcher();
+                self.launcher.mode = tabs::LauncherMode::Inbox;
+                crate::linear::show_source(ctx, 2);
                 return;
             }
             Cmd::ToggleTheme => {
@@ -352,6 +362,31 @@ impl FoxGitApp {
                         .unwrap_or_else(|| "main".into());
                     self.tabs[i].view = View::Agents;
                     self.tabs[i].agent_chat = self.agents.demo_fill(&p, &n, &base, arg);
+                }
+                "clickup" if arg == "chat" => {
+                    let (p, n) = (self.tabs[i].path.clone(), self.tabs[i].name.clone());
+                    let base = self.tabs[i]
+                        .refs
+                        .head_name
+                        .clone()
+                        .unwrap_or_else(|| "main".into());
+                    self.tabs[i].view = View::Agents;
+                    let id = self.agents.demo_fill(&p, &n, &base, "chat");
+                    if let Some(id) = id {
+                        self.agents.demo_links(id);
+                    }
+                    self.tabs[i].agent_chat = id;
+                }
+                "clickup" => {
+                    let repos = self.clickup_repos();
+                    self.clickup.demo(arg, &repos);
+                    if arg == "settings" {
+                        self.settings.open = true;
+                    } else {
+                        crate::clickup::show_in_inbox(ctx);
+                        self.open_launcher();
+                        self.launcher.mode = tabs::LauncherMode::Inbox;
+                    }
                 }
                 "linear" => {
                     self.linear.demo(arg == "detail");

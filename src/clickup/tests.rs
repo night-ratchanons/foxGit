@@ -1,0 +1,743 @@
+//! Parsing (sample answers shaped like the ones in ClickUp's API reference), queries, prompts,
+//! the ```` ```clickup-done ```` block, checklist matching, branch names, status choice and the
+//! write-back plans.
+
+use super::work::*;
+use super::*;
+
+fn status(name: &str, kind: &str, order: i64) -> Status {
+    Status {
+        name: name.into(),
+        color: "#d3d3d3".into(),
+        kind: kind.into(),
+        order,
+    }
+}
+
+fn item(id: &str, name: &str, resolved: bool) -> CheckItem {
+    CheckItem {
+        checklist: "cl-1".into(),
+        id: id.into(),
+        name: name.into(),
+        resolved,
+        depth: 0,
+    }
+}
+
+/// `GET /task/{id}?include_subtasks=true&include_markdown_description=true` as documented.
+fn detail_json() -> Value {
+    serde_json::from_str(
+        r##"{
+        "id": "86abc1234", "custom_id": "DEV-12", "custom_item_id": 0, "name": "Fix login with SSO",
+        "text_content": "Users can't log in", "description": "Users can't log in",
+        "markdown_description": "Users **can't** log in when SSO is on.",
+        "status": {"id": "p1_x", "status": "to do", "color": "#d3d3d3", "orderindex": 0, "type": "open"},
+        "orderindex": "1.0000", "date_created": "1567780450202", "date_updated": "1567780450999",
+        "date_closed": null, "date_done": null, "archived": false,
+        "creator": {"id": 183, "username": "Alex", "color": "#827718", "email": "a@x.io", "profilePicture": null},
+        "assignees": [{"id": 7, "username": "Mali", "color": "#000", "initials": "M", "email": "m@x.io", "profilePicture": null}],
+        "group_assignees": [], "watchers": [],
+        "checklists": [{
+            "id": "cl-1", "task_id": "86abc1234", "name": "Done when", "date_created": "1714661812846",
+            "orderindex": "1", "creator": 183, "resolved": 1, "unresolved": 3,
+            "items": [
+                {"id": "i-2", "name": "Add tests", "orderindex": 1, "assignee": null, "resolved": false, "parent": null, "date_created": "1", "children": [
+                    {"id": "i-3", "name": "Unit tests", "orderindex": 0, "assignee": null, "resolved": false, "parent": "i-2", "date_created": "1", "children": []}
+                ]},
+                {"id": "i-1", "name": "Reproduce it", "orderindex": 0, "assignee": null, "resolved": true, "parent": null, "date_created": "1", "children": []},
+                {"id": "i-4", "name": "Update the docs", "orderindex": 2, "assignee": null, "resolved": false, "parent": null, "date_created": "1", "children": []}
+            ]
+        }, {
+            "id": "cl-2", "task_id": "86abc1234", "name": "Review", "orderindex": "2", "resolved": 0, "unresolved": 2,
+            "items": [
+                {"id": "j-1", "name": "Ask Ann", "orderindex": 0, "resolved": false, "parent": null, "children": ["j-2"]},
+                {"id": "j-2", "name": "Ann approved", "orderindex": 1, "resolved": false, "parent": "j-1", "children": []}
+            ]
+        }],
+        "tags": [], "parent": null, "top_level_parent": null,
+        "priority": {"color": "#f50000", "id": "2", "orderindex": "2", "priority": "high"},
+        "due_date": "1508369194377", "start_date": null, "points": 3, "time_estimate": null,
+        "custom_fields": [], "dependencies": [], "linked_tasks": [], "locations": [],
+        "team_id": "9001", "url": "https://app.clickup.com/t/86abc1234",
+        "permission_level": "create",
+        "list": {"id": "15505202", "name": "Sprint Backlog", "access": true},
+        "project": {"id": "6992470", "name": "Mobile Squad", "hidden": false, "access": true},
+        "folder": {"id": "6992470", "name": "Mobile Squad", "hidden": false, "access": true},
+        "space": {"id": "7002367"},
+        "subtasks": [
+            {"id": "86abc9", "name": "Log the SSO error", "status": {"status": "in progress", "orderindex": 1, "color": "#4194f6", "type": "custom"},
+             "orderindex": "1", "date_created": "1", "date_updated": "1", "archived": false, "assignees": [], "parent": "86abc1234", "url": "https://app.clickup.com/t/86abc9"}
+        ]
+    }"##,
+    )
+    .unwrap()
+}
+
+fn comments_json() -> Value {
+    json!({"comments": [
+        {"id": "458", "comment": [{"text": "older"}], "comment_text": "older", "user": {"id": 1, "username": "Ann", "email": "a@x", "color": "#000", "profilePicture": null, "initials": "A"},
+         "resolved": false, "assignee": null, "assigned_by": null, "reactions": [], "date": "1568036964079"},
+        {"id": "459", "comment": [{"text": "newer"}], "comment_text": "newer one", "user": {"id": 7, "username": "Mali"},
+         "resolved": false, "assignee": null, "assigned_by": null, "reactions": [], "date": "1568036999999"},
+        {"id": "460", "comment_text": "   ", "user": {"id": 7, "username": "Mali"}, "date": "1568037000000"}
+    ]})
+}
+
+fn detail() -> Detail {
+    let mut d = parse_detail(&detail_json()).unwrap();
+    d.comments = parse_comments(&comments_json());
+    d
+}
+
+#[test]
+fn parses_user_teams_and_errors() {
+    let u = parse_user(
+        &json!({"user": {"id": 123, "username": "John Doe", "email": "user@company.com",
+        "color": "#000000", "profilePicture": "https://clickup.com/avatar.jpg", "initials": "JD",
+        "week_start_day": 0, "global_font_support": false, "timezone": "America/Los_Angeles"}}),
+    )
+    .unwrap();
+    assert_eq!((u.id, u.name.as_str()), (123, "John Doe"));
+    assert!(parse_user(&json!({"err": "x"})).is_err());
+    let teams = parse_teams(
+        &json!({"teams": [{"id": "1234", "name": "My ClickUp Workspace", "color": "#000000",
+        "avatar": "https://clickup.com/avatar.jpg", "members": [{"user": {"id": 123, "username": "John Doe"}}]}]}),
+    );
+    assert_eq!(
+        teams,
+        vec![Team {
+            id: "1234".into(),
+            name: "My ClickUp Workspace".into()
+        }]
+    );
+    assert!(parse_teams(&json!({})).is_empty());
+    // error bodies
+    let bad = r#"{"err":"Token invalid","ECODE":"OAUTH_025"}"#;
+    assert!(api_error(401, bad).contains("rejected the token"));
+    assert!(
+        api_error(400, bad).contains("rejected the token"),
+        "by its code"
+    );
+    assert!(api_error(429, "").contains("rate limit"));
+    assert_eq!(
+        api_error(404, r#"{"err":"Task not found","ECODE":"ITEM_013"}"#),
+        "ClickUp: Task not found (ITEM_013)"
+    );
+    assert_eq!(api_error(500, "<html>oops</html>"), "ClickUp: HTTP 500");
+}
+
+#[test]
+fn parses_the_task_list() {
+    // the documented sample (custom_id null, priority object, due date as a string)
+    let body = json!({"tasks": [
+        {"id": "9hx", "custom_id": null, "custom_item_id": 0, "name": "Fix login bug",
+         "status": {"id": "p7001234_FxGmgrnk", "status": "in progress", "color": "#d3d3d3", "orderindex": 1, "type": "custom"},
+         "date_updated": "1567780450202", "assignees": [], "parent": null,
+         "priority": {"color": "#f50000", "id": "1", "orderindex": "1", "priority": "urgent"},
+         "due_date": "1508369194377", "team_id": "7002367", "url": "https://app.clickup.com/t/9hx",
+         "list": {"id": "15505202", "name": "Sprint Backlog", "access": true},
+         "folder": {"id": "6992470", "name": "Mobile Squad", "hidden": false, "access": true},
+         "space": {"id": "7002367"}},
+        {"id": "86b2", "custom_id": "WEB-7", "name": "Sub", "status": {"status": "to do", "type": "open", "orderindex": "0", "color": "#ccc"},
+         "priority": null, "due_date": null, "assignees": [{"id": 7, "username": "Mali"}], "parent": "9hx",
+         "list": {"id": "1", "name": "L"}, "folder": {"id": "2", "name": "hidden"}, "space": {"id": "3"}, "url": ""}
+    ], "last_page": true});
+    let (tasks, last) = parse_tasks(&body);
+    assert!(last);
+    assert_eq!(tasks.len(), 2);
+    let t = &tasks[0];
+    assert_eq!((t.id.as_str(), t.custom_id.as_deref()), ("9hx", None));
+    assert_eq!(t.key(), "#9hx");
+    assert_eq!(t.commit_ref(), "CU-9hx");
+    assert_eq!(
+        (
+            t.status.name.as_str(),
+            t.status.kind.as_str(),
+            t.status.order
+        ),
+        ("in progress", "custom", 1)
+    );
+    assert_eq!((t.priority, t.priority_label.as_str()), (1, "urgent"));
+    assert_eq!(t.due, Some(1508369194377));
+    assert_eq!(t.updated, Some(1567780450202));
+    assert_eq!(
+        (t.list.id.as_str(), t.list.name.as_str()),
+        ("15505202", "Sprint Backlog")
+    );
+    assert_eq!((t.space.as_str(), t.team.as_str()), ("7002367", "7002367"));
+    let s = &tasks[1];
+    assert_eq!(
+        (s.key(), s.commit_ref()),
+        ("WEB-7".to_string(), "WEB-7".to_string())
+    );
+    assert_eq!(
+        (s.priority, s.due, s.parent.as_deref()),
+        (0, None, Some("9hx"))
+    );
+    assert_eq!(s.assignees, vec!["Mali"]);
+    assert_eq!(s.status.order, 0, "orderindex as a string");
+    // no last_page: a short page is the last one
+    let (_, last) = parse_tasks(&json!({"tasks": []}));
+    assert!(last);
+    let full: Vec<Value> = (0..100).map(|i| json!({"id": format!("t{i}")})).collect();
+    assert!(!parse_tasks(&json!({ "tasks": full })).1);
+    // priority given as a number (the schema's form)
+    assert_eq!(
+        parse_task(&json!({"id": "a", "priority": 3})).priority_label,
+        "normal"
+    );
+}
+
+#[test]
+fn parses_a_task_with_checklists_subtasks_and_comments() {
+    let d = detail();
+    assert_eq!(d.markdown, "Users **can't** log in when SSO is on.");
+    assert_eq!(d.task.key(), "DEV-12");
+    let items = d.items();
+    let names: Vec<(&str, u8, bool)> = items
+        .iter()
+        .map(|i| (i.name.as_str(), i.depth, i.resolved))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            ("Reproduce it", 0, true),
+            ("Add tests", 0, false),
+            ("Unit tests", 1, false),
+            ("Update the docs", 0, false),
+            ("Ask Ann", 0, false),
+            ("Ann approved", 1, false),
+        ],
+        "ordered, nested items right after their parent (children as objects or as ids)"
+    );
+    assert_eq!(d.checklists[1].items[1].checklist, "cl-2");
+    assert_eq!(d.subtasks.len(), 1);
+    assert_eq!(d.subtasks[0].status.name, "in progress");
+    let c = &d.comments;
+    assert_eq!(c.len(), 2, "empty comments dropped");
+    assert_eq!(
+        (c[0].author.as_str(), c[0].text.as_str()),
+        ("Mali", "newer one"),
+        "newest first"
+    );
+    // no markdown: the plain text
+    let mut v = detail_json();
+    v["markdown_description"] = json!("");
+    assert_eq!(parse_detail(&v).unwrap().markdown, "Users can't log in");
+    assert!(parse_detail(&json!({"err": "Task not found", "ECODE": "ITEM_013"})).is_err());
+}
+
+#[test]
+fn parses_statuses_spaces_and_lists() {
+    let list = json!({"id": "124", "name": "Updated List Name", "statuses": [
+        {"status": "complete", "orderindex": 2, "color": "#6bc950", "type": "closed"},
+        {"status": "to do", "orderindex": 0, "color": "#d3d3d3", "type": "open"},
+        {"status": "in progress", "orderindex": 1, "color": "#4194f6", "type": "custom"}
+    ]});
+    let st = parse_statuses(&list);
+    assert_eq!(
+        st.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        ["to do", "in progress", "complete"],
+        "in order"
+    );
+    assert!(st[2].finished() && !st[1].finished());
+    let spaces = parse_spaces(
+        &json!({"spaces": [{"id": "790", "name": "Updated Space Name", "private": false, "statuses": [], "multiple_assignees": false, "features": {}}]}),
+    );
+    assert_eq!(spaces[0].name, "Updated Space Name");
+    let folders = json!({"folders": [{"id": "457", "name": "Shop", "orderindex": 0, "override_statuses": false, "hidden": false,
+        "space": {"id": "789", "name": "S"}, "task_count": "0", "lists": [{"id": "l1", "name": "Sprint 12"}, {"id": "l2", "name": "Bugs"}]}]});
+    let folderless = json!({"lists": [{"id": "l3", "name": "Inbox", "orderindex": 0, "status": null, "priority": null, "assignee": null,
+        "task_count": null, "due_date": null, "start_date": null, "folder": {"id": "1", "name": "hidden", "hidden": true, "access": true},
+        "space": {"id": "789", "name": "S", "access": true}, "archived": false, "override_statuses": false, "permission_level": "create"}]});
+    let lists = parse_lists(&folders, &folderless);
+    assert_eq!(
+        lists.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+        ["Shop / Sprint 12", "Shop / Bugs", "Inbox"]
+    );
+    // folders listed without their lists: nothing breaks
+    assert_eq!(
+        parse_lists(
+            &json!({"folders": [{"id": "1", "name": "F", "lists": []}]}),
+            &json!({})
+        ),
+        vec![]
+    );
+}
+
+#[test]
+fn queries_and_rate_limits() {
+    assert_eq!(enc("assignees[]"), "assignees%5B%5D");
+    assert_eq!(enc("in progress"), "in%20progress");
+    let q = Query {
+        team: "9001".into(),
+        assignee: Some(7),
+        space: Some("s 1".into()),
+        list: Some("l1".into()),
+        include_closed: true,
+    };
+    assert_eq!(
+        tasks_path(&q, 2),
+        "/team/9001/task?page=2&order_by=updated&subtasks=true&include_closed=true&assignees%5B%5D=7&space_ids%5B%5D=s%201&list_ids%5B%5D=l1"
+    );
+    let all = Query {
+        team: "9001".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        tasks_path(&all, 0),
+        "/team/9001/task?page=0&order_by=updated&subtasks=true"
+    );
+    assert_eq!(
+        task_path("86abc"),
+        "/task/86abc?include_subtasks=true&include_markdown_description=true"
+    );
+    assert_eq!(comments_path("86abc"), "/task/86abc/comment");
+    assert_eq!(
+        custom_url("9001", "DEV-12"),
+        "https://app.clickup.com/t/9001/DEV-12"
+    );
+    // 429: until the reset time, else a growing pause
+    assert_eq!(retry_after(Some("1000"), 990, 0), 10);
+    assert_eq!(retry_after(Some("1000"), 1000, 0), 2);
+    assert_eq!(retry_after(Some("99999"), 0, 0), 65, "capped");
+    assert_eq!(retry_after(None, 0, 1), 2);
+    assert_eq!(retry_after(Some("x"), 0, 3), 8);
+}
+
+#[test]
+fn finds_clickup_ids_in_commit_messages() {
+    let ids: HashSet<String> = ["86abc1234".to_string()].into_iter().collect();
+    let prefixes = vec!["DEV".to_string()];
+    let found = find_ids(
+        "DEV-12: fix login (CU-86xyz987, #86abc1234)\n\nMerge branch 'cu/dev-12-fix-login' — also #12 and #ffffff",
+        "9001",
+        &prefixes,
+        &ids,
+    );
+    let labels: Vec<&str> = found.iter().map(|m| m.label.as_str()).collect();
+    assert_eq!(labels, ["DEV-12", "CU-86xyz987", "#86abc1234"]);
+    assert_eq!(found[0].url, "https://app.clickup.com/t/9001/DEV-12");
+    assert_eq!(found[1].url, "https://app.clickup.com/t/86xyz987");
+    // not ClickUp
+    assert!(find_ids(
+        "UTF-8 SHA-256 CU-abc CU-12 xCU-86abc12 DEV-0 #86abc",
+        "9001",
+        &prefixes,
+        &ids
+    )
+    .is_empty());
+    assert_eq!(
+        find_ids("cu_86abc1234 ไทย", "9001", &[], &HashSet::new())[0].label,
+        "CU-86abc1234"
+    );
+}
+
+#[test]
+fn saved_config_defaults_and_mapping() {
+    let c: Config = serde_json::from_value(json!({})).unwrap();
+    assert!(c.move_status && c.tick && c.comment, "all on at first");
+    let c: Config = serde_json::from_value(json!({"account": "Mali", "tick": false})).unwrap();
+    assert_eq!(
+        (c.account.as_deref(), c.tick, c.comment),
+        (Some("Mali"), false, true)
+    );
+    let mut c = Config::default();
+    c.set_space_repo(SpaceRepo {
+        space_id: "s1".into(),
+        space: "Eng".into(),
+        repo: "/repos/shop".into(),
+    });
+    c.set_list_repo(ListRepo {
+        list_id: "l2".into(),
+        repo: "/repos/web".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        c.repo_for("l1", "s1"),
+        Some(&PathBuf::from("/repos/shop")),
+        "space default"
+    );
+    assert_eq!(
+        c.repo_for("l2", "s1"),
+        Some(&PathBuf::from("/repos/web")),
+        "list first"
+    );
+    assert_eq!(c.repo_for("l9", "s9"), None);
+    assert_eq!(c.repo_for("l9", ""), None);
+    c.set_list_repo(ListRepo {
+        list_id: "l2".into(),
+        repo: "/repos/other".into(),
+        ..Default::default()
+    });
+    assert_eq!(c.lists.len(), 1, "replaced");
+    c.set_status("l2", "doing");
+    c.set_status("l2", "");
+    assert_eq!(c.status_for("l2"), Some(""));
+    assert_eq!(c.status_for("l1"), None);
+}
+
+#[test]
+fn the_prompt_has_everything_the_agent_needs() {
+    let p = task_prompt(&detail());
+    assert!(p.starts_with("Work on ClickUp task DEV-12: Fix login with SSO\nClickUp task id: 86abc1234\nLink: https://app.clickup.com/t/86abc1234\n"), "{p}");
+    assert!(p.contains("Status: to do · Priority: high · List: Sprint Backlog"));
+    assert!(p.contains("## Description\nUsers **can't** log in when SSO is on."));
+    assert!(p.contains("- [x] Reproduce it\n- [ ] Add tests\n  - [ ] Unit tests\n"));
+    assert!(p.contains("## Subtasks\n- Log the SSO error (in progress)"));
+    assert!(p.contains("- Mali: newer one\n- Ann: older"));
+    assert!(p.contains("mentions DEV-12"));
+    assert!(p.contains("```clickup-done\nItem text\n```"));
+    assert!(p.contains(&tag("86abc1234")));
+    // nothing left to tick: no done block asked for; long comments are cut
+    let mut d = detail();
+    for c in &mut d.checklists {
+        for i in &mut c.items {
+            i.resolved = true;
+        }
+    }
+    d.comments[0].text = "x".repeat(2000);
+    let p = task_prompt(&d);
+    assert!(!p.contains("clickup-done"));
+    assert!(p.contains(&format!("- Mali: {}…", "x".repeat(400))));
+}
+
+#[test]
+fn reads_the_done_block() {
+    assert_eq!(parse_done("All done, no block."), None);
+    let text = "Here's what I did.\n\n```clickup-done\n- [x] Add tests\n* Unit tests\n1. `Update the docs`\n- [ ] Ask Ann\n\n(none)\n```\nBye";
+    assert_eq!(
+        parse_done(text).unwrap(),
+        ["Add tests", "Unit tests", "Update the docs"],
+        "bullets, numbers and quotes off; unticked boxes and 'none' skipped"
+    );
+    // the last block counts; other fences / case / spaces
+    let text =
+        "```clickup-done\nold\n```\n\n``` ClickUp-Done\n  ✔ Add tests  \n✅ “Unit tests”\n```";
+    assert_eq!(parse_done(text).unwrap(), ["Add tests", "Unit tests"]);
+    assert_eq!(
+        parse_done("```clickup-done\n```").unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        parse_done("```clickup-done\nAdd tests").unwrap(),
+        ["Add tests"],
+        "unclosed"
+    );
+    assert_eq!(parse_done("```rust\nfn x() {}\n```"), None);
+}
+
+#[test]
+fn matches_checklist_items_carefully() {
+    let items = vec![
+        item("1", "Add tests", false),
+        item("2", "Update the docs!", false),
+        item("3", "Reproduce it", true),
+        item("4", "Write tests", false),
+        item("5", "Write tests", false),
+        item("6", "ทดสอบหน้าเข้าสู่ระบบ", false),
+    ];
+    let done: Vec<String> = [
+        "Add tests",
+        "update the docs",
+        "Reproduce it",
+        "Write tests",
+        "Add more tests",
+        "ทดสอบหน้าเข้าสู่ระบบ",
+        "add tests",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let m = match_items(&done, &items);
+    assert_eq!(m.tick, vec![0, 1, 5], "exact, loose and Thai; each once");
+    assert_eq!(m.already, vec![2]);
+    assert_eq!(m.ambiguous, vec!["Write tests"]);
+    assert_eq!(m.unmatched, vec!["Add more tests"]);
+    assert_eq!(normalize("  Update — the “docs”!  "), "update the docs");
+}
+
+#[test]
+fn branch_names() {
+    let d = detail();
+    assert_eq!(branch_for(&d.task), "cu/DEV-12-fix-login-with-sso");
+    let mut t = d.task.clone();
+    t.custom_id = None;
+    t.name = "ไทย only".into();
+    assert_eq!(branch_for(&t), "cu/86abc1234-only");
+    t.name = "ไทย".into();
+    assert_eq!(branch_for(&t), "cu/86abc1234");
+    assert!(crate::linear::valid_branch(&branch_for(&d.task)));
+    let l = |key: &str| Link {
+        key: key.into(),
+        name: "Fix it".into(),
+        ..Default::default()
+    };
+    let (a, b, c, e) = (l("DEV-1"), l("#86x"), l("DEV-3"), l("DEV-4"));
+    assert_eq!(batch_branch(&[&a]), "cu/DEV-1-fix-it");
+    assert_eq!(batch_branch(&[&a, &b]), "cu/DEV-1-86x");
+    assert_eq!(
+        batch_branch(&[&a, &b, &c, &e]),
+        "cu/DEV-1-86x-DEV-3-and-1-more"
+    );
+    assert_eq!(batch_title(&[&a, &b, &c]), "DEV-1 Fix it (+2 more)");
+    assert_eq!(batch_title(&[&a]), "DEV-1 Fix it");
+}
+
+#[test]
+fn picks_the_in_progress_status() {
+    let st = vec![
+        status("to do", "open", 0),
+        status("ready", "custom", 1),
+        status("In Progress", "custom", 2),
+        status("review", "custom", 3),
+        status("complete", "closed", 4),
+    ];
+    assert_eq!(choose_progress(&st).unwrap().name, "In Progress");
+    assert_eq!(
+        choose_progress(&st[..2]).unwrap().name,
+        "ready",
+        "first custom one"
+    );
+    assert!(choose_progress(&[status("open", "open", 0), status("closed", "closed", 1)]).is_none());
+    let todo = status("to do", "open", 0);
+    assert_eq!(
+        status_target(&todo, &st, None).as_deref(),
+        Some("In Progress")
+    );
+    assert_eq!(
+        status_target(&todo, &st, Some("review")).as_deref(),
+        Some("review"),
+        "picked for the list"
+    );
+    assert_eq!(status_target(&todo, &st, Some("")), None, "don't move");
+    assert_eq!(
+        status_target(&status("in progress", "custom", 2), &st, None),
+        None,
+        "there already"
+    );
+    assert_eq!(
+        status_target(&status("review", "custom", 3), &st, None),
+        None,
+        "further along"
+    );
+    assert_eq!(
+        status_target(&status("complete", "closed", 4), &st, None),
+        None,
+        "done"
+    );
+    assert_eq!(
+        status_target(&todo, &[], Some("doing")).as_deref(),
+        Some("doing"),
+        "statuses not read"
+    );
+    assert_eq!(status_target(&todo, &[], None), None);
+    assert_eq!(
+        status_target(&todo, &st, Some("gone")).as_deref(),
+        Some("In Progress"),
+        "a removed status"
+    );
+}
+
+#[test]
+fn prepared_tasks_follow_the_write_back_choices() {
+    let d = detail();
+    let all = WriteOpts {
+        move_status: true,
+        tick: true,
+        comment: true,
+    };
+    let p = prepare(&d, Some("in progress"), all);
+    assert_eq!(p.branch, "cu/DEV-12-fix-login-with-sso");
+    assert!(p.prompt.contains(&tag("86abc1234")));
+    let l = &p.link;
+    assert_eq!(
+        (l.id.as_str(), l.key.as_str(), l.status_to.as_str()),
+        ("86abc1234", "DEV-12", "in progress")
+    );
+    assert!(l.tick && l.comment);
+    assert_eq!(l.items.len(), 6);
+    let none = WriteOpts {
+        move_status: false,
+        tick: false,
+        comment: false,
+    };
+    let l = prepare(&d, Some("in progress"), none).link;
+    assert!(
+        l.status_to.is_empty() && !l.tick && !l.comment,
+        "nothing written"
+    );
+    assert!(plan_started(&l).is_none());
+    assert!(
+        plan_finished(
+            &l,
+            "```clickup-done\nAdd tests\n```",
+            true,
+            Some(1),
+            "b",
+            "Claude Code"
+        )
+        .calls
+        .len()
+            == 1,
+        "only the comment asked for here"
+    );
+    assert!(plan_pr(&l, "https://github.com/a/b/pull/1").is_none());
+}
+
+#[test]
+fn write_back_plans() {
+    let l = prepare(
+        &detail(),
+        Some("in progress"),
+        WriteOpts {
+            move_status: true,
+            tick: true,
+            comment: true,
+        },
+    )
+    .link;
+    let s = plan_started(&l).unwrap();
+    assert_eq!(
+        s.call,
+        Call::put("/task/86abc1234".into(), json!({"status": "in progress"}))
+    );
+    let text = "Done.\n```clickup-done\nAdd tests\nUnit tests\nReproduce it\nSomething else\n```";
+    let plan = plan_finished(&l, text, true, Some(3), "cu/DEV-12-fix", "Claude Code");
+    let calls: Vec<(&str, &str)> = plan
+        .calls
+        .iter()
+        .map(|p| (p.call.method, p.call.path.as_str()))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("PUT", "/checklist/cl-1/checklist_item/i-2"),
+            ("PUT", "/checklist/cl-1/checklist_item/i-3"),
+            ("POST", "/task/86abc1234/comment"),
+        ],
+        "resolved items aren't ticked again"
+    );
+    assert_eq!(plan.calls[0].call.body, Some(json!({"resolved": true})));
+    let body = plan.calls[2].call.body.clone().unwrap();
+    assert_eq!(
+        body["comment_text"],
+        "Claude Code finished work on this task in FoxGit.\nBranch: cu/DEV-12-fix\nFiles changed: 3\nChecklist items ticked: 2"
+    );
+    assert_eq!(body["notify_all"], false);
+    assert_eq!(plan.notes.len(), 1);
+    assert!(plan.notes[0].0.contains("“Something else”"));
+    // no block: a note, no ticks; comment only when asked (the first time)
+    let plan = plan_finished(&l, "Done, no block", false, None, "b", "Codex");
+    assert!(plan.calls.is_empty());
+    assert!(plan.notes[0].0.contains("nothing ticked"));
+    // items ticked by an earlier turn count as done
+    let mut later = l.clone();
+    later.ticked = vec!["i-2".into()];
+    let plan = plan_finished(
+        &later,
+        "```clickup-done\nAdd tests\nUpdate the docs\n```",
+        false,
+        None,
+        "b",
+        "Codex",
+    );
+    assert_eq!(plan.calls.len(), 1);
+    assert_eq!(
+        plan.calls[0].call.path,
+        "/checklist/cl-1/checklist_item/i-4"
+    );
+    let pr = plan_pr(&l, "https://github.com/a/b/pull/7").unwrap();
+    assert_eq!(
+        pr.call.body.unwrap()["comment_text"],
+        "Pull request: https://github.com/a/b/pull/7"
+    );
+    assert_eq!(
+        comment_text("Codex", "b", Some(0), 0),
+        "Codex finished work on this task in FoxGit.\nBranch: b\nNo file changes."
+    );
+}
+
+#[test]
+fn executing_a_plan_reports_ticks_together_and_failures_alone() {
+    let l = prepare(
+        &detail(),
+        None,
+        WriteOpts {
+            move_status: true,
+            tick: true,
+            comment: true,
+        },
+    )
+    .link;
+    let plan = plan_finished(
+        &l,
+        "```clickup-done\nAdd tests\nUnit tests\nUpdate the docs\n```",
+        true,
+        Some(2),
+        "b",
+        "Claude Code",
+    );
+    let mut sent = Vec::new();
+    let lines = execute(plan.calls, |c| {
+        sent.push(c.path.clone());
+        if c.path.ends_with("i-3") {
+            Err("ClickUp: HTTP 500".into())
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(sent.len(), 4, "every call tried, in order");
+    assert_eq!(
+        lines,
+        vec![
+            (
+                "ClickUp DEV-12: ticked “Add tests”, “Update the docs”".to_string(),
+                true
+            ),
+            (
+                "ClickUp DEV-12: couldn't tick “Unit tests” — ClickUp: HTTP 500".to_string(),
+                false
+            ),
+            ("ClickUp DEV-12: commented that it's done".to_string(), true),
+        ]
+    );
+}
+
+/// `CLICKUP_API_TOKEN=pk_… cargo test clickup_live -- --ignored --nocapture` — read-only calls.
+#[test]
+#[ignore]
+fn clickup_live() {
+    let token = std::env::var("CLICKUP_API_TOKEN").expect("set CLICKUP_API_TOKEN");
+    let me = parse_user(&get(&token, "/user").unwrap()).unwrap();
+    println!("me: {} ({})", me.name, me.id);
+    let teams = parse_teams(&get(&token, "/team").unwrap());
+    println!("workspaces: {teams:?}");
+    let team = teams.first().expect("a workspace");
+    let spaces = parse_spaces(&get(&token, &format!("/team/{}/space", team.id)).unwrap());
+    println!("{} spaces", spaces.len());
+    if let Some(sp) = spaces.first() {
+        let f = get(&token, &format!("/space/{}/folder", sp.id)).unwrap();
+        let l = get(&token, &format!("/space/{}/list", sp.id)).unwrap();
+        println!("lists of {}: {:?}", sp.name, parse_lists(&f, &l));
+    }
+    let q = Query {
+        team: team.id.clone(),
+        assignee: Some(me.id),
+        ..Default::default()
+    };
+    let tasks = load_tasks(&token, &q).unwrap();
+    println!("{} open tasks assigned to me", tasks.len());
+    if let Some(t) = tasks.first() {
+        let d = load_detail(&token, &t.id).unwrap();
+        assert_eq!(d.task.id, t.id);
+        println!(
+            "{}: {} checklist item(s), {} comment(s)",
+            t.key(),
+            d.items().len(),
+            d.comments.len()
+        );
+        println!("statuses: {:?}", load_statuses(&token, &t.list.id).unwrap());
+    }
+    assert!(get("pk_nope", "/user").unwrap_err().contains("rejected"));
+}

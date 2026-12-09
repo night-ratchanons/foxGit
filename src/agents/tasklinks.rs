@@ -1,0 +1,652 @@
+//! ClickUp tasks an agent chat works on (`Task::x.links`, saved in `SavedTask::clickup`): one
+//! per chat ("side by side", ✨ Ask an agent) or one per step ("one by one" — the first task is
+//! the first message, the others are Steps). Each task's message carries its tag line
+//! (`clickup::work::tag`), so the task a turn belongs to is the one tagged in the latest message
+//! that has a tag; untagged follow-ups (yours, auto-test failures) stay with it.
+//!
+//! [`observe`] (every frame from `Agents::poll`) reports a task's turn starting, [`finished`] a
+//! good turn ending, [`pr_opened`] a pull request for the chat's branch — as
+//! `clickup::ChatEvent`s the app hands to `ClickUp::on_chat_event`, which writes back only what
+//! was allowed when the chat started. [`header_pills`] = "ClickUp CU-12 ↗" in the chat header.
+
+use super::{AgentKind, Agents, Line, NewTask, Role, StartMode, Task};
+use crate::clickup::work::{self, LinkState};
+use crate::clickup::{ChatEvent, Link, Prepared};
+use crate::theme::pal;
+use eframe::egui;
+use egui::RichText;
+use std::path::{Path, PathBuf};
+
+/// Ticked ClickUp tasks to start in one repository.
+pub struct LinkedStart {
+    pub repo: PathBuf,
+    pub repo_name: String,
+    pub base: String,
+    pub kind: AgentKind,
+    pub exe: PathBuf,
+    pub model: String,
+    /// One chat doing them in order (the rest as Steps), else a chat per task.
+    pub one_by_one: bool,
+    pub tasks: Vec<Prepared>,
+}
+
+impl Agents {
+    /// Start chats for ClickUp tasks right away (no New chat dialog). Returns their ids.
+    pub fn start_linked(&mut self, s: LinkedStart) -> Vec<u64> {
+        if s.tasks.is_empty() {
+            return Vec::new();
+        }
+        self.last_kind = s.kind;
+        self.last_models.retain(|(k, _)| *k != s.kind);
+        self.last_models.push((s.kind, s.model.clone()));
+        let new = |prompt: &str| NewTask {
+            repo: s.repo.clone(),
+            repo_name: s.repo_name.clone(),
+            base: s.base.clone(),
+            prompt: prompt.to_string(),
+            kind: s.kind,
+            also: Vec::new(),
+            copies: 1,
+            mode: StartMode::Chat,
+            run_commands: true,
+            model: s.model.clone(),
+            plan: false,
+            profile: None,
+            auto_pr: false,
+            installed: Vec::new(),
+            focus: false,
+            target: None,
+        };
+        let mut ids = Vec::new();
+        if s.one_by_one {
+            let links: Vec<Link> = s.tasks.iter().map(|p| p.link.clone()).collect();
+            let refs: Vec<&Link> = links.iter().collect();
+            let first = &s.tasks[0];
+            self.hint_task(
+                &s.repo,
+                &work::tag(&first.link.id),
+                &work::batch_branch(&refs),
+                links.clone(),
+            );
+            let id = self.create(new(&first.prompt), s.exe.clone());
+            if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                t.title = work::batch_title(&refs);
+                if s.tasks.len() > 1 {
+                    let st = &mut t.x.steps;
+                    st.todo = s.tasks[1..].iter().map(|p| p.prompt.clone()).collect();
+                    st.running = true;
+                    st.open = true;
+                }
+            }
+            ids.push(id);
+        } else {
+            for p in &s.tasks {
+                self.hint_task(
+                    &s.repo,
+                    &work::tag(&p.link.id),
+                    &p.branch,
+                    vec![p.link.clone()],
+                );
+                let id = self.create(new(&p.prompt), s.exe.clone());
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    t.title = work::batch_title(&[&p.link]);
+                }
+                ids.push(id);
+            }
+            // several at once: the board shows them all
+            self.show_board = ids.len() > 1;
+        }
+        self.opened = Some((s.repo.clone(), ids[0]));
+        ids
+    }
+
+    /// What chats linked to ClickUp tasks reported since the last call.
+    pub fn take_link_events(&mut self) -> Vec<ChatEvent> {
+        std::mem::take(&mut self.link_events)
+    }
+
+    /// A line in a chat (ClickUp write-back results …).
+    pub fn chat_note(&mut self, id: u64, text: String) {
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.push(Role::Info, text);
+        }
+    }
+
+    /// A pull request was opened for `head` in `repo`: the ClickUp comments it allows.
+    pub fn pr_opened(&mut self, repo: &Path, head: &str, url: &str) -> Vec<ChatEvent> {
+        let mut out = Vec::new();
+        for t in self
+            .tasks
+            .iter_mut()
+            .filter(|t| t.repo == repo && t.branch == head)
+        {
+            pr_opened(t, url, &mut out);
+        }
+        out
+    }
+
+    /// Agents and whether they're installed (checked again every few seconds).
+    pub fn installed_kinds(&mut self) -> Vec<(AgentKind, bool)> {
+        self.installed()
+    }
+}
+
+/// The link the chat is on: tagged in the latest message that has any tag (a chat with one task:
+/// that one).
+pub fn current(log: &[Line], links: &[Link]) -> Option<usize> {
+    if links.len() == 1 {
+        return Some(0);
+    }
+    log.iter()
+        .rev()
+        .filter(|l| l.role == Role::You)
+        .find_map(|l| {
+            links
+                .iter()
+                .position(|k| l.text.contains(&work::tag(&k.id)))
+        })
+}
+
+/// What the agent said in the last turn (its lines after your last message).
+pub fn turn_text(log: &[Line]) -> String {
+    let start = log
+        .iter()
+        .rposition(|l| l.role == Role::You)
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    log[start..]
+        .iter()
+        .filter(|l| l.role == Role::Agent)
+        .map(|l| l.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn started(t: &mut Task, i: usize, out: &mut Vec<ChatEvent>) {
+    let l = &mut t.x.links[i];
+    if l.state == LinkState::Waiting {
+        out.push(ChatEvent::Started {
+            chat: t.id,
+            link: l.clone(),
+        });
+    }
+    l.state = LinkState::Working;
+}
+
+/// A task's turn began (called every frame).
+pub fn observe(t: &mut Task, out: &mut Vec<ChatEvent>) {
+    if t.x.links.is_empty() || t.runner.is_none() {
+        return;
+    }
+    if let Some(i) = current(&t.log, &t.x.links) {
+        if matches!(t.x.links[i].state, LinkState::Waiting | LinkState::Failed) {
+            started(t, i, out);
+        }
+    }
+}
+
+/// A turn ended well (after its tests passed, with Auto-test).
+pub fn finished(t: &mut Task, out: &mut Vec<ChatEvent>) {
+    let Some(i) = current(&t.log, &t.x.links) else {
+        return;
+    };
+    // a turn quicker than one frame: it started too
+    if t.x.links[i].state == LinkState::Waiting {
+        started(t, i, out);
+    }
+    let text = turn_text(&t.log);
+    let l = &mut t.x.links[i];
+    // a follow-up turn on a finished task matters only if it lists more done items
+    if l.state == LinkState::Done && work::parse_done(&text).is_none() {
+        return;
+    }
+    let comment = l.comment && !l.commented;
+    // the plan sees the task as it was before this turn
+    let link = l.clone();
+    l.commented |= comment;
+    l.state = LinkState::Done;
+    // remember what the plan ticks, so a later turn doesn't tick it again
+    if l.tick {
+        if let Some(done) = work::parse_done(&text) {
+            let items: Vec<crate::clickup::CheckItem> = l
+                .items
+                .iter()
+                .map(|it| crate::clickup::CheckItem {
+                    resolved: it.resolved || l.ticked.contains(&it.id),
+                    ..it.clone()
+                })
+                .collect();
+            for i in work::match_items(&done, &items).tick {
+                l.ticked.push(items[i].id.clone());
+            }
+        }
+    }
+    out.push(ChatEvent::Finished {
+        chat: t.id,
+        link,
+        text,
+        comment,
+        worktree: t.worktree.clone(),
+        base: t.base.clone(),
+        branch: t.branch.clone(),
+        agent: t.kind.name().to_string(),
+    });
+}
+
+/// A turn failed or was stopped: its task shows that (a later turn picks it up again).
+pub fn failed(t: &mut Task) {
+    if let Some(i) = current(&t.log, &t.x.links) {
+        let l = &mut t.x.links[i];
+        if l.state == LinkState::Working {
+            l.state = LinkState::Failed;
+        }
+    }
+}
+
+/// A pull request was opened for this chat's branch: its link, once per task.
+pub fn pr_opened(t: &mut Task, url: &str, out: &mut Vec<ChatEvent>) {
+    for l in &mut t.x.links {
+        if l.comment && !l.pr_commented {
+            l.pr_commented = true;
+            out.push(ChatEvent::PrOpened {
+                chat: t.id,
+                link: l.clone(),
+                url: url.to_string(),
+            });
+        }
+    }
+}
+
+/// "ClickUp CU-12 ↗ CU-13 ↗" in the chat header (a mark per task: done, working, failed).
+pub fn header_pills(ui: &mut egui::Ui, links: &[Link]) {
+    if links.is_empty() {
+        return;
+    }
+    let p = pal(ui);
+    ui.label(RichText::new("ClickUp").small().color(p.faint));
+    for l in links.iter().take(4) {
+        let (mark, color, state) = match l.state {
+            LinkState::Done => ("✔ ", p.green, "done"),
+            LinkState::Working => ("● ", p.accent_hover, "working on it"),
+            LinkState::Failed => ("● ", p.red, "the last turn failed"),
+            LinkState::Waiting => ("", p.faint, "waiting"),
+        };
+        let r = ui.link(RichText::new(format!("{mark}{} ↗", l.key)).small().color(
+            if mark.is_empty() {
+                p.accent_hover
+            } else {
+                color
+            },
+        ));
+        if r.on_hover_text(format!("{} — {state}\nOpen the task in ClickUp", l.name))
+            .clicked()
+        {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(&l.url));
+        }
+    }
+    if links.len() > 4 {
+        ui.label(
+            RichText::new(format!("+{} more", links.len() - 4))
+                .small()
+                .color(p.faint),
+        )
+        .on_hover_text(
+            links[4..]
+                .iter()
+                .map(|l| format!("{} {}", l.key, l.name))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+}
+
+/// Dev only (`FOXGIT_DEMO=clickup:chat`): a chat doing two ClickUp tasks one by one — the
+/// first done and written back, the second being worked on. Nothing is sent anywhere.
+#[cfg(debug_assertions)]
+impl Agents {
+    pub fn demo_links(&mut self, id: u64) {
+        let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        let link = |id: &str, key: &str, name: &str, state: LinkState| Link {
+            id: id.into(),
+            key: key.into(),
+            name: name.into(),
+            url: crate::clickup::task_url(id),
+            status_to: "in progress".into(),
+            tick: true,
+            comment: true,
+            state,
+            ..Default::default()
+        };
+        t.x.links = vec![
+            link(
+                "86c1a2b3e",
+                "SHOP-139",
+                "Rate limit the public API",
+                LinkState::Done,
+            ),
+            link(
+                "86c1a2b3d",
+                "SHOP-142",
+                "Checkout fails with an empty cart",
+                LinkState::Working,
+            ),
+        ];
+        let refs: Vec<&Link> = t.x.links.iter().collect();
+        t.title = work::batch_title(&refs);
+        t.branch = "cu/SHOP-139-SHOP-142".into();
+        t.input.clear();
+        t.log = vec![
+            Line { role: Role::You, text: "Work on ClickUp task SHOP-139: Rate limit the public API\nClickUp task id: 86c1a2b3e\n…".into() },
+            Line { role: Role::Info, text: "ClickUp SHOP-139: moved to “in progress”".into() },
+            Line { role: Role::Tool, text: "Edit src/main.rs".into() },
+            Line { role: Role::Tool, text: "Run cargo test".into() },
+            Line { role: Role::Agent, text: "Done — requests are limited per API key (RATE, default 100/min); tests pass.\n\n```clickup-done\nAdd a limit per API key\nTests for the limit\n```".into() },
+            Line { role: Role::Info, text: "ClickUp SHOP-139: ticked “Add a limit per API key”, “Tests for the limit”".into() },
+            Line { role: Role::Info, text: "ClickUp SHOP-139: commented that it's done".into() },
+            Line { role: Role::You, text: "Work on ClickUp task SHOP-142: Checkout fails with an empty cart\nClickUp task id: 86c1a2b3d\n…".into() },
+            Line { role: Role::Info, text: "ClickUp SHOP-142: moved to “in progress”".into() },
+            Line { role: Role::Tool, text: "Read src/cart.rs".into() },
+        ];
+        let st = &mut t.x.steps;
+        st.open = true;
+        st.sent = vec![
+            "Work on ClickUp task SHOP-139: Rate limit the public API".into(),
+            "Work on ClickUp task SHOP-142: Checkout fails with an empty cart".into(),
+        ];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(role: Role, text: &str) -> Line {
+        Line {
+            role,
+            text: text.into(),
+        }
+    }
+
+    fn link(id: &str) -> Link {
+        Link {
+            id: id.into(),
+            key: format!("#{id}"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_current_task_is_the_latest_tagged_message() {
+        let tag = |id: &str| work::tag(id);
+        let links = vec![link("a1"), link("b2")];
+        let mut log = vec![line(Role::You, &format!("Work on #a1\n{}", tag("a1")))];
+        assert_eq!(current(&log, &links), Some(0));
+        log.push(line(Role::Agent, "done"));
+        log.push(line(Role::You, "also fix the typo"));
+        assert_eq!(current(&log, &links), Some(0), "untagged follow-up");
+        log.push(line(Role::You, &format!("Work on #b2\n{}", tag("b2"))));
+        assert_eq!(current(&log, &links), Some(1));
+        assert_eq!(current(&[], &links), None);
+        // a prefix of another id isn't a match
+        let links = vec![link("ab"), link("abc")];
+        let log = vec![line(Role::You, &tag("abc"))];
+        assert_eq!(current(&log, &links), Some(1));
+        assert_eq!(current(&[], &[link("x")]), Some(0), "one task: always it");
+    }
+
+    fn detail(
+        id: &str,
+        key: &str,
+        name: &str,
+        cl: &str,
+        items: &[(&str, &str)],
+    ) -> crate::clickup::Detail {
+        use crate::clickup::*;
+        Detail {
+            task: Task {
+                id: id.into(),
+                custom_id: Some(key.into()),
+                name: name.into(),
+                status: Status {
+                    name: "to do".into(),
+                    kind: "open".into(),
+                    ..Default::default()
+                },
+                url: task_url(id),
+                ..Default::default()
+            },
+            markdown: format!("Please do {name}."),
+            checklists: vec![Checklist {
+                id: cl.into(),
+                name: "Done when".into(),
+                items: items
+                    .iter()
+                    .map(|(i, n)| CheckItem {
+                        checklist: cl.into(),
+                        id: (*i).into(),
+                        name: (*n).into(),
+                        resolved: false,
+                        depth: 0,
+                    })
+                    .collect(),
+            }],
+            subtasks: Vec::new(),
+            comments: Vec::new(),
+        }
+    }
+
+    /// Tick two tasks → "Do them one by one": one chat, the second task a step; both prompts go
+    /// to the (fake) agent in order, and each task's write-back is planned from what it said.
+    #[test]
+    #[cfg(unix)]
+    fn one_by_one_sends_both_tasks_in_order_and_plans_the_write_back() {
+        use crate::clickup::work::{execute, plan_finished, plan_started, prepare, WriteOpts};
+        use std::collections::HashMap;
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let git = |args: &[&str]| {
+            let out = crate::git::run_git(
+                r,
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                None,
+            );
+            assert!(out.ok, "{}", out.text);
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.com"]);
+        std::fs::write(r.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        // answers with the task id it got and a clickup-done block
+        let bin = tempfile::tempdir().unwrap();
+        let exe = bin.path().join("claude");
+        std::fs::write(
+            &exe,
+            r#"#!/bin/sh
+prompt=$(cat)
+id=$(printf '%s\n' "$prompt" | sed -n 's/^ClickUp task id: //p' | head -n 1)
+echo "$id" >> ../order.txt
+echo '{"type":"system","subtype":"init","session_id":"sess-cu"}'
+case "$id" in
+  t1) done='Add tests' ;;
+  *) done='Write the docs\nSomething else' ;;
+esac
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"Did %s\\n```clickup-done\\n%s\\n```"}]}}\n' "$id" "$done"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"sess-cu"}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = egui::Context::default();
+        let mut agents = Agents::new(
+            &ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            Vec::new(),
+        );
+        let wt_root = tempfile::tempdir().unwrap();
+        agents.worktree_root = wt_root.path().to_path_buf();
+        let all = WriteOpts {
+            move_status: true,
+            tick: true,
+            comment: true,
+        };
+        let tasks = vec![
+            prepare(
+                &detail("t1", "DEV-1", "First thing", "c1", &[("a", "Add tests")]),
+                Some("in progress"),
+                all,
+            ),
+            prepare(
+                &detail(
+                    "t2",
+                    "DEV-2",
+                    "Second thing",
+                    "c2",
+                    &[("b", "Write the docs")],
+                ),
+                Some("doing"),
+                all,
+            ),
+        ];
+        let ids = agents.start_linked(LinkedStart {
+            repo: r.to_path_buf(),
+            repo_name: "demo".into(),
+            base: "main".into(),
+            kind: AgentKind::Claude,
+            exe: exe.clone(),
+            model: String::new(),
+            one_by_one: true,
+            tasks,
+        });
+        assert_eq!(ids.len(), 1, "one chat");
+        let id = ids[0];
+        let mut events = Vec::new();
+        for _ in 0..1200 {
+            agents.poll();
+            events.extend(agents.take_link_events());
+            let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+            if t.x.steps.todo.is_empty() && !t.x.steps.running && t.runner.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        events.extend(agents.take_link_events());
+        let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+        let (worktree, branch) = (t.worktree.clone(), t.branch.clone());
+        assert_eq!(t.branch, "cu/DEV-1-DEV-2");
+        assert_eq!(t.title, "DEV-1 First thing (+1 more)");
+        let order = std::fs::read_to_string(t.worktree.join("../order.txt")).unwrap();
+        assert_eq!(order, "t1\nt2\n", "both prompts, in the order ticked");
+        assert!(t.x.links.iter().all(|l| l.state == LinkState::Done));
+        // the reports, in order
+        let seq: Vec<(&str, &str)> = events
+            .iter()
+            .map(|e| match e {
+                ChatEvent::Started { link, .. } => ("started", link.id.as_str()),
+                ChatEvent::Finished { link, .. } => ("finished", link.id.as_str()),
+                ChatEvent::PrOpened { link, .. } => ("pr", link.id.as_str()),
+            })
+            .collect();
+        assert_eq!(
+            seq,
+            [
+                ("started", "t1"),
+                ("finished", "t1"),
+                ("started", "t2"),
+                ("finished", "t2")
+            ]
+        );
+        // the calls that would be made
+        let mut calls: Vec<String> = Vec::new();
+        let mut lines = Vec::new();
+        for e in &events {
+            let planned = match e {
+                ChatEvent::Started { link, .. } => plan_started(link).into_iter().collect(),
+                ChatEvent::Finished {
+                    link,
+                    text,
+                    comment,
+                    branch,
+                    agent,
+                    ..
+                } => {
+                    let plan = plan_finished(link, text, *comment, Some(1), branch, agent);
+                    lines.extend(plan.notes);
+                    plan.calls
+                }
+                ChatEvent::PrOpened { .. } => Vec::new(),
+            };
+            lines.extend(execute(planned, |c| {
+                calls.push(format!(
+                    "{} {} {}",
+                    c.method,
+                    c.path,
+                    c.body.clone().unwrap_or_default()
+                ));
+                Ok(())
+            }));
+        }
+        assert_eq!(calls.len(), 6, "{calls:#?}");
+        assert_eq!(calls[0], r#"PUT /task/t1 {"status":"in progress"}"#);
+        assert_eq!(
+            calls[1],
+            r#"PUT /checklist/c1/checklist_item/a {"resolved":true}"#
+        );
+        assert!(
+            calls[2].starts_with("POST /task/t1/comment "),
+            "{}",
+            calls[2]
+        );
+        assert!(calls[2].contains("Branch: cu/DEV-1-DEV-2"));
+        assert_eq!(calls[3], r#"PUT /task/t2 {"status":"doing"}"#);
+        assert_eq!(
+            calls[4],
+            r#"PUT /checklist/c2/checklist_item/b {"resolved":true}"#
+        );
+        assert!(calls[5].starts_with("POST /task/t2/comment "));
+        assert!(lines
+            .iter()
+            .any(|(l, _)| l == "ClickUp DEV-1: ticked “Add tests”"));
+        assert!(lines.iter().any(|(l, _)| l.contains("“Something else”")));
+        // a pull request for the branch: its link once per task
+        let pr = agents.pr_opened(r, "cu/DEV-1-DEV-2", "https://github.com/o/r/pull/3");
+        assert_eq!(pr.len(), 2);
+        assert!(agents
+            .pr_opened(r, "cu/DEV-1-DEV-2", "https://github.com/o/r/pull/3")
+            .is_empty());
+        // saved and loaded again with its links
+        let saved = agents.saved();
+        let back: Vec<super::super::SavedTask> =
+            serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+        assert_eq!(back[0].clickup.len(), 2);
+        assert!(back[0].clickup[0].commented && back[0].clickup[0].pr_commented);
+        let _ = crate::git::Op::AgentCleanup {
+            worktree: worktree.display().to_string(),
+            branch,
+            delete_branch: true,
+        }
+        .run(r);
+    }
+
+    #[test]
+    fn turn_text_is_what_the_agent_said_after_the_last_message() {
+        let log = vec![
+            line(Role::You, "one"),
+            line(Role::Agent, "old"),
+            line(Role::You, "two"),
+            line(Role::Tool, "Edit a.rs"),
+            line(Role::Agent, "first part"),
+            line(Role::Agent, "```clickup-done\nA\n```"),
+        ];
+        assert_eq!(turn_text(&log), "first part\n\n```clickup-done\nA\n```");
+        assert_eq!(turn_text(&[]), "");
+    }
+}
