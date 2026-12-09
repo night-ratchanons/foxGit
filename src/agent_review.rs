@@ -1,6 +1,8 @@
-//! The Changes tab of an agent chat: everything the agent changed in its copy compared with the
-//! branch it started from (commits + uncommitted + new files), file by file. Select lines, write
-//! a comment, collect a few, and send them to the agent as one review message.
+//! The Changes tab of an agent chat (in its inspector): everything the agent changed in its copy
+//! compared with the branch it started from (commits + uncommitted + new files), file by file,
+//! with syntax colours. Select lines, write a comment, collect a few, and send them to the agent
+//! as one review message. The diff is read on a thread (the inspector shows it all the time);
+//! narrow, the file list sits above the diff and marks the file the agent is editing right now.
 
 use crate::theme::{self, pal};
 use eframe::egui;
@@ -187,10 +189,60 @@ pub fn review_message(comments: &[Comment]) -> String {
 /// One file's diff rows (`None` = binary), or why they couldn't be read.
 type RowsRead = Result<Option<Vec<Row>>, String>;
 
-/// A background read: the file list (when asked) and one file's rows.
+/// A background read: the file list (when asked) and one file's rows (+ their syntax colours).
 struct Loaded {
     files: Option<Result<Vec<FileStat>, String>>,
-    rows: Option<(String, RowsRead)>,
+    rows: Option<(String, RowsRead, Vec<crate::highlight::LineSpans>)>,
+}
+
+/// Syntax colours of a file's diff rows (the text as drawn: tabs as four spaces; hunk headers
+/// left out). Blocking — runs with the read, on its thread.
+fn row_syntax(path: &str, rows: &RowsRead) -> Vec<crate::highlight::LineSpans> {
+    match rows {
+        Ok(Some(r)) => {
+            let texts: Vec<String> = r
+                .iter()
+                .map(|x| match x.kind {
+                    Kind::Hunk => String::new(),
+                    _ => x.text.replace('\t', "    "),
+                })
+                .collect();
+            crate::highlight::text_lines(path, &texts)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// A row's text as a layout job with its syntax colours.
+fn colored(
+    text: String,
+    spans: &[crate::highlight::Span],
+    font: &FontId,
+    plain: Color32,
+    dark: bool,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let fmt = |c: Color32| egui::TextFormat::simple(font.clone(), c);
+    let mut pos = 0usize;
+    for sp in spans {
+        let (a, b) = (sp.start as usize, (sp.end as usize).min(text.len()));
+        if a < pos || a >= b || !text.is_char_boundary(a) || !text.is_char_boundary(b) {
+            continue;
+        }
+        if a > pos {
+            job.append(&text[pos..a], 0.0, fmt(plain));
+        }
+        job.append(
+            &text[a..b],
+            0.0,
+            fmt(crate::highlight::tok_color(sp.tok, dark, plain)),
+        );
+        pos = b;
+    }
+    if pos < text.len() {
+        job.append(&text[pos..], 0.0, fmt(plain));
+    }
+    job
 }
 
 #[derive(Default)]
@@ -203,6 +255,8 @@ pub struct Review {
     rows: Option<RowsRead>,
     /// The file `rows` belong to.
     rows_for: Option<String>,
+    /// Syntax colours of `rows` (empty: plain).
+    syntax: Vec<crate::highlight::LineSpans>,
     /// A read running on a thread (libgit2 diffs stay off the UI thread).
     job: Option<std::sync::mpsc::Receiver<Loaded>>,
     sel: Option<(usize, usize)>,
@@ -289,9 +343,10 @@ impl Review {
                         self.files = Some(files);
                         self.loaded = Some(Instant::now());
                     }
-                    if let Some((path, rows)) = l.rows {
+                    if let Some((path, rows, syntax)) = l.rows {
                         self.rows = Some(rows);
                         self.rows_for = Some(path);
+                        self.syntax = syntax;
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
@@ -317,7 +372,8 @@ impl Review {
             };
             let rows = path.map(|p| {
                 let r = rows(&wt, &base, &p);
-                (p, r)
+                let syntax = row_syntax(&p, &r);
+                (p, r, syntax)
             });
             let _ = tx.send(Loaded { files, rows });
             ctx.request_repaint();
@@ -751,7 +807,7 @@ impl Review {
         } else {
             (44.0, 82.0, 90.0, 104.0)
         };
-        let row_h = ui.fonts_mut(|f| f.row_height(&font)) + 3.0;
+        let row_h = ui.fonts_mut(|f| f.row_height(&font)) + if compact { 2.0 } else { 3.0 };
         let commented: Vec<(u32, u32)> = self
             .pending
             .iter()
@@ -766,7 +822,16 @@ impl Review {
                 for i in range {
                     let r = &rows[i];
                     let text = r.text.replace('\t', "    ");
-                    let g = ui.painter().layout_no_wrap(text, font.clone(), p.text);
+                    let g = match self.syntax.get(i).and_then(|s| s.as_deref()) {
+                        Some(spans) if r.kind != Kind::Hunk => ui
+                            .painter()
+                            .layout_job(colored(text, spans, &font, p.text, p.dark)),
+                        _ => ui.painter().layout_no_wrap(
+                            text,
+                            font.clone(),
+                            if r.kind == Kind::Hunk { p.blue } else { p.text },
+                        ),
+                    };
                     let w = (g.size().x + c_text + 6.0).max(ui.available_width());
                     let (rect, resp) =
                         ui.allocate_exact_size(vec2(w, row_h), Sense::click_and_drag());

@@ -6,6 +6,30 @@ into the GitHub Release notes.
 ## [Unreleased]
 
 ### New
+- **The agent chat is a workbench.** A header with the task's title and pills — `⎇ branch`,
+  `from <base>`, status with time (**● Working 2:13** / Needs you / Ready for review / Failed /
+  Idle), model, ClickUp tasks, cost (hover: tokens) — and **one main button that follows the
+  state**: **■ Stop Esc** while it works, **Review & merge ▾** when it's done with changes
+  (Merge, Squash, Push & PR, Open as tab, Discard), **Answer** when it waits for you; ⋯ keeps
+  everything else (rename, fork, review with…, retry with another agent, update from base, run
+  tests, continue in the agent's terminal, open in editor / Terminal app, workspace setup,
+  CLAUDE.md). In the conversation your messages are bubbles that say how they were sent
+  ("step 2 of 4 · sent automatically", from ClickUp, auto-test, review comments), **every run
+  of tool calls folds into one activity row** ("6 actions · Read … · Edited orders.rs +32 −4 ·
+  Ran cargo test" — click a file chip to open it on the right), **a summary card closes every
+  turn** (files, Auto-test's result, time, cost, **checkpoint ↶**), and a **live line** says
+  what the agent is doing ("● editing tests/orders.rs · 0:42 · Esc to stop"). The composer is
+  one card: the **Steps tray** on top (next steps, ⏸ Pause / ▶ Run, edit ▾), attached files and
+  images as chips, `@` picks a file, **`/` picks a snippet**, then model, Chat | Plan, ⚙ (run
+  commands, Auto-test, Auto PR, profile), 📎, 📷 and **Send ⌘↩** (Queue while it works).
+- **The chat's inspector** on the right (⌘B hides it, ⌘⌥1–4 switch tabs, drag to resize;
+  it hides itself on a narrow window): **Changes** (the diff since the base, now with syntax
+  colours; the file being edited right now says ● editing; comments to the agent as before),
+  **Files**, **Steps** (the full editor) and **Info** (branch, copy, agent / model / profile,
+  tokens and cost, ClickUp tasks, every checkpoint with Restore); the chat's **terminals**
+  under them (▶ Run app, localhost link, a shell, Continue in Claude Code, ⤢ in place of the
+  chat); and "2 files · ahead 1" with **Push & PR** and **Merge into main ▾** at the bottom.
+  Terminal-mode chats show their terminal as the main area (Chat | Terminal in the header).
 - **A workspace layout — work with AI first, git built in.** FoxGit opens on **Home**: a big box
   to start work (what to do, project, base branch, agent + model, Chat | Terminal, Plan first →
   **Start ⌘↩** opens a new workspace with the agent on it, or **Open empty chat**), idea chips,
@@ -290,7 +314,17 @@ into the GitHub Release notes.
   FoxGit from scripts and AI agents (`--json` for machine-readable output), and `foxgit mcp` offers
   the same as an MCP server. Settings → Command-line tool puts `foxgit` on your PATH.
 
+### Changed
+- An agent chat's Chat / Changes / Files / Terminal tabs and its **split panes** (⌘\) are gone:
+  the workbench shows the conversation with Changes / Files / Steps / Info and the terminals
+  side by side. The old bottom bar moved: Merge / Push & PR / Discard / Open as tab → the
+  header's Review & merge ▾ and the inspector's footer; snippet chips → `/` in the composer;
+  Plan mode → Chat | Plan; Auto-test / Auto PR → ⚙; Attach file → 📎 (or `@`); Screenshot → 📷;
+  Steps → the tray over the composer and the inspector's Steps tab; Open in editor → ⋯.
+- The Changes diff of a chat is read on a thread (the inspector shows it all the time).
+
 ### Fixed
+- The hunk headers of a chat's Changes diff are blue again.
 - Codex chats failed with codex-cli 0.172 and later (it dropped `--full-auto`): FoxGit now runs
   `codex exec --sandbox workspace-write`, and replies continue the same Codex thread (`exec resume
   <id>`) instead of starting over.
