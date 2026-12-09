@@ -6,6 +6,33 @@ into the GitHub Release notes.
 ## [Unreleased]
 
 ### New
+- **A workspace layout — work with AI first, git built in.** FoxGit opens on **Home**: a big box
+  to start work (what to do, project, base branch, agent + model, Chat | Terminal, Plan first →
+  **Start ⌘↩** opens a new workspace with the agent on it, or **Open empty chat**), idea chips,
+  every agent at a glance in **Needs you · Working · Ready for review** (step n/m or time; View
+  diff, Merge, PR right there), a **Tasks** panel (GitHub issues / PRs assigned to you, Linear
+  issues — tick some, then **▶ One by one** = one chat with Steps or **⚡ Side by side** = a chat
+  each; ClickUp with its own list and start bar), your projects (branch, changes, CI, agents,
+  last commit), and on the right AI usage meters, next automation runs, recent CI and pull
+  requests waiting for your review.
+- **The shell around every page**: a top bar (🦊 menu, `project › ⎇ branch`, the **jump bar**
+  "Go to file, workspace, task or command… ⌘K", a **run chip** with what runs and its
+  `localhost` link, the usage chip, 🔔 notifications — review requests and a log of every
+  message —, settings, account), an **activity rail** — ⌂ Home (⌘⇧H), ✨ Workspaces (⌘⇧A),
+  ⎇ Source control (⌘⇧G), 🔍 Search (⌘⇧F), ☑ Tasks (⌘⇧I), GitHub (⌘⇧U), ⚙ Settings —, and a
+  **status bar** (branch ↑↓, changed files, CI of HEAD, "2 working · 1 needs you · 2 ready",
+  version / update state).
+- **WORKSPACES sidebar** (Home and Workspaces): Home / Tasks / Board / Automations / Inbox, then
+  every project with its own checkout ("main (you)", uncommitted count) and its agent chats —
+  spinner while one works, yellow when it needs you, blue when it's ready for review — across
+  all projects. **✚ New workspace** (⌘N) opens New chat for the project; right-click a project
+  for Source control, its board, Open in editor, Pin, Close.
+- **Source control** = Changes | History with every git action in its own toolbar (Commit,
+  Pull, Push, Fetch, Branch, Stash, Git Flow, ☰ Repository, Refresh, Log).
+- The **jump bar** also finds workspaces (every project's checkout and chats), GitHub tasks
+  from the inbox and the current project's **files** (opened in quick edit).
+- The project tab strip is still there: Settings → Appearance → **Show project tabs**; ⌘1…9 and
+  Ctrl+Tab switch projects either way, and the breadcrumb's project menu lists them.
 - **GitHub Actions** (GitHub mode → Actions, or ⌘K → "Actions"): the repository's workflow runs
   (filter by workflow, branch or text; refreshed while something runs), a run's jobs and steps,
   and each job's log split by step like on github.com — failed step opened at the first error,

@@ -2,11 +2,13 @@
 
 <h1 align="center">FoxGit</h1>
 
-<p align="center">โปรแกรม Git แบบ Sourcetree ที่เร็ว เบา และใช้ง่าย — macOS · Windows · Linux</p>
+<p align="center">ที่ทำงานกับ AI ที่มี Git ในตัว — สั่งงาน agent, รีวิว, merge และจัดการ repo ได้ในหน้าต่างเดียว · เร็ว เบา — macOS · Windows · Linux</p>
 
 <p align="center"><a href="../../releases/latest"><b>⬇ ดาวน์โหลดเวอร์ชันล่าสุด</b></a></p>
 
-![History](docs/screenshots/history.png)
+![Home](docs/screenshots/home.png)
+
+<sub>ภาพหน้าจอทั้งหมดมาจาก repo ตัวอย่างของ `scripts/demo-repos.sh` และแชต agent จำลอง (ถ่ายด้วย `FOXGIT_DEMO` + `FOXGIT_SHOT` ในโหมด debug) ไม่ใช่โปรเจกต์จริง</sub>
 
 ## ดาวน์โหลดและติดตั้ง
 
@@ -55,11 +57,14 @@ irm https://github.com/night-ratchanons/foxGit/releases/latest/download/install.
 
 ## ความสามารถ
 
-![File Status](docs/screenshots/status.png)
+![History](docs/screenshots/history.png)
 
 | ส่วน | ทำอะไรได้ |
 |---|---|
-| **แท็บโปรเจกต์** | เปิดหลาย repo ในหน้าต่างเดียวแบบแท็บเบราว์เซอร์ มีจุดสีประจำโปรเจกต์ บอก branch, จำนวนไฟล์ที่ยังไม่ commit และ ↑↓ ที่ต้อง push/pull ลากเรียงได้ เปิดโปรแกรมใหม่ได้แท็บเดิมกลับมาครบ |
+| **Home (หน้าแรก)** | เปิดโปรแกรมมาเริ่มงานได้ทันที: กล่องสั่งงานใหญ่ พิมพ์งาน เลือก **โปรเจกต์ / branch ตั้งต้น / agent + model / Chat หรือ Terminal / Plan first** แล้วกด **Start ⌘↩** FoxGit เปิด workspace ใหม่ (branch + สำเนาโค้ด) ให้ AI ทำทันที หรือ **Open empty chat** · ปุ่มไอเดียลัด · 3 คอลัมน์ **Needs you / Working / Ready for review** จากทุกโปรเจกต์ (บอก step n/m หรือเวลา มีปุ่ม View diff / Merge / PR) · **Tasks** จาก GitHub / Linear / ClickUp ติ๊กหลายงานแล้ว **▶ One by one** (แชตเดียวทำทีละงานเป็น Steps) หรือ **⚡ Side by side** (แยกแชตละงาน) · การ์ดโปรเจกต์ (branch, ไฟล์ที่แก้, CI, จำนวน agent) · ด้านขวา: **โควตา AI** Claude / Codex, Automations ที่จะรัน, CI ล่าสุด, PR ที่รอคุณรีวิว |
+| **โครงหน้าต่างแบบ workspace** | **แถบบน**: 🦊 เมนู, `โปรเจกต์ › ⎇ branch`, **ช่อง Jump** "ไปที่ไฟล์ / workspace / task / คำสั่ง ⌘K", ชิป **Run** (script ที่รันอยู่ + ลิงก์ `localhost` ↗), โควตา AI, 🔔 แจ้งเตือน (PR รอรีวิว + ประวัติข้อความทั้งหมด), Settings, บัญชี · **แถบไอคอนซ้าย**: ⌂ Home, ✨ Workspaces, ⎇ Source control, 🔍 Search, ☑ Tasks, GitHub, ⚙ Settings · **แถบสถานะล่าง**: branch ↑↓, ไฟล์ที่แก้, CI ของ HEAD, "2 working · 1 needs you · 2 ready", เวอร์ชัน |
+| **WORKSPACES** | แถบที่สองบน Home และ Workspaces: Home / Tasks / Board / Automations / Inbox แล้วตามด้วย **ทุกโปรเจกต์** — โฟลเดอร์จริงของคุณ ("main (you)" + จำนวนไฟล์ที่แก้) และแชต agent ทุกอัน (หมุน = กำลังทำ, เหลือง = รอคุณ, ฟ้า = พร้อมรีวิว, เทา = ว่าง) · **✚ New workspace** (`⌘N`) · คลิกขวาโปรเจกต์: Source control, Board, เปิดใน editor, Pin, ปิดโปรเจกต์ |
+| **แท็บโปรเจกต์** | เปิดหลาย repo ในหน้าต่างเดียว สลับด้วย `⌘1…9` / `Ctrl+Tab` หรือเมนูชื่อโปรเจกต์ที่แถบบน · อยากได้แท็บแบบเบราว์เซอร์เหมือนเดิม (จุดสีประจำโปรเจกต์, branch, ↑↓, ลากเรียง) เปิดได้ที่ Settings → Appearance → **Show project tabs** · เปิดโปรแกรมใหม่ได้โปรเจกต์เดิมกลับมาครบ |
 | **History** | กราฟ commit สีตาม branch, ป้าย branch/remote/tag, ค้นหาจากข้อความ/ผู้เขียน/SHA, **ลากปรับความกว้างคอลัมน์ได้** (ดับเบิลคลิกเส้นแบ่งเพื่อคืนค่าเดิม) · **กรอง** เฉพาะ branch ปัจจุบัน, First-parent, ตามผู้เขียน / ช่วงวันที่ / path · ซ่อน branch จากกราฟด้วย 👁, **Solo** หรือ **Pin** ไว้เลนซ้ายสุด · ตรา **ลายเซ็น commit** (✔ Verified / key ไม่น่าเชื่อถือ / ลายเซ็นเสีย) และตั้งค่าเซ็น GPG / SSH ใน Settings → Commit signing |
 | **แก้ history** | คลิกขวา commit ของ branch ปัจจุบัน: **Edit message…**, **Squash / Fixup into parent**, **Move up / down**, **Drop commit…** หรือ ⌘/Ctrl-click เลือกหลาย commit แล้ว **Squash N selected…** · **ลากแถว commit** เพื่อสลับลำดับ ทุกอย่างรันเป็น `git rebase -i` จริงและกด ⌘Z ย้อนได้ · **Bisect** หา commit แรกที่พัง (Good / Bad / Skip หรือ **Run command…** ให้รันเทสต์เอง) |
 | **Branch แบ่งโฟลเดอร์** | `feature/login`, `feature/ui` รวมอยู่ในโฟลเดอร์ `feature` ทั้ง branch ในเครื่องและ remote กดยุบ/ขยายได้ |
@@ -70,15 +75,15 @@ irm https://github.com/night-ratchanons/foxGit/releases/latest/download/install.
 | **Branch / Remote** | สร้าง, checkout, merge, rebase, ลบ, push (ตั้ง upstream / force-with-lease), pull (merge/rebase), fetch, clone, auto-fetch ทุกแท็บใน background · **Rename** (ทั้งในเครื่องและบน remote), **Set / Unset upstream**, checkout branch ของ remote เป็น branch ในเครื่อง, ลบบน origin · **ลาก branch ไปวางบน branch** เพื่อ Merge / Rebase / สร้าง PR · Merge มีหน้าต่างเลือกแบบ (no-ff / ff-only / squash) พร้อม **เช็ก conflict ล่วงหน้า** ก่อนรันจริง · Tag: ดูรายละเอียด, push, ลบบน origin, สร้างแบบ annotated / signed |
 | **Worktree / Git Flow** | ส่วน **WORKTREES** ใน sidebar: สร้าง worktree ใหม่ (เปิดเป็นแท็บให้), Lock / Unlock, Remove, Prune · **Git Flow** (Repository → Git Flow): Initialize, Start / Finish feature · release · hotfix โดยไม่ต้องลง git-flow เห็นทุกคำสั่งก่อนรัน ถ้าติด conflict กด **Continue finish** ทำต่อ |
 | **Submodule / Git LFS / Clone ขั้นสูง** | ส่วน **SUBMODULES**: สถานะแต่ละตัว, Initialize & update, Update, Sync / Change URL, เปิดเป็นแท็บ, Add / Remove · diff ของ submodule บอก commit ที่เปลี่ยน · **Git LFS**: Track pattern, Fetch / Pull, **Lock / Unlock** ไฟล์, ไฟล์ pointer แสดงขนาดจริง · Clone เลือก branch, **shallow**, submodules, partial clone และ **sparse checkout** เฉพาะบางโฟลเดอร์ได้ |
-| **แบ่งโซนชัดเจน** | แถบไอคอนซ้ายสุดสลับโหมด: 📝 **Changes** (stage/commit), 🕘 **History** (กราฟ commit), **GitHub** (PR / issue), 🔍 **Search** (ค้นในไฟล์) และ ✨ **Agents** (แชตกับ AI) แต่ละโหมดมี sidebar ของตัวเอง |
+| **Source control** | ไอคอน ⎇ ที่แถบซ้าย (`⌘⇧G`): สลับ **Changes \| History** ด้านบน พร้อมปุ่ม git ทั้งหมด (Commit, Pull, Push, Fetch, Branch, Stash, Git Flow, ☰ Repository, Refresh, Log) และ sidebar ของ git (branch / remote / tag / stash / submodule / worktree) เหมือนเดิม |
 | **Pull request ในโปรแกรม** | โหมด **GitHub**: รายการ PR / issue (open / closed), อ่านคำอธิบาย คอมเมนต์ review, ดู **Files** (patch ทุกไฟล์) และ **Checks** (สถานะ CI), **Merge** (merge / squash / rebase), **Approve**, **Request changes**, คอมเมนต์, ปิด/เปิดใหม่, **Checkout** PR มาเป็น branch `pr/<เลข>` (PR จาก fork ก็ได้) และกด **New pull request** สร้าง PR ได้เลย (push ให้ก่อนถ้ายังไม่ได้ push, เลือก base เป็น default branch ของ GitHub ให้) issue กด **Ask an agent** ให้ AI ทำต่อได้ |
 | **สร้าง PR แบบหน้า GitHub** | หน้า **Open a pull request** กรอกเหมือนบน GitHub: เลือก base ← compare จาก branch บน remote (หรือ branch ในเครื่อง ระบบ push ให้ก่อน), เช็ก **✔ Able to merge / × conflict**, ช่อง title + description มี **Write / Preview**, ใช้ **PR template** ของ repo, **suggest ข้อความแบบ GitHub** (1 commit → ใช้ข้อความ commit, หลาย commit → ชื่อ branch), **✨ Suggest** ให้ Claude Code เขียนให้จาก diff, **Link issue** (`Closes #n`), **Reviewers / Assignees / Labels / Milestone**, สร้างเป็น **draft** ได้ และดูรายการ commit / ไฟล์ที่เปลี่ยนด้านล่าง · บทสนทนาใน PR/issue แสดง Markdown สวยแล้ว |
 | **CI ของ commit** | เลือก commit ใน History จะเห็นสถานะ CI (✔ / × / กำลังรัน) และลิงก์ไปดูแต่ละ check |
 | **แก้ conflict** | ไฟล์ที่ conflict เปิดเป็นการ์ดทีละจุด กด **Use ours / Use theirs / Both** แล้ว **Save & mark resolved** หรือเลือกทั้งไฟล์, เปิดใน editor, ใช้ merge tool แถบด้านบนบอกว่ากำลัง merge / rebase / cherry-pick อยู่ พร้อมปุ่ม **Continue** และ **Abort** |
-| **Run (รันโปรเจกต์)** | ปุ่ม ▶ **Run** ที่ toolbar: script ใน `package.json` (ใช้ pnpm / yarn / bun / npm ตาม lockfile), Cargo, Makefile, Go รันใน terminal ด้านล่าง ถ้า dev server พิมพ์ URL `localhost` จะมีปุ่มเปิดในเบราว์เซอร์ |
+| **Run (รันโปรเจกต์)** | ชิป ▶ **Run** ที่แถบบน: script ใน `package.json` (ใช้ pnpm / yarn / bun / npm ตาม lockfile), Cargo, Makefile, Go รันใน terminal ด้านล่าง ถ้า dev server พิมพ์ URL `localhost` จะมีปุ่มเปิดในเบราว์เซอร์ |
 | **ค้นในไฟล์** | โหมด 🔍 **Search** (`Ctrl + Shift + F`): ค้นด้วย `git grep` (ตัวพิมพ์เล็ก/ใหญ่, ทั้งคำ, regex, ไฟล์ใหม่) คลิกผลลัพธ์เปิด editor ที่บรรทัดนั้น |
 | **✨ เขียน commit message ให้** | ปุ่ม **✨ Write message** ในกล่อง commit: Claude Code อ่าน diff ที่ stage ไว้แล้วเขียนข้อความตามสไตล์ commit เดิมของ repo |
-| **Command palette** | `⌘K` (macOS) / `Ctrl + Shift + P`: ค้นทุกคำสั่ง โหมด branch script โปรเจกต์ และการตั้งค่าในช่องเดียว |
+| **Jump bar / Command palette** | ช่อง Jump กลางแถบบน หรือ `⌘K` (macOS) / `Ctrl + Shift + P`: ค้นทุกคำสั่ง, **workspace** (แชต agent และโฟลเดอร์ของทุกโปรเจกต์), **task** จาก GitHub, **ไฟล์** ของโปรเจกต์ (เปิดแก้เร็ว ๆ), branch, script, โปรเจกต์ และการตั้งค่าในช่องเดียว |
 | **Dashboard** | **Projects → Dashboard**: ทุกโปรเจกต์ที่เปิดอยู่ในหน้าเดียว (branch, ↑↓, ไฟล์ที่แก้, conflict, script ที่รันอยู่, แชต agent) |
 | **Settings** | `Ctrl + ,`: ธีม, ขนาดตัวอักษร terminal, editor ที่ใช้, agent เริ่มต้น, auto-fetch, ชื่อ/อีเมลผู้เขียนของ repo นี้ |
 | **แก้ไฟล์เร็ว ๆ / หน้าต่างเดียว** | ปุ่ม **Edit** ที่หัว diff แก้ไฟล์ได้ในโปรแกรม (`⌘S` บันทึก) หรือ ↗ เปิดใน editor ที่บรรทัดที่แก้ · สั่ง `foxgit <โฟลเดอร์>` ตอนที่เปิดโปรแกรมอยู่แล้วจะเปิดเป็นแท็บในหน้าต่างเดิม ลากโฟลเดอร์มาวางที่หน้าต่างก็ได้ · แจ้งเตือนของระบบเมื่อ agent ทำงานเสร็จหรือ push/pull เสร็จตอนที่อยู่หน้าต่างอื่น |
@@ -97,19 +102,22 @@ irm https://github.com/night-ratchanons/foxGit/releases/latest/download/install.
 | **Clone จาก GitHub** | หน้า **Projects → Remote** แสดง repo ทั้งหมดที่แต่ละ account มีสิทธิ์ (ของตัวเอง, org, ที่เป็น collaborator) แยกกลุ่มตาม account ค้นหาแล้วกด Clone ได้เลย |
 | **อื่น ๆ** | Tag, ธีมมืด/สว่าง, หน้าต่าง Log ดู output ของ git, ถาม passphrase/รหัสผ่านผ่านหน้าต่าง, ภาษาไทยแสดงผลได้ |
 
-<p align="center"><img src="docs/screenshots/projects.png" width="49%" alt="Projects"> <img src="docs/screenshots/light.png" width="49%" alt="Light theme"></p>
+<p align="center"><img src="docs/screenshots/status.png" width="49%" alt="Changes"> <img src="docs/screenshots/light.png" width="49%" alt="Light theme"></p>
+<p align="center"><img src="docs/screenshots/projects.png" width="49%" alt="Projects"></p>
 
 ### ปุ่มลัด
 
 | ปุ่ม (macOS ใช้ ⌘ แทน Ctrl) | ทำอะไร |
 |---|---|
-| `Ctrl + T` | หน้า Projects (เปิดโปรเจกต์ในแท็บใหม่) |
-| `Ctrl + W` | ปิดแท็บ |
-| `Ctrl + Tab` / `Ctrl + Shift + Tab` | แท็บถัดไป / ก่อนหน้า |
-| `Ctrl + 1…8`, `Ctrl + 9` | ไปที่แท็บที่ 1–8, แท็บสุดท้าย |
+| `Ctrl + Shift + H / A / G / F / I / U` | Home / Workspaces / Source control / Search / Tasks / GitHub |
+| `⌘N` (macOS) / `Ctrl + Shift + N` | New workspace (แชต agent ใหม่ในโปรเจกต์นี้) |
+| `Ctrl + T` | หน้า Projects (เปิดโปรเจกต์) |
+| `Ctrl + W` | ปิดโปรเจกต์ |
+| `Ctrl + Tab` / `Ctrl + Shift + Tab` | โปรเจกต์ถัดไป / ก่อนหน้า |
+| `Ctrl + 1…8`, `Ctrl + 9` | ไปที่โปรเจกต์ที่ 1–8, โปรเจกต์สุดท้าย |
 | `Ctrl + O` | เปิด repository |
 | `F5` | รีเฟรช |
-| `⌘K` (macOS) / `Ctrl + Shift + P` | Command palette |
+| `⌘K` (macOS) / `Ctrl + Shift + P` | Jump bar / Command palette |
 | `Ctrl + Shift + F` | ค้นในไฟล์ |
 | `Ctrl + ,` | Settings |
 | `↑` / `↓` | เลื่อนเลือก commit |
