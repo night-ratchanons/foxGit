@@ -186,18 +186,29 @@ fn card(ui: &mut egui::Ui, w: &Ws, width: f32, looks: &[ProjectLook]) -> egui::R
         w.group,
         w.why.starts_with("stopped"),
     );
-    painter.with_clip_rect(clip).text(
-        pos2(rect.left() + 28.0, rect.top() + 43.0),
-        egui::Align2::LEFT_CENTER,
+    let max = clip.right() - rect.left() - 28.0;
+    let g = super::ellipsized(
+        &painter,
         &w.title,
         FontId::proportional(13.0),
         p.text_strong,
+        max,
     );
-    painter.with_clip_rect(clip).text(
-        pos2(rect.left() + 28.0, rect.top() + 61.0),
-        egui::Align2::LEFT_CENTER,
-        sm::sub_text(w),
+    painter.galley(
+        pos2(rect.left() + 28.0, rect.top() + 43.0 - g.size().y / 2.0),
+        g,
+        p.text_strong,
+    );
+    let g = super::ellipsized(
+        &painter,
+        &sm::sub_text(w),
         FontId::proportional(11.0),
+        p.faint,
+        max,
+    );
+    painter.galley(
+        pos2(rect.left() + 28.0, rect.top() + 61.0 - g.size().y / 2.0),
+        g,
         p.faint,
     );
     resp.on_hover_text(format!("{}\n{} · from {}", w.title, w.branch, w.base))

@@ -15,24 +15,37 @@ into the GitHub Release notes.
   each; ClickUp with its own list and start bar), your projects (branch, changes, CI, agents,
   last commit), and on the right AI usage meters, next automation runs, recent CI and pull
   requests waiting for your review.
-- **The shell around every page**: a top bar (🦊 menu, `project › ⎇ branch`, the **jump bar**
-  "Go to file, workspace, task or command… ⌘K", a **run chip** with what runs and its
-  `localhost` link, the usage chip, 🔔 notifications — review requests and a log of every
-  message —, settings, account), an **activity rail** — ⌂ Home (⌘⇧H), ✨ Workspaces (⌘⇧A),
-  ⎇ Source control (⌘⇧G), 🔍 Search (⌘⇧F), ☑ Tasks (⌘⇧I), GitHub (⌘⇧U), ⚙ Settings —, and a
-  **status bar** (branch ↑↓, changed files, CI of HEAD, "2 working · 1 needs you · 2 ready",
-  version / update state).
-- **WORKSPACES sidebar** (Home and Workspaces): Home / Tasks / Board / Automations / Inbox, then
-  every project with its own checkout ("main (you)", uncommitted count) and its agent chats —
-  spinner while one works, yellow when it needs you, blue when it's ready for review — across
-  all projects. **✚ New workspace** (⌘N) opens New chat for the project; right-click a project
-  for Source control, its board, Open in editor, Pin, Close.
-- **Source control** = Changes | History with every git action in its own toolbar (Commit,
-  Pull, Push, Fetch, Branch, Stash, Git Flow, ☰ Repository, Refresh, Log).
+- **Project-first navigation in three levels.** Level 1 — the **project rail** at the left
+  edge: ⌂ Home, then a rounded square per open project (its initials and colour, a white bar on
+  the one you're in, a yellow badge = chats waiting for you, a green dot = a dev server runs;
+  drag to reorder, right-click to close / reveal / open in the editor or Terminal app / copy the
+  path), `+` to open or clone, and 🔔 notifications, ⚙ Settings and your account at the bottom.
+  Level 2 — **the project's menu**: its name (▾ menu), a **branch chip** that switches branches
+  (with a filter and New branch…), **↓ Pull** and **↑ Push**, then five groups that fold to one
+  line with a summary (`● 1 · ! 1`, `± 3`, `PR 2 · CI ●`, `● dev`, `CU 6`), remembered per
+  project:
+  **✦ AI** (+ New chat ⌘N, the project's chats with their state — spinner, waiting for you,
+  ready —, Board, Automations), **⎇ Git** (Changes, History, and when you're in Git the
+  branches as folders, stashes, tags, remotes, worktrees, submodules, Git LFS with every menu and
+  drag & drop they had), **◎ GitHub** (Pull requests, Issues, Actions with what's running,
+  Releases, CI of the current branch), **⟨⟩ Code** (Files, Search, Run — the scripts, what runs
+  and its `localhost` link —, Terminal) and **☑ Tasks** (ClickUp tasks of the Lists linked to
+  the project, its GitHub issues, Linear — tick and hand them to an agent). With ⌂ Home picked,
+  the menu has Overview, Needs you / Working / Ready for review across every project, every
+  project's tasks, AI usage, Automations and a board of every project's chats.
+  Level 3 — the page: a chat, Changes / History full width, GitHub, Files, Search, Tasks.
+  A slim title bar keeps `project › group › item`, the jump bar (⌘K) and the usage chip. The
+  menu folds to icons in narrow windows (or by hand). Shortcuts: ⌘1…9 projects, ⌘⇧H Home,
+  ⌘⇧A AI, ⌘⇧G Git, ⌘⇧U GitHub, ⌘⇧F Search, ⌘⇧I Tasks, ⌘N new chat.
+- **Code → Files**: the project's own files as a tree with a preview (Markdown, pictures, code
+  with line numbers), Open in editor, Reveal, and "Mention" starts a chat about the file.
+- **Changes / History** run full width and keep every git action in their own toolbar (Commit,
+  Fetch, Branch, Stash, Git Flow, ☰ Repository, Refresh, Log).
 - The **jump bar** also finds workspaces (every project's checkout and chats), GitHub tasks
   from the inbox and the current project's **files** (opened in quick edit).
 - The project tab strip is still there: Settings → Appearance → **Show project tabs**; ⌘1…9 and
   Ctrl+Tab switch projects either way, and the breadcrumb's project menu lists them.
+
 - **GitHub Actions** (GitHub mode → Actions, or ⌘K → "Actions"): the repository's workflow runs
   (filter by workflow, branch or text; refreshed while something runs), a run's jobs and steps,
   and each job's log split by step like on github.com — failed step opened at the first error,
@@ -291,6 +304,9 @@ into the GitHub Release notes.
   the same as an MCP server. Settings → Command-line tool puts `foxgit` on your PATH.
 
 ### Fixed
+- On Linux and Windows the Ctrl+Shift navigation shortcuts no longer fire while you type in a
+  text field or a terminal.
+- Home's ClickUp list: a click on a task opens it; only its checkbox ticks it.
 - Codex chats failed with codex-cli 0.172 and later (it dropped `--full-auto`): FoxGit now runs
   `codex exec --sandbox workspace-write`, and replies continue the same Codex thread (`exec resume
   <id>`) instead of starting over.

@@ -874,16 +874,16 @@ pub fn item(
     paint_row_bg(painter, p, rect, selected, resp.hovered());
     let cy = rect.center().y;
     let icon_c = pos2(rect.left() + 10.0 + indent + 8.0, cy);
-    let fg = if selected { p.text_strong } else { p.subtext };
+    let fg = if selected {
+        p.text_strong
+    } else {
+        label_color(p)
+    };
     paint_icon(
         painter,
         icon,
         icon_c,
-        if selected {
-            p.text
-        } else {
-            theme::alpha(p.subtext, 0.9)
-        },
+        if selected { p.text } else { label_color(p) },
     );
     let x = icon_c.x + 8.0 + 8.0;
     let mut limit = rect.right() - 10.0;
@@ -920,6 +920,14 @@ pub fn item(
     let g = ellipsized(painter, label, FontId::proportional(FONT), fg, limit - x);
     painter.galley(pos2(x, cy - g.size().y / 2.0), g, fg);
     resp
+}
+
+/// A menu row's label: between the palette's subtext and text (the mockup's `--sub`; the UI
+/// font is lighter than the mockup's, so a little brighter).
+pub fn label_color(p: &theme::Palette) -> Color32 {
+    let (a, b) = (p.subtext, p.text);
+    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * 0.35) as u8;
+    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
 
 fn paint_row_bg(
@@ -1025,7 +1033,7 @@ pub fn chat_row(ui: &mut egui::Ui, c: &ChatRow<'_>, selected: bool) -> Response 
         painter.galley(pos2(limit, top_y - g.size().y / 2.0), g, color);
         limit -= 6.0;
     }
-    let tc = if selected { p.text_strong } else { p.text };
+    let tc = p.text_strong;
     let g = ellipsized(&painter, c.title, FontId::proportional(FONT), tc, limit - x);
     painter.galley(pos2(x, top_y - g.size().y / 2.0), g, tc);
     let g = ellipsized(

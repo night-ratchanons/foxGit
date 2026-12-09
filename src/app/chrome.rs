@@ -569,6 +569,21 @@ impl FoxGitApp {
                         .sense(egui::Sense::click()),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if k == 0 {
+                // the project / Home in bold: the same text again, half a point over
+                let c = if r.hovered() {
+                    p.accent_hover
+                } else {
+                    p.text_strong
+                };
+                ui.painter().with_clip_rect(r.rect.expand(1.0)).text(
+                    r.rect.left_center() + vec2(0.45, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    part,
+                    font.clone(),
+                    c,
+                );
+            }
             match (k, place) {
                 (0, Place::Project(..)) => {
                     let r = r.on_hover_text("Switch project");
@@ -1186,6 +1201,29 @@ impl FoxGitApp {
                 if r.on_hover_text("Commits and the branch graph").clicked() {
                     ev.push(MenuEv::Go(Place::Project(i, Item::History)));
                 }
+                if item.group() != Group::Git {
+                    // another group is in use: Git stays short (branches, the rest in one row)
+                    let t = &self.tabs[i];
+                    let n = t.refs.locals.len().to_string();
+                    let r = nav::item(ui, theme::BRANCH, "Branches", Right::Faint(&n), false, 0.0);
+                    if r.on_hover_text("Branches — in History").clicked() {
+                        ev.push(MenuEv::Go(Place::Project(i, Item::History)));
+                    }
+                    let r = nav::item(
+                        ui,
+                        "▤",
+                        "Stashes · Tags · Remotes",
+                        Right::Faint("›"),
+                        false,
+                        0.0,
+                    );
+                    if r.on_hover_text("Stashes, tags, remotes, worktrees — in History")
+                        .clicked()
+                    {
+                        ev.push(MenuEv::Go(Place::Project(i, Item::History)));
+                    }
+                    return;
+                }
                 // the git sidebar: branches, stashes, tags, remotes, worktrees, submodules, LFS
                 let before = self.tabs[i].view;
                 crate::views::git_sections(ui, &mut self.tabs[i], actions);
@@ -1324,7 +1362,7 @@ impl FoxGitApp {
                     }
                 }
                 let key = if cfg!(target_os = "macos") {
-                    "⇧⌘F".to_string()
+                    "⇧ ⌘F".to_string()
                 } else {
                     theme::shortcut("Shift+F")
                 };
@@ -1981,7 +2019,7 @@ impl FoxGitApp {
 
 #[cfg(debug_assertions)]
 impl FoxGitApp {
-    /// Dev only: `FOXGIT_DEMO=nav[:git|github|code|tasks|home]` — the first project with
+    /// Dev only: `FOXGIT_DEMO=nav[:git|github|code|tasks|home|board|needs]` — the first project with
     /// made-up chats (working · asking · ready), a dev server, pull requests, CI, ClickUp tasks,
     /// and the menu on AI (a chat), Git (Changes), GitHub (Pull requests), Code (Files), Tasks or
     /// Home. Nothing runs, nothing goes over the network.
@@ -2102,6 +2140,8 @@ impl FoxGitApp {
                 self.go(Place::Project(i, Item::Tasks), ctx);
             }
             "home" => self.go(Place::Home(HomeItem::Overview), ctx),
+            "board" => self.go(Place::Home(HomeItem::Board), ctx),
+            "needs" => self.go(Place::Home(HomeItem::NeedsYou), ctx),
             _ => {
                 if let Some(id) = mine.first() {
                     self.go(Place::Project(i, Item::Chat(*id)), ctx);
