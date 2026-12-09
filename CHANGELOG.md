@@ -341,6 +341,9 @@ into the GitHub Release notes.
 - The Changes diff of a chat is read on a thread (the inspector shows it all the time).
 
 ### Fixed
+- A project's ClickUp Tasks page showed no tasks until one of their Lists was linked to the project —
+  which needed a task on screen. Lists not linked to any project now show there too, with **Link
+  “List” here**, and the start bar's "Which project?" offers **Use <project>** in one click.
 - Clicking a project in the rail sometimes did nothing: the squares shared widget ids with the row
   below, and pressing inside the rail started a drag-scroll.
 - The hunk headers of a chat's Changes diff are blue again.

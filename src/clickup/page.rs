@@ -107,6 +107,7 @@ impl ClickUp {
         self.toolbar(ui);
         ui.add_space(6.0);
         let visible = self.visible();
+        self.link_banner(ui, &visible);
         let ticked = self.ticked_tasks();
         // room for the start bar (its height last frame: the project question makes it taller)
         let bar_h = if ticked.is_empty() {
@@ -253,14 +254,93 @@ impl ClickUp {
             .collect()
     }
 
-    /// The task's List (or space) is mapped to the project the list is narrowed to (a project's
-    /// Tasks page), or no project is picked.
+    /// On a project's Tasks page: the task's List (or space) is linked to this project or to no
+    /// project yet (only Lists linked to *another* project are left out). Everywhere else: all.
+    /// Hiding unlinked Lists would leave a new project's page empty for good — a List gets
+    /// linked when one of its tasks starts, which needs the task on screen.
     fn in_project(&self, t: &Task) -> bool {
         self.project.as_ref().is_none_or(|p| {
-            self.cfg
-                .repo_for(&t.list.id, &t.space)
-                .is_some_and(|r| crate::shell::model::same(r, p))
+            self.cfg.scope(&t.list.id, &t.space, p) != crate::clickup::Scope::Elsewhere
         })
+    }
+
+    /// Loaded tasks (passing the status / text filters) left out of this project's page because
+    /// their List belongs to another project.
+    fn hidden_elsewhere(&self) -> usize {
+        let (Some(p), Some((_, _, Load::Done(all)))) = (&self.project, &self.tasks) else {
+            return 0;
+        };
+        all.iter()
+            .filter(|t| self.cfg.scope(&t.list.id, &t.space, p) == crate::clickup::Scope::Elsewhere)
+            .count()
+    }
+
+    /// Lists among `shown` not linked to any project (for "Link to this project"), first seen first.
+    fn unlinked_lists<'a>(&self, shown: &'a [Task]) -> Vec<&'a Task> {
+        let Some(p) = &self.project else {
+            return Vec::new();
+        };
+        let mut out: Vec<&Task> = Vec::new();
+        for t in shown {
+            if self.cfg.scope(&t.list.id, &t.space, p) == crate::clickup::Scope::Unlinked
+                && !out.iter().any(|o| o.list.id == t.list.id)
+            {
+                out.push(t);
+            }
+        }
+        out
+    }
+
+    /// On a project's page: "These Lists aren't linked to a project yet — Link here".
+    fn link_banner(&mut self, ui: &mut egui::Ui, shown: &[Task]) {
+        let Some(project) = self.project.clone() else {
+            return;
+        };
+        let lists: Vec<Task> = self.unlinked_lists(shown).into_iter().cloned().collect();
+        if lists.is_empty() {
+            return;
+        }
+        let p = pal(ui);
+        let name = project
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let mut link: Option<Task> = None;
+        egui::Frame::new()
+            .fill(p.raised)
+            .stroke(egui::Stroke::new(1.0, p.border))
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Not linked to a project yet — link a List so its tasks always open in {name}:"
+                        ))
+                        .small()
+                        .color(p.subtext),
+                    );
+                    for t in lists.iter().take(4) {
+                        if ui
+                            .small_button(format!("Link “{}” here", t.list.name))
+                            .on_hover_text(format!(
+                                "Tasks of the ClickUp list “{}” work in {name} (change it in Settings → Integrations → ClickUp)",
+                                t.list.name
+                            ))
+                            .clicked()
+                        {
+                            link = Some(t.clone());
+                        }
+                    }
+                    if lists.len() > 4 {
+                        ui.label(RichText::new(format!("+{} more", lists.len() - 4)).small().color(p.faint));
+                    }
+                });
+            });
+        ui.add_space(6.0);
+        if let Some(t) = link {
+            self.map_repo(&t, project, false);
+        }
     }
 
     /// Open tasks loaded so far, every project (Home's menu).
@@ -545,6 +625,16 @@ impl ClickUp {
                 })
                 .color(p.faint),
             );
+            let hidden = self.hidden_elsewhere();
+            if hidden > 0 {
+                ui.label(
+                    RichText::new(format!(
+                        "{hidden} task(s) left out: their Lists are linked to other projects (Settings → Integrations → ClickUp)."
+                    ))
+                    .small()
+                    .color(p.faint),
+                );
+            }
             return;
         }
         let numbered = self.ticked.len() > 1;
@@ -809,6 +899,22 @@ impl ClickUp {
                                     ))
                                     .color(p.text),
                                 );
+                                // on a project's Tasks page: that project, one click
+                                if let Some(here) = self.project.clone() {
+                                    let name = repos
+                                        .iter()
+                                        .find(|(r, _)| crate::shell::model::same(r, &here))
+                                        .map(|(_, n)| n.clone())
+                                        .unwrap_or_else(|| here.display().to_string());
+                                    if theme::primary_button(ui, &format!("Use {name}"), true)
+                                        .on_hover_text("Link this list to the project whose Tasks page this is")
+                                        .clicked()
+                                    {
+                                        let whole = self.bar.whole_space;
+                                        self.map_repo(t, here, whole);
+                                    }
+                                    ui.label(RichText::new("or").color(p.faint));
+                                }
                                 egui::ComboBox::from_id_salt("cu_map_repo")
                                     .selected_text("Pick a project…")
                                     .width(170.0)

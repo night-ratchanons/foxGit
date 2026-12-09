@@ -2016,7 +2016,7 @@ impl FoxGitApp {
                 });
                 ui.label(
                     RichText::new(match src {
-                        Source::ClickUp => "ClickUp tasks in the Lists linked to this project (Settings → Integrations → ClickUp)",
+                        Source::ClickUp => "ClickUp tasks of Lists linked to this project, and of Lists not linked to any project yet (Settings → Integrations → ClickUp)",
                         Source::GitHub => "GitHub issues and pull requests of this repository assigned to you",
                         Source::Linear => "Linear issues assigned to you",
                     })
@@ -2160,6 +2160,8 @@ impl FoxGitApp {
             "tasks" => {
                 only(self, Group::Tasks);
                 self.navui.tasks.source = Some(crate::home::tasks::Source::ClickUp);
+                // "Bugs" not linked to a project yet: its tasks show with "Link here"
+                self.clickup.cfg.lists.retain(|l| l.list_id != "l2");
                 self.go(Place::Project(i, Item::Tasks), ctx);
             }
             "home" => self.go(Place::Home(HomeItem::Overview), ctx),

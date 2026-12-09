@@ -201,6 +201,15 @@ pub struct SpaceRepo {
     pub repo: PathBuf,
 }
 
+/// A task's List on a project's Tasks page: linked to this project, to another one, or to none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Here,
+    Elsewhere,
+    /// Not linked yet: shown on every project's page (the first start asks, or "Link here").
+    Unlinked,
+}
+
 /// Everything ClickUp remembers (the token itself lives in the keychain).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -247,6 +256,15 @@ impl Config {
                     .find(|s| !space_id.is_empty() && s.space_id == space_id)
                     .map(|s| &s.repo)
             })
+    }
+
+    /// Where a task of this list / space stands for a project's Tasks page.
+    pub fn scope(&self, list_id: &str, space_id: &str, project: &std::path::Path) -> Scope {
+        match self.repo_for(list_id, space_id) {
+            Some(r) if crate::shell::model::same(r, project) => Scope::Here,
+            Some(_) => Scope::Elsewhere,
+            None => Scope::Unlinked,
+        }
     }
 
     pub fn set_list_repo(&mut self, m: ListRepo) {

@@ -752,3 +752,28 @@ fn clickup_live() {
     }
     assert!(get("pk_nope", "/user").unwrap_err().contains("rejected"));
 }
+
+#[test]
+fn a_projects_page_shows_its_lists_and_unlinked_ones() {
+    use crate::clickup::Scope;
+    let mut c = Config::default();
+    let here = std::path::PathBuf::from("/w/askmepagev3");
+    let other = std::path::PathBuf::from("/w/shop");
+    c.set_list_repo(ListRepo {
+        list_id: "l-here".into(),
+        repo: here.clone(),
+        ..Default::default()
+    });
+    c.set_list_repo(ListRepo {
+        list_id: "l-other".into(),
+        repo: other.clone(),
+        ..Default::default()
+    });
+    assert_eq!(c.scope("l-here", "", &here), Scope::Here);
+    assert_eq!(c.scope("l-other", "", &here), Scope::Elsewhere);
+    assert_eq!(
+        c.scope("l-new", "s1", &here),
+        Scope::Unlinked,
+        "never linked: shown, can be linked"
+    );
+}
