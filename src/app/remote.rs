@@ -120,6 +120,12 @@ impl FoxGitApp {
         use crate::clickup::Event;
         for e in events {
             match e {
+                // a task's chip: the chat working on it
+                Event::OpenChat { repo, chat } => {
+                    if let Some(ctx) = crate::instance::CTX.get().cloned() {
+                        self.go_chat(&repo, chat, &ctx);
+                    }
+                }
                 Event::AskAgent {
                     repo,
                     prompt,
@@ -209,6 +215,9 @@ impl FoxGitApp {
                 self.clickup.on_chat_event(e);
             }
         }
+        // which tasks agent chats are working on (rows say so; they can't be ticked twice)
+        let busy = self.agents.clickup_activity();
+        self.clickup.set_in_chat(busy);
         let events = self.clickup.take_events();
         if !events.is_empty() {
             self.apply_clickup_events(events);

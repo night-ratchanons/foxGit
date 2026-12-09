@@ -13,7 +13,7 @@
 use super::{AgentKind, Agents, Line, NewTask, Role, StartMode, Task};
 use crate::clickup::work::PrChoice;
 use crate::clickup::work::{self, LinkState};
-use crate::clickup::{ChatEvent, Link, Prepared};
+use crate::clickup::{ChatEvent, ChatState, InChat, Link, Prepared};
 use std::path::{Path, PathBuf};
 
 /// Ticked ClickUp tasks to start in one repository.
@@ -338,9 +338,128 @@ impl Agents {
     }
 }
 
+/// What a chat (its overview `group`) is doing with its task `i` of `n` (`cur` = the task its
+/// latest tagged message is about); None = nothing to show (the chat is merged). Pure.
+pub fn chat_state(
+    state: LinkState,
+    i: usize,
+    n: usize,
+    cur: Option<usize>,
+    group: super::overview::Group,
+) -> Option<ChatState> {
+    use super::overview::Group as G;
+    if group == G::Done {
+        return None;
+    }
+    let is_cur = cur == Some(i);
+    Some(match state {
+        _ if is_cur && group == G::Working => ChatState::Working,
+        // the first message is still on its way (the copy is being made)
+        LinkState::Waiting if group == G::Working && cur.is_none() && i == 0 => ChatState::Working,
+        LinkState::Waiting => ChatState::Queued(i + 1, n),
+        LinkState::Working => match group {
+            G::Working => ChatState::Working,
+            G::Ready => ChatState::Review,
+            _ => ChatState::NeedsYou,
+        },
+        LinkState::Failed => ChatState::NeedsYou,
+        LinkState::Done => match group {
+            G::Ready => ChatState::Review,
+            G::NeedsYou if is_cur => ChatState::NeedsYou,
+            _ => ChatState::Done,
+        },
+    })
+}
+
+impl Agents {
+    /// ClickUp task id → the chat working on it and how far it is (chats not merged or
+    /// discarded). The ClickUp page shows it on the task's row and won't hand the task out twice.
+    pub fn clickup_activity(&self) -> std::collections::HashMap<String, InChat> {
+        let mut out = std::collections::HashMap::new();
+        if !self.tasks.iter().any(|t| !t.x.links.is_empty()) {
+            return out;
+        }
+        let groups: std::collections::HashMap<u64, super::overview::Group> = self
+            .workspaces()
+            .into_iter()
+            .map(|w| (w.id, w.group))
+            .collect();
+        for t in self.tasks.iter().filter(|t| !t.x.links.is_empty()) {
+            let Some(group) = groups.get(&t.id).copied() else {
+                continue;
+            };
+            let cur = current(&t.log, &t.x.links);
+            let n = t.x.links.len();
+            for (i, l) in t.x.links.iter().enumerate() {
+                if let Some(state) = chat_state(l.state, i, n, cur, group) {
+                    out.insert(
+                        l.id.clone(),
+                        InChat {
+                            repo: t.repo.clone(),
+                            chat: t.id,
+                            title: t.title.clone(),
+                            state,
+                        },
+                    );
+                }
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_in_a_chat_shows_how_far_it_is() {
+        use crate::agents::overview::Group as G;
+        use LinkState::*;
+        // one by one, 3 tasks: the second one works, the third waits, the first is done
+        assert_eq!(
+            chat_state(Done, 0, 3, Some(1), G::Working),
+            Some(ChatState::Done)
+        );
+        assert_eq!(
+            chat_state(Working, 1, 3, Some(1), G::Working),
+            Some(ChatState::Working)
+        );
+        assert_eq!(
+            chat_state(Waiting, 2, 3, Some(1), G::Working),
+            Some(ChatState::Queued(3, 3))
+        );
+        // the copy is still being made: the first task counts as working already
+        assert_eq!(
+            chat_state(Waiting, 0, 2, None, G::Working),
+            Some(ChatState::Working)
+        );
+        assert_eq!(
+            chat_state(Waiting, 1, 2, None, G::Working),
+            Some(ChatState::Queued(2, 2))
+        );
+        // the chat stopped / asks / failed on it
+        assert_eq!(
+            chat_state(Working, 0, 1, Some(0), G::NeedsYou),
+            Some(ChatState::NeedsYou)
+        );
+        assert_eq!(
+            chat_state(Failed, 0, 1, Some(0), G::Idle),
+            Some(ChatState::NeedsYou)
+        );
+        // finished with changes → review; answered → your turn
+        assert_eq!(
+            chat_state(Done, 0, 1, Some(0), G::Ready),
+            Some(ChatState::Review)
+        );
+        assert_eq!(
+            chat_state(Done, 0, 1, Some(0), G::NeedsYou),
+            Some(ChatState::NeedsYou)
+        );
+        // merged: nothing to show (the task can be handed out again)
+        assert_eq!(chat_state(Done, 0, 1, Some(0), G::Done), None);
+        assert_eq!(chat_state(Waiting, 1, 2, Some(0), G::Done), None);
+    }
 
     fn line(role: Role, text: &str) -> Line {
         Line::new(role, text.into())

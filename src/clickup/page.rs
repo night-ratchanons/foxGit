@@ -202,9 +202,19 @@ impl ClickUp {
                     for t in &shown[range] {
                         let order = self.ticked.iter().position(|x| x == &t.id).map(|i| i + 1);
                         let id = ui.scope_id().with(("cu_home_row", t.id.as_str()));
-                        let (row, check) = listview::compact_row(ui, t, order, numbered, id);
-                        if check.clicked() {
-                            toggle = Some(t.id.clone());
+                        let busy = self.in_chat.get(&t.id).cloned();
+                        let (row, check, chip) =
+                            listview::compact_row(ui, t, order, numbered, busy.as_ref(), id);
+                        if let (Some(c), Some(b)) = (chip.filter(|r| r.clicked()), &busy) {
+                            let _ = c;
+                            self.events.push(Event::OpenChat {
+                                repo: b.repo.clone(),
+                                chat: b.chat,
+                            });
+                        } else if check.clicked() {
+                            if busy.is_none() {
+                                toggle = Some(t.id.clone());
+                            }
                         } else if row.clicked() {
                             if !self.details.contains_key(&t.id) && !self.demo {
                                 self.load_detail(&t.id);
@@ -386,6 +396,8 @@ impl ClickUp {
             Some(i) => {
                 self.ticked.remove(i);
             }
+            // a task an agent already works on can't be handed out twice
+            None if self.in_chat.contains_key(id) => {}
             None => self.ticked.push(id.to_string()),
         }
     }
@@ -546,7 +558,11 @@ impl ClickUp {
         ui.horizontal(|ui| {
             let visible = self.visible();
             let n_vis = visible.len();
-            let all_on = n_vis > 0 && visible.iter().all(|t| self.ticked.contains(&t.id));
+            let free: Vec<&Task> = visible
+                .iter()
+                .filter(|t| !self.in_chat.contains_key(&t.id))
+                .collect();
+            let all_on = !free.is_empty() && free.iter().all(|t| self.ticked.contains(&t.id));
             let some_on = visible.iter().any(|t| self.ticked.contains(&t.id));
             let (rect, r) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::click());
             paint_check(
@@ -569,7 +585,7 @@ impl ClickUp {
                         .retain(|id| !visible.iter().any(|t| &t.id == id));
                 } else {
                     for t in &visible {
-                        if !self.ticked.contains(&t.id) {
+                        if !self.ticked.contains(&t.id) && !self.in_chat.contains_key(&t.id) {
                             self.ticked.push(t.id.clone());
                         }
                     }
@@ -729,6 +745,7 @@ impl ClickUp {
                                 let (g, t) = (&groups[group], &shown[task]);
                                 let order =
                                     self.ticked.iter().position(|x| x == &t.id).map(|i| i + 1);
+                                let busy = self.in_chat.get(&t.id).cloned();
                                 let look = listview::RowLook {
                                     cols,
                                     key_w,
@@ -737,11 +754,21 @@ impl ClickUp {
                                     order,
                                     numbered,
                                     depth,
+                                    busy: busy.as_ref(),
                                 };
                                 let id = ui.scope_id().with(("cu_task", &g.key, t.id.as_str()));
-                                let (row, check) = listview::task_row(ui, t, &look, id);
-                                if check.clicked() {
-                                    toggle = Some(t.id.clone());
+                                let (row, check, chip) = listview::task_row(ui, t, &look, id);
+                                if chip.is_some_and(|r| r.clicked()) {
+                                    if let Some(b) = &busy {
+                                        self.events.push(Event::OpenChat {
+                                            repo: b.repo.clone(),
+                                            chat: b.chat,
+                                        });
+                                    }
+                                } else if check.clicked() {
+                                    if busy.is_none() {
+                                        toggle = Some(t.id.clone());
+                                    }
                                 } else if row.clicked() {
                                     open = Some(t.id.clone());
                                 }
@@ -761,6 +788,7 @@ impl ClickUp {
                 .rows
                 .iter()
                 .map(|(i, _)| shown[*i].id.clone())
+                .filter(|id| !self.in_chat.contains_key(id))
                 .collect();
             if ids.iter().all(|id| self.ticked.contains(id)) {
                 self.ticked.retain(|id| !ids.contains(id));
@@ -1608,9 +1636,47 @@ impl ClickUp {
                 .or_else(|| repos.first().map(|(p, _)| p.clone()));
             self.repo_for_task = Some(t.id.clone());
         }
+        // already in a chat: say so, and open that chat instead of starting another
+        let busy = self.in_chat_of(&t.id).cloned();
+        if let Some(b) = &busy {
+            let c = listview::chat_color(b.state, p);
+            egui::Frame::new()
+                .fill(theme::alpha(c, 0.10))
+                .stroke(egui::Stroke::new(1.0, theme::alpha(c, 0.35)))
+                .corner_radius(10.0)
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(theme::weighted_job(
+                            &format!("● {}", b.state.label()),
+                            13.0,
+                            theme::SEMIBOLD,
+                            c,
+                        ));
+                        ui.label(
+                            RichText::new(format!(
+                                "— an agent has this task in the chat “{}”",
+                                b.title
+                            ))
+                            .color(p.text),
+                        );
+                        if ui
+                            .button("Open the chat")
+                            .on_hover_text("Go to the chat working on this task")
+                            .clicked()
+                        {
+                            self.events.push(Event::OpenChat {
+                                repo: b.repo.clone(),
+                                chat: b.chat,
+                            });
+                        }
+                    });
+                });
+            ui.add_space(8.0);
+        }
         ui.horizontal_wrapped(|ui| {
             let ask = ui.add_enabled(
-                self.repo.is_some(),
+                self.repo.is_some() && busy.is_none(),
                 egui::Button::new(RichText::new("✨ Ask an agent").strong().color(p.on_accent))
                     .fill(p.accent)
                     .stroke(egui::Stroke::NONE)
@@ -1621,7 +1687,11 @@ impl ClickUp {
                     "A new agent chat with this task as its first message, on the branch {}",
                     work::branch_for(t)
                 ))
-                .on_disabled_hover_text("Open the project first")
+                .on_disabled_hover_text(if busy.is_some() {
+                    "An agent already has this task — open its chat above"
+                } else {
+                    "Open the project first"
+                })
                 .clicked()
             {
                 if let Some(repo) = self.repo.clone() {
@@ -1672,8 +1742,12 @@ impl ClickUp {
                 });
             let on = self.ticked.contains(&t.id);
             if ui
-                .selectable_label(on, if on { "✔ Ticked" } else { "Tick" })
+                .add_enabled(
+                    busy.is_none(),
+                    egui::Button::selectable(on, if on { "✔ Ticked" } else { "Tick" }),
+                )
                 .on_hover_text("Tick it to start it with other tasks (one by one / side by side)")
+                .on_disabled_hover_text("An agent already has this task")
                 .clicked()
             {
                 self.toggle(&t.id);
@@ -2227,6 +2301,27 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
     }
     match arg {
         "detail" => c.selected = Some(first.id),
+        // three tasks an agent already has: working, queued, ready for review
+        "busy" | "busydetail" => {
+            let repo = repos.first().map(|(p, _)| p.clone()).unwrap_or_default();
+            let chat = |state| InChat {
+                repo: repo.clone(),
+                chat: 1,
+                title: "ClickUp: 3 tasks (#86c1a2b3e …)".into(),
+                state,
+            };
+            c.in_chat
+                .insert("86c1a2b3e".into(), chat(ChatState::Working));
+            c.in_chat
+                .insert("86c1a2b3d".into(), chat(ChatState::Queued(2, 3)));
+            c.in_chat
+                .insert("86c1a2b3f".into(), chat(ChatState::Review));
+            if arg == "busydetail" {
+                // the task that has a made-up detail
+                c.in_chat.insert(first.id.clone(), chat(ChatState::Working));
+                c.selected = Some(first.id.clone());
+            }
+        }
         "start" => {
             c.ticked = vec!["86c1a2b3e".into(), "86c1a2b3d".into(), "86c1a2b3f".into()];
             // Sprint 12 → the first project; Bugs isn't mapped yet: FoxLayers asks

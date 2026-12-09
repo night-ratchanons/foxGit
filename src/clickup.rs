@@ -1344,6 +1344,8 @@ pub enum Event {
         branch: String,
         link: Link,
     },
+    /// Open the agent chat that works on a task (its row's chip, the task page's banner).
+    OpenChat { repo: PathBuf, chat: u64 },
     /// Start ticked tasks now: one chat with steps, or a chat per task (all in `repo`).
     Start {
         repo: PathBuf,
@@ -1356,6 +1358,44 @@ pub enum Event {
         /// Open a pull request when done (one by one: after the last step; else per chat).
         pr: Option<work::PrChoice>,
     },
+}
+
+/// An agent chat that has a task (`Agents::clickup_activity`): what the task's row shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InChat {
+    pub repo: PathBuf,
+    pub chat: u64,
+    /// The chat's title.
+    pub title: String,
+    pub state: ChatState,
+}
+
+/// What a chat is doing with one of its tasks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatState {
+    /// Its turn is running.
+    Working,
+    /// Waiting for its turn in a one-by-one chat: (its place, of how many).
+    Queued(usize, usize),
+    /// The chat waits for you (a question, an error, it stopped).
+    NeedsYou,
+    /// Finished with changes: review, merge or open a pull request.
+    Review,
+    /// Its turn went well; the chat goes on with others or waits to be merged.
+    Done,
+}
+
+impl ChatState {
+    /// The row's chip.
+    pub fn label(self) -> String {
+        match self {
+            ChatState::Working => "Agent working".into(),
+            ChatState::Queued(i, n) => format!("Queued · {i} of {n}"),
+            ChatState::NeedsYou => "Needs you".into(),
+            ChatState::Review => "Ready for review".into(),
+            ChatState::Done => "Done in chat".into(),
+        }
+    }
 }
 
 /// What an agent chat linked to ClickUp tasks reports (from `agents::tasklinks`).
@@ -1486,6 +1526,9 @@ pub struct ClickUp {
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     ctx: Option<egui::Context>,
+    /// Tasks agent chats are working on (`Agents::clickup_activity`, set every frame through
+    /// `set_in_chat`): their rows say so and they can't be ticked again.
+    in_chat: HashMap<String, InChat>,
     /// Dev only: made-up data, no network.
     demo: bool,
     /// Dev only: Settings scrolls to the ClickUp section once.
@@ -1513,6 +1556,7 @@ impl Default for ClickUp {
             ticked: Vec::new(),
             selected: None,
             parked: HashMap::new(),
+            in_chat: HashMap::new(),
             folds: HashMap::new(),
             bar: Bar::default(),
             preparing: None,
@@ -1898,6 +1942,26 @@ impl ClickUp {
     }
 
     // ------------------------------------------------------------------ starting chats
+
+    // ------------------------------------------------------------------ tasks in chats
+
+    /// Every frame: the tasks agent chats are working on. Tasks ticked before they went to a
+    /// chat (from another page) are unticked. Demos keep their made-up ones.
+    pub fn set_in_chat(&mut self, map: HashMap<String, InChat>) {
+        if self.demo {
+            return;
+        }
+        self.in_chat = map;
+        if !self.in_chat.is_empty() {
+            let busy = &self.in_chat;
+            self.ticked.retain(|id| !busy.contains_key(id));
+        }
+    }
+
+    /// The chat working on task `id`, if any.
+    pub fn in_chat_of(&self, id: &str) -> Option<&InChat> {
+        self.in_chat.get(id)
+    }
 
     // ------------------------------------------------------------------ the start bar's choices
 

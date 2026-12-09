@@ -6,6 +6,11 @@ into the GitHub Release notes.
 ## [Unreleased]
 
 ### New
+- **ClickUp: tasks an agent already has say so.** A task in an agent chat shows where it is on
+  its row — **● Agent working** (turning), **Queued · 2 of 3** (one by one), **Needs you**,
+  **Ready for review** — instead of its checkbox, so it can't be ticked and started twice; click
+  the chip to open the chat. Its task page says which chat has it, with **Open the chat**, and
+  Ask an agent / Tick are off until the chat is merged or discarded.
 - **FoxGit is now FoxLayers.** A new name and a new icon — the fox resting on stacked layers,
   on the deep green of the new look. The app is `FoxLayers.app` (Windows: FoxLayers, Linux:
   `foxlayers`), the command-line tool is `foxlayers` (Settings → Command-line tool links `foxgit`

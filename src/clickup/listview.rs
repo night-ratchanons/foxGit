@@ -11,7 +11,7 @@
 //! The painters take their colours from `theme::pal`; ClickUp's own colours (statuses, tags,
 //! people) fill pills with a text colour that reads on them (`on_fill`).
 
-use super::{Assignee, Status, Tag, Task};
+use super::{Assignee, ChatState, InChat, Status, Tag, Task};
 use crate::theme::{self, Palette};
 use eframe::egui;
 use egui::{pos2, vec2, Align2, Color32, FontId, Galley, Rect, Sense, Stroke};
@@ -1018,6 +1018,8 @@ pub struct RowLook<'a> {
     /// Show tick numbers (more than one ticked).
     pub numbered: bool,
     pub depth: u8,
+    /// The agent chat working on it (a chip after the name, no checkbox).
+    pub busy: Option<&'a InChat>,
 }
 
 /// One task of the list: the row's response (click = open) and its checkbox's (tick).
@@ -1026,7 +1028,7 @@ pub fn task_row(
     t: &Task,
     look: &RowLook,
     id: egui::Id,
-) -> (egui::Response, egui::Response) {
+) -> (egui::Response, egui::Response, Option<egui::Response>) {
     let p = theme::pal(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
     let row = ui.interact(rect, id.with("row"), Sense::click());
@@ -1035,16 +1037,107 @@ pub fn task_row(
         id.with("check"),
         Sense::click(),
     );
+    let mut chip_rect = None;
     if ui.is_rect_visible(rect) {
-        paint_task(ui, rect, t, look, row.hovered() || check.hovered(), p);
+        chip_rect = paint_task(ui, rect, t, look, row.hovered() || check.hovered(), p);
     }
+    let chip = match (chip_rect, look.busy) {
+        (Some(r), Some(c)) => Some(
+            ui.interact(r, id.with("chip"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("In the chat “{}” — click to open it", c.title)),
+        ),
+        _ => None,
+    };
     let row = row.on_hover_text(hover_text(t));
-    let check = check.on_hover_text(if look.order.is_some() {
-        "Untick"
-    } else {
-        "Tick it for the agent"
+    let check = check.on_hover_text(match look.busy {
+        Some(c) => format!(
+            "Already in the chat “{}” ({}) — open it instead of starting it again",
+            c.title,
+            c.state.label().to_lowercase()
+        ),
+        None if look.order.is_some() => "Untick".into(),
+        None => "Tick it for the agent".into(),
     });
-    (row, check)
+    (row, check, chip)
+}
+
+/// The colour of a task's chat chip.
+pub fn chat_color(s: ChatState, p: &Palette) -> Color32 {
+    match s {
+        ChatState::Working => p.blue,
+        ChatState::Queued(..) => p.subtext,
+        ChatState::NeedsYou => p.yellow,
+        ChatState::Review => p.green,
+        ChatState::Done => p.faint,
+    }
+}
+
+fn chat_chip_galley(painter: &egui::Painter, c: &InChat, p: &Palette) -> Arc<Galley> {
+    let mut job = theme::weighted_job(
+        &c.state.label(),
+        11.0,
+        theme::SEMIBOLD,
+        chat_color(c.state, p),
+    );
+    job.wrap.max_rows = 1;
+    painter.layout_job(job)
+}
+
+/// Width of [`paint_chat_chip`] for `c`.
+fn chat_chip_width(painter: &egui::Painter, c: &InChat, p: &Palette) -> f32 {
+    chat_chip_galley(painter, c, p).size().x + 26.0
+}
+
+/// "● Agent working" as a tinted chip from `x` (left), centred on `cy`; returns its rect.
+fn paint_chat_chip(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    x: f32,
+    cy: f32,
+    c: &InChat,
+    p: &Palette,
+) -> Rect {
+    let color = chat_color(c.state, p);
+    let g = chat_chip_galley(painter, c, p);
+    let r = Rect::from_min_size(pos2(x, cy - 10.0), vec2(g.size().x + 26.0, 20.0));
+    painter.rect_filled(r, 10.0, theme::alpha(color, 0.14));
+    paint_chat_mark(ui, painter, pos2(r.left() + 10.0, cy), c.state, 3.5, p);
+    painter.galley(pos2(r.left() + 18.0, cy - g.size().y / 2.0), g, color);
+    r
+}
+
+/// The chat's state as a dot (a turning arc while it works).
+fn paint_chat_mark(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    c: egui::Pos2,
+    s: ChatState,
+    r: f32,
+    p: &Palette,
+) {
+    let color = chat_color(s, p);
+    match s {
+        ChatState::Working => {
+            painter.circle_stroke(c, r + 0.5, Stroke::new(1.6, theme::alpha(color, 0.3)));
+            let t = ui.input(|i| i.time) as f32 * 5.0;
+            let pts: Vec<egui::Pos2> = (0..=8)
+                .map(|k| {
+                    let a = t + k as f32 / 8.0 * std::f32::consts::FRAC_PI_2 * 1.3;
+                    c + vec2(a.cos(), a.sin()) * (r + 0.5)
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts, Stroke::new(1.6, color)));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(60));
+        }
+        ChatState::Queued(..) => {
+            painter.circle_stroke(c, r, Stroke::new(1.4, color));
+        }
+        _ => {
+            painter.circle_filled(c, r, color);
+        }
+    }
 }
 
 fn hover_text(t: &Task) -> String {
@@ -1063,7 +1156,14 @@ fn hover_text(t: &Task) -> String {
     s
 }
 
-fn paint_task(ui: &egui::Ui, rect: Rect, t: &Task, look: &RowLook, hovered: bool, p: &Palette) {
+fn paint_task(
+    ui: &egui::Ui,
+    rect: Rect,
+    t: &Task,
+    look: &RowLook,
+    hovered: bool,
+    p: &Palette,
+) -> Option<Rect> {
     let ticked = look.order.is_some();
     let bg = if hovered {
         p.hover
@@ -1082,14 +1182,18 @@ fn paint_task(ui: &egui::Ui, rect: Rect, t: &Task, look: &RowLook, hovered: bool
         Stroke::new(1.0, p.border),
     );
     let cy = rect.center().y;
-    paint_check(
-        &painter,
-        pos2(rect.left() + 17.0, cy),
-        ticked,
-        false,
-        look.order.filter(|_| look.numbered),
-        p,
-    );
+    match look.busy {
+        // in a chat: its state instead of a box (it can't be ticked again)
+        Some(c) => paint_chat_mark(ui, &painter, pos2(rect.left() + 17.0, cy), c.state, 5.0, p),
+        None => paint_check(
+            &painter,
+            pos2(rect.left() + 17.0, cy),
+            ticked,
+            false,
+            look.order.filter(|_| look.numbered),
+            p,
+        ),
+    }
     let depth = look.depth.min(MAX_DEPTH);
     let mut x = rect.left() + CHECK_W + depth as f32 * INDENT;
     if depth > 0 {
@@ -1134,6 +1238,10 @@ fn paint_task(ui: &egui::Ui, rect: Rect, t: &Task, look: &RowLook, hovered: bool
     if look.subtasks > 0 {
         extras += 34.0;
     }
+    let chip_w = look.busy.map_or(0.0, |c| chat_chip_width(&painter, c, p));
+    if chip_w > 0.0 {
+        extras += chip_w + gap;
+    }
     let avail = name_right - name_left;
     let name_max = if extras > 0.0 {
         (avail - extras - 4.0).max(avail * 0.55)
@@ -1150,6 +1258,13 @@ fn paint_task(ui: &egui::Ui, rect: Rect, t: &Task, look: &RowLook, hovered: bool
     let nw = g.size().x;
     painter.galley(pos2(name_left, cy - g.size().y / 2.0), g, p.text_strong);
     let mut ex = name_left + nw + 10.0;
+    let mut chip = None;
+    if let Some(c) = look.busy {
+        if ex + chip_w <= name_right + 4.0 {
+            chip = Some(paint_chat_chip(ui, &painter, ex, cy, c, p));
+            ex += chip_w + gap;
+        }
+    }
     for tg in &shown_tags {
         let w = tag_width(&painter, tg);
         if ex + w > name_right {
@@ -1236,6 +1351,7 @@ fn paint_task(ui: &egui::Ui, rect: Rect, t: &Task, look: &RowLook, hovered: bool
         let g = one_line(&painter, &t.list.name, small, p.faint, look.cols.list - 8.0);
         painter.galley(pos2(xs.list + 4.0, cy - g.size().y / 2.0), g, p.faint);
     }
+    chip
 }
 
 /// Home's compact row: checkbox · status ring · name … avatars · due.
@@ -1244,8 +1360,9 @@ pub fn compact_row(
     t: &Task,
     order: Option<usize>,
     numbered: bool,
+    busy: Option<&InChat>,
     id: egui::Id,
-) -> (egui::Response, egui::Response) {
+) -> (egui::Response, egui::Response, Option<egui::Response>) {
     let p = theme::pal(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), COMPACT_H), Sense::hover());
     let row = ui.interact(rect, id.with("row"), Sense::click());
@@ -1254,6 +1371,7 @@ pub fn compact_row(
         id.with("check"),
         Sense::click(),
     );
+    let mut chip_rect = None;
     if ui.is_rect_visible(rect) {
         let hovered = row.hovered() || check.hovered();
         let bg = if hovered { p.hover } else { p.raised };
@@ -1264,16 +1382,24 @@ pub fn compact_row(
             painter.rect_filled(rect, 6.0, theme::alpha(p.accent, 0.10));
         }
         let cy = rect.center().y;
-        paint_check(
-            &painter,
-            pos2(rect.left() + 12.0, cy),
-            order.is_some(),
-            false,
-            order.filter(|_| numbered),
-            p,
-        );
+        match busy {
+            Some(c) => paint_chat_mark(ui, &painter, pos2(rect.left() + 12.0, cy), c.state, 4.5, p),
+            None => paint_check(
+                &painter,
+                pos2(rect.left() + 12.0, cy),
+                order.is_some(),
+                false,
+                order.filter(|_| numbered),
+                p,
+            ),
+        }
         paint_status_icon(&painter, pos2(rect.left() + 34.0, cy), &t.status, p);
         let mut x = rect.right() - 6.0;
+        if let Some(c) = busy {
+            let w = chat_chip_width(&painter, c, p);
+            chip_rect = Some(paint_chat_chip(ui, &painter, x - w, cy, c, p));
+            x -= w + 8.0;
+        }
         if let Some((text, due)) = t.due.and_then(due_of) {
             let open = !t.status.finished();
             let c = match due {
@@ -1306,11 +1432,27 @@ pub fn compact_row(
         );
         painter.galley(pos2(left, cy - g.size().y / 2.0), g, p.text);
     }
-    let row = row.on_hover_text(format!(
-        "{}\nClick for the task · tick the box to hand it to an agent",
-        hover_text(t)
-    ));
-    (row, check)
+    let row = row.on_hover_text(match busy {
+        Some(c) => format!(
+            "{}\nAlready in the chat “{}” ({})",
+            hover_text(t),
+            c.title,
+            c.state.label().to_lowercase()
+        ),
+        None => format!(
+            "{}\nClick for the task · tick the box to hand it to an agent",
+            hover_text(t)
+        ),
+    });
+    let chip = match (chip_rect, busy) {
+        (Some(r), Some(c)) => Some(
+            ui.interact(r, id.with("chip"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("In the chat “{}” — click to open it", c.title)),
+        ),
+        _ => None,
+    };
+    (row, check, chip)
 }
 
 // ---------------------------------------------------------------------------
