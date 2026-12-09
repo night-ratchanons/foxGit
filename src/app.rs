@@ -4121,7 +4121,8 @@ impl FoxGitApp {
                 // the page's name and the git actions above it (the git sidebar is the menu's
                 // Git group now)
                 egui::Panel::top("sc_toolbar")
-                    .frame(theme::panel(p.base, 10, 6))
+                    .show_separator_line(false)
+                    .frame(theme::panel(p.base, 28, 4))
                     .show(ui, |ui| self.sc_toolbar(ui, actions));
             }
             View::Agents => {}
@@ -4727,19 +4728,6 @@ fn open_licenses(ctx: &egui::Context) {
             }
         }
     }
-}
-
-/// Thin vertical divider between toolbar groups.
-fn toolbar_divider(ui: &mut egui::Ui) {
-    let p = theme::pal(ui);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(13.0, 30.0), egui::Sense::hover());
-    ui.painter().line_segment(
-        [
-            egui::pos2(rect.center().x, rect.top() + 7.0),
-            egui::pos2(rect.center().x, rect.bottom() - 7.0),
-        ],
-        egui::Stroke::new(1.0, p.border_strong),
-    );
 }
 
 pub fn push_dialog_for(tab: &RepoTab) -> Dialog {

@@ -7,9 +7,7 @@
 //! folded to icons in narrow windows); and level 3's own pages: the Changes / History toolbar,
 //! Code → Files, a project's Tasks.
 
-use super::{
-    push_dialog_for, toolbar_divider, update_button_text, Action, Dialog, FoxGitApp, View,
-};
+use super::{push_dialog_for, update_button_text, Action, Dialog, FoxGitApp, View};
 use crate::agents::overview::{Group as ChatGroup, Ws};
 use crate::git::Op;
 use crate::home::Ci;
@@ -1965,47 +1963,136 @@ impl FoxGitApp {
 
     /// Above Changes / History: the page's name, then Commit / Fetch / Branch / Stash / Git Flow,
     /// ☰ Repository, Refresh and the Git console (icons only when narrow).
+    /// The header of Changes / History: where you are, what's pending, the git actions.
     pub(super) fn sc_toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        use crate::look::{self, Kind};
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        let p = theme::pal(ui);
-        let changes = tab.status.staged.len() + tab.status.unstaged.len();
+        let staged = tab.status.staged.len();
+        let unstaged = tab.status.unstaged.len();
+        let changes = staged + unstaged;
         let view = tab.view;
-        let wide = ui.available_width() > 900.0;
-        let l = |s: &'static str| if wide { s } else { "" };
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(if view == View::History {
-                    "History"
-                } else {
-                    "Changes"
-                })
-                .size(15.0)
-                .strong()
-                .color(p.text_strong),
-            );
-            ui.add_space(12.0);
-            if theme::ghost_button(ui, "✚", l("Commit"), changes, false)
-                .on_hover_text("Stage and commit changes")
+        let (ahead, behind) = tab.head_branch().map_or((0, 0), |b| (b.ahead, b.behind));
+        let branch = if tab.refs.head_detached {
+            "detached HEAD".to_string()
+        } else {
+            tab.refs.head_name.clone().unwrap_or_default()
+        };
+        let overline = format!("Git · {} · {branch}", tab.name);
+        let files = |n: usize| {
+            if n == 1 {
+                "1 file".to_string()
+            } else {
+                format!("{n} files")
+            }
+        };
+        let mut lead: Vec<String> = Vec::new();
+        if view == View::History {
+            lead.push(format!("Commits on {branch} and the branches you show"));
+            if changes > 0 {
+                lead.push(format!("{} changed", files(changes)));
+            }
+        } else if changes == 0 {
+            lead.push("Nothing to commit — the working tree is clean".into());
+        } else {
+            lead.push(format!("{} changed", files(changes)));
+            lead.push(if staged == 0 {
+                "nothing staged".into()
+            } else {
+                format!("{staged} staged")
+            });
+        }
+        if ahead > 0 {
+            lead.push(if ahead == 1 {
+                "1 commit to push".into()
+            } else {
+                format!("{ahead} commits to push")
+            });
+        }
+        if behind > 0 {
+            lead.push(format!("{behind} to pull"));
+        }
+        let title = if view == View::History {
+            "History"
+        } else {
+            "Changes"
+        };
+        let wide = ui.available_width() > 980.0;
+        let mut push = Some(push_dialog_for(tab));
+        ui.add_space(14.0);
+        look::page_header(ui, &overline, title, &lead.join(" · "), |ui| {
+            // right to left: the main action first
+            if ahead > 0 {
+                if look::button(
+                    ui,
+                    "up",
+                    &format!("Push {ahead}"),
+                    Kind::Primary,
+                    false,
+                    true,
+                )
+                .on_hover_text("Push your commits")
                 .clicked()
-            {
-                if let Some(t) = self.tabs.get_mut(self.active) {
-                    t.view = View::FileStatus;
+                {
+                    if let Some(d) = push.take() {
+                        actions.push(Action::Dialog(d));
+                    }
+                }
+            } else if behind > 0 {
+                if look::button(
+                    ui,
+                    "down",
+                    &format!("Pull {behind}"),
+                    Kind::Primary,
+                    false,
+                    true,
+                )
+                .on_hover_text("Pull from the tracked branch")
+                .clicked()
+                {
+                    actions.push(Action::Dialog(Dialog::Pull { rebase: false }));
+                }
+            } else if view == View::History && changes > 0 {
+                if look::button(
+                    ui,
+                    "changes",
+                    &format!("Commit {changes}"),
+                    Kind::Primary,
+                    false,
+                    true,
+                )
+                .on_hover_text("Stage and commit your changes")
+                .clicked()
+                {
+                    if let Some(t) = self.tabs.get_mut(self.active) {
+                        t.view = View::FileStatus;
+                    }
                 }
             }
-            if theme::ghost_button(ui, "⟳", l("Fetch"), 0, false)
-                .on_hover_text("Fetch from all remotes")
-                .clicked()
+            if look::button(
+                ui,
+                "stash",
+                if wide { "Stash" } else { "" },
+                Kind::Secondary,
+                false,
+                true,
+            )
+            .on_hover_text("Stash local changes (all, staged only, or the picked files)")
+            .clicked()
             {
-                actions.push(Action::Run(Op::Fetch));
+                actions.push(Action::Wc(crate::wc::WcAction::StashDialog));
             }
-            toolbar_divider(ui);
-            if theme::ghost_button(ui, theme::BRANCH, l("Branch"), 0, false)
-                .on_hover_text("Create a new branch")
-                .clicked()
+            if look::button(
+                ui,
+                "branch",
+                if wide { "Branch" } else { "" },
+                Kind::Secondary,
+                false,
+                true,
+            )
+            .on_hover_text("Create a new branch")
+            .clicked()
             {
                 actions.push(Action::Dialog(Dialog::NewBranch {
                     name: String::new(),
@@ -2014,34 +2101,40 @@ impl FoxGitApp {
                     checkout: true,
                 }));
             }
-            if theme::ghost_button(ui, "📦", l("Stash"), 0, false)
-                .on_hover_text("Stash local changes (all, staged only, or the picked files)")
-                .clicked()
+            if look::button(
+                ui,
+                "refresh",
+                if wide { "Fetch" } else { "" },
+                Kind::Secondary,
+                false,
+                true,
+            )
+            .on_hover_text("Fetch from all remotes")
+            .clicked()
             {
-                actions.push(Action::Wc(crate::wc::WcAction::StashDialog));
+                actions.push(Action::Run(Op::Fetch));
             }
             self.bw_toolbar(ui, actions);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if theme::ghost_button(ui, "📋", l("Log"), 0, self.show_log)
-                    .on_hover_text("Git console: every command FoxGit runs, and your own")
-                    .clicked()
-                {
-                    self.show_log = !self.show_log;
-                }
-                if theme::ghost_button(ui, "↻", l("Refresh"), 0, false)
-                    .on_hover_text("Reload (F5)")
-                    .clicked()
-                {
+            ui.add_space(6.0);
+            if look::button(ui, "term", "", Kind::Secondary, false, true)
+                .on_hover_text("Git console: every command FoxGit runs, and your own")
+                .clicked()
+            {
+                self.show_log = !self.show_log;
+            }
+            let repo_btn = look::button(ui, "dots", "", Kind::Secondary, false, true).on_hover_text(
+                "Repository menu — refresh, undo, worktrees, Git Flow, LFS, .gitignore, auto-fetch …",
+            );
+            egui::Popup::menu(&repo_btn).show(|ui| {
+                if ui.button("Refresh   F5").clicked() {
                     actions.push(Action::Refresh);
+                    ui.close();
                 }
-                let repo_btn = theme::ghost_button(ui, "☰", l("Repository"), 0, false)
-                    .on_hover_text(
-                    "Repository menu — undo, worktrees, Git Flow, LFS, .gitignore, auto-fetch …",
-                );
-                egui::Popup::menu(&repo_btn).show(|ui| self.repo_menu(ui, actions));
+                ui.separator();
+                self.repo_menu(ui, actions)
             });
         });
+        ui.add_space(14.0);
     }
 
     /// Code → Files: the project's own folder as a tree, with a preview of the picked file.

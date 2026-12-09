@@ -40,6 +40,7 @@ mod inbox;
 mod instance;
 mod lfs;
 mod linear;
+mod look;
 mod markdown;
 mod mergecheck;
 mod nav;
