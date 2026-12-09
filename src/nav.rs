@@ -1,0 +1,1262 @@
+//! Project-first navigation, drawn from plain data (`app/chrome.rs` builds the data and applies
+//! what was clicked):
+//!
+//! - level 1 — the project rail (64 pt): ⌂ Home, one rounded square per open project (initials
+//!   in its colour, a white bar on the active one, a yellow badge = chats waiting for you, a
+//!   green dot = its run panel has a live process; drag to reorder), `+`, and at the bottom the
+//!   notifications, Settings and the account (drawn by the app);
+//! - level 2 — the menu (256 pt) of the selected project: a header (square, name, branch chip,
+//!   Pull / Push) and the AI · Git · GitHub · Code · Tasks groups, or Home's entries. The rows
+//!   here are the menu's building blocks; `views::section` / `side_row` draw the git sections in
+//!   the same look.
+
+pub mod board;
+pub mod model;
+
+use crate::agents::overview::Group as ChatGroup;
+use crate::theme::{self, pal};
+use eframe::egui;
+use egui::{pos2, vec2, Color32, FontId, Rect, Response, Sense, Stroke};
+use model::{Summary, Tone};
+
+pub const RAIL_W: f32 = 64.0;
+pub const MENU_W: f32 = 256.0;
+/// The menu folded to icons (narrow windows).
+pub const COMPACT_W: f32 = 52.0;
+const SQ: f32 = 42.0;
+const SQ_GAP: f32 = 10.0;
+/// Menu text size (the mockup's 12.5 px).
+const FONT: f32 = 12.5;
+
+/// Text drawn twice, half a point apart: the fonts have no bold weight.
+pub fn bold_text(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    align: egui::Align2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> Rect {
+    painter.text(pos + vec2(0.45, 0.0), align, text, font.clone(), color);
+    painter.text(pos, align, text, font, color)
+}
+
+/// One line of text cut with "…" to `max_w`.
+pub fn ellipsized(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_w: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_w.max(8.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
+}
+
+/// Colour of a summary tone.
+pub fn tone(p: &theme::Palette, t: Tone) -> Color32 {
+    match t {
+        Tone::Faint => p.faint,
+        Tone::Accent => p.accent_hover,
+        Tone::Yellow => p.yellow,
+        Tone::Green => p.green,
+        Tone::Red => p.red,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Level 1 — the project rail
+// ---------------------------------------------------------------------------
+
+/// One project square.
+pub struct RailProject {
+    pub initials: String,
+    pub color: Color32,
+    /// Chats that need you (yellow badge).
+    pub needs: usize,
+    /// Its run panel has a live process (green dot).
+    pub running: bool,
+    pub active: bool,
+    /// Tooltip: full name + branch.
+    pub tip: String,
+}
+
+pub struct RailData<'a> {
+    pub home_on: bool,
+    /// The Projects pages (open / clone) are showing.
+    pub add_on: bool,
+    pub projects: &'a [RailProject],
+}
+
+/// What the project's right-click menu asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailMenu {
+    Close,
+    Reveal,
+    Editor,
+    TerminalApp,
+    CopyPath,
+}
+
+pub enum RailEvent {
+    Home,
+    Select(usize),
+    Move {
+        from: usize,
+        to: usize,
+    },
+    /// `+`: open a folder / clone (the Projects pages); the response for its popup.
+    Add,
+    Menu(usize, RailMenu),
+}
+
+/// The top part of the rail (Home, projects, `+`). The caller draws the bottom icons.
+pub fn rail_projects(ui: &mut egui::Ui, d: &RailData<'_>) -> Vec<RailEvent> {
+    let p = pal(ui);
+    let mut out = Vec::new();
+    ui.add_space(10.0);
+    // ⌂ Home
+    let r = square_slot(ui);
+    let hover = r.hovered();
+    paint_square(
+        ui,
+        r.rect,
+        SquareLook {
+            fill: if d.home_on || hover {
+                p.surface1
+            } else {
+                p.raised
+            },
+            text: "⌂",
+            text_color: if d.home_on { p.text_strong } else { p.subtext },
+            font: FontId::proportional(18.0),
+            active: d.home_on,
+            hover,
+        },
+    );
+    if r.on_hover_text(format!(
+        "Home — every project at a glance   {}",
+        theme::shortcut("Shift+H")
+    ))
+    .clicked()
+    {
+        out.push(RailEvent::Home);
+    }
+    ui.add_space(SQ_GAP);
+    // separator
+    let (sep, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            pos2(sep.center().x - 14.0, sep.center().y),
+            pos2(sep.center().x + 14.0, sep.center().y),
+        ],
+        Stroke::new(1.0, p.border),
+    );
+    ui.add_space(SQ_GAP);
+    // the projects, draggable
+    let drag_id = egui::Id::unique("nav_rail_drag");
+    let mut dragging: Option<(usize, f32)> = ui.ctx().data(|m| m.get_temp(drag_id));
+    let first_top = ui.cursor().top();
+    let pitch = SQ + SQ_GAP;
+    let n = d.projects.len();
+    let pointer_y = ui.ctx().pointer_interact_pos().map(|p| p.y);
+    let target = match (dragging, pointer_y) {
+        (Some((_, grab)), Some(y)) => Some(model::drop_index(
+            y - grab - first_top + pitch / 2.0,
+            pitch,
+            n,
+        )),
+        _ => None,
+    };
+    let mut dragged_rect = None;
+    for (i, pr) in d.projects.iter().enumerate() {
+        let r = square_slot(ui);
+        let hover = r.hovered();
+        let rect = r.rect;
+        if r.drag_started() {
+            let grab = pointer_y.map_or(SQ / 2.0, |y| y - rect.top());
+            dragging = Some((i, grab));
+            ui.ctx().data_mut(|m| m.insert_temp(drag_id, (i, grab)));
+        }
+        let is_dragged = dragging.is_some_and(|(f, _)| f == i);
+        // shift the others to show where the dragged one lands
+        let shift = match (dragging, target) {
+            (Some((from, _)), Some(to)) if !is_dragged => {
+                if from < i && i <= to {
+                    -pitch
+                } else if to <= i && i < from {
+                    pitch
+                } else {
+                    0.0
+                }
+            }
+            _ => 0.0,
+        };
+        if is_dragged {
+            dragged_rect = Some((pr, rect));
+        } else {
+            paint_project(
+                ui,
+                rect.translate(vec2(0.0, shift)),
+                pr,
+                hover && dragging.is_none(),
+            );
+        }
+        if r.drag_stopped() {
+            if let (Some((from, _)), Some(to)) = (dragging, target) {
+                if from != to {
+                    out.push(RailEvent::Move { from, to });
+                }
+            }
+            ui.ctx().data_mut(|m| m.remove::<(usize, f32)>(drag_id));
+            dragging = None;
+        }
+        let key = if i < 9 {
+            format!("   {}", theme::shortcut(&(i + 1).to_string()))
+        } else {
+            String::new()
+        };
+        let r = r.on_hover_text(format!("{}{key}", pr.tip));
+        if r.clicked() {
+            out.push(RailEvent::Select(i));
+        }
+        r.context_menu(|ui| {
+            let editor = crate::desktop::editor()
+                .map(|e| format!("Open in {}", e.0))
+                .unwrap_or_else(|| "Open in editor".into());
+            for (label, m) in [
+                (editor.as_str(), RailMenu::Editor),
+                ("Open in Terminal app", RailMenu::TerminalApp),
+                ("Show in file manager", RailMenu::Reveal),
+                ("Copy path", RailMenu::CopyPath),
+            ] {
+                if ui.button(label).clicked() {
+                    out.push(RailEvent::Menu(i, m));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui
+                .button(format!("Close project   ({})", theme::shortcut("W")))
+                .clicked()
+            {
+                out.push(RailEvent::Menu(i, RailMenu::Close));
+                ui.close();
+            }
+        });
+        ui.add_space(SQ_GAP);
+    }
+    // the dragged square follows the pointer, on top
+    if let (Some((pr, rect)), Some(y), Some((_, grab))) = (dragged_rect, pointer_y, dragging) {
+        let top = (y - grab).clamp(first_top, first_top + pitch * (n.max(1) - 1) as f32);
+        let r = Rect::from_min_size(pos2(rect.left(), top), rect.size());
+        let layer = egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::unique("nav_rail_drag_layer"),
+        );
+        let painter = ui.ctx().layer_painter(layer);
+        paint_project_with(&painter, ui, r, pr, true);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+    // + open / clone
+    let r = square_slot(ui);
+    let hover = r.hovered();
+    let rect = r.rect;
+    let painter = ui.painter();
+    if hover || d.add_on {
+        painter.rect_filled(rect, 12.0, p.hover);
+    }
+    dashed_rounded_rect(
+        painter,
+        rect.shrink(0.75),
+        12.0,
+        Stroke::new(1.5, if hover { p.accent } else { p.border_strong }),
+    );
+    paint_plus(
+        painter,
+        rect.center(),
+        6.0,
+        if hover { p.text } else { p.subtext },
+    );
+    if d.add_on {
+        paint_active_bar(ui, rect);
+    }
+    if r.on_hover_text("Open a folder or clone a repository")
+        .clicked()
+    {
+        out.push(RailEvent::Add);
+    }
+    out
+}
+
+/// A 42×42 slot centred in the rail.
+fn square_slot(ui: &mut egui::Ui) -> Response {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), SQ), Sense::hover());
+    let rect = Rect::from_center_size(row.center(), vec2(SQ, SQ));
+    ui.interact(rect, ui.next_auto_id(), Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+struct SquareLook<'a> {
+    fill: Color32,
+    text: &'a str,
+    text_color: Color32,
+    font: FontId,
+    active: bool,
+    hover: bool,
+}
+
+fn paint_square(ui: &egui::Ui, rect: Rect, l: SquareLook<'_>) {
+    let painter = ui.painter();
+    paint_square_with(painter, ui, rect, l);
+}
+
+fn paint_square_with(painter: &egui::Painter, ui: &egui::Ui, rect: Rect, l: SquareLook<'_>) {
+    let p = pal(ui);
+    let radius = if l.active || l.hover { 14.0 } else { 12.0 };
+    if l.active {
+        let ring = if p.dark {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 34)
+        } else {
+            theme::alpha(p.text_strong, 0.18)
+        };
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(2.0, ring),
+            egui::StrokeKind::Outside,
+        );
+    }
+    painter.rect_filled(rect, radius, l.fill);
+    if l.text == "✦" {
+        paint_star(painter, rect.center(), 6.5, l.text_color);
+    } else if l.text.chars().all(|c| c.is_alphanumeric()) {
+        bold_text(
+            painter,
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            l.text,
+            l.font,
+            l.text_color,
+        );
+    } else {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            l.text,
+            l.font,
+            l.text_color,
+        );
+    }
+    if l.active {
+        paint_active_bar(ui, rect);
+    }
+}
+
+/// The white bar at the rail's left edge next to the selected square.
+fn paint_active_bar(ui: &egui::Ui, sq: Rect) {
+    let p = pal(ui);
+    let left = ui.max_rect().left();
+    let bar = Rect::from_min_max(
+        pos2(left, sq.top() + 8.0),
+        pos2(left + 4.0, sq.bottom() - 8.0),
+    );
+    let c = if p.dark {
+        Color32::WHITE
+    } else {
+        p.text_strong
+    };
+    ui.painter().rect_filled(
+        bar,
+        egui::CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: 4,
+            se: 4,
+        },
+        c,
+    );
+}
+
+fn paint_project(ui: &egui::Ui, rect: Rect, pr: &RailProject, hover: bool) {
+    paint_project_with(ui.painter(), ui, rect, pr, hover);
+}
+
+fn paint_project_with(
+    painter: &egui::Painter,
+    ui: &egui::Ui,
+    rect: Rect,
+    pr: &RailProject,
+    hover: bool,
+) {
+    let p = pal(ui);
+    let fill = model::square_color(pr.color);
+    paint_square_with(
+        painter,
+        ui,
+        rect,
+        SquareLook {
+            fill: if hover {
+                fill.gamma_multiply(1.12)
+            } else {
+                fill
+            },
+            text: &pr.initials,
+            text_color: Color32::WHITE,
+            font: FontId::proportional(13.0),
+            active: pr.active,
+            hover,
+        },
+    );
+    if pr.running {
+        let c = pos2(rect.right() - 3.0, rect.top() + 3.0);
+        painter.circle_filled(c, 7.0, p.rail);
+        painter.circle_filled(c, 5.0, p.green);
+    }
+    if pr.needs > 0 {
+        let t = if pr.needs > 9 {
+            "9+".to_string()
+        } else {
+            pr.needs.to_string()
+        };
+        let g = painter.layout_no_wrap(t, FontId::proportional(9.5), Color32::from_gray(17));
+        let w = (g.size().x + 10.0).max(16.0);
+        let r = Rect::from_min_max(
+            pos2(rect.right() + 4.0 - w, rect.bottom() + 3.0 - 14.0),
+            pos2(rect.right() + 4.0, rect.bottom() + 3.0),
+        );
+        painter.rect_filled(r.expand(2.0), 9.0, p.rail);
+        painter.rect_filled(r, 7.0, p.yellow);
+        painter.galley(
+            pos2(
+                r.center().x - g.size().x / 2.0,
+                r.center().y - g.size().y / 2.0,
+            ),
+            g,
+            Color32::from_gray(17),
+        );
+    }
+}
+
+/// An icon at the rail's bottom (🔔, ⚙): 16 pt, a count pill when `badge` > 0.
+pub fn rail_icon(ui: &mut egui::Ui, icon: &str, badge: usize, active: bool) -> Response {
+    let p = pal(ui);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    let rect = Rect::from_center_size(row.center(), vec2(36.0, 32.0));
+    let r = ui.interact(rect, ui.next_auto_id(), Sense::click());
+    let painter = ui.painter();
+    if r.hovered() || active {
+        painter.rect_filled(rect, 8.0, p.hover);
+    }
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        icon,
+        FontId::proportional(16.0),
+        if r.hovered() || active {
+            p.text
+        } else {
+            p.subtext
+        },
+    );
+    if badge > 0 {
+        let t = if badge > 99 {
+            "99+".into()
+        } else {
+            badge.to_string()
+        };
+        let w = theme::pill_width(painter, &t);
+        theme::paint_pill(
+            painter,
+            rect.center().x + 3.0,
+            rect.top() + 6.0,
+            &t,
+            p.accent,
+            p.on_accent,
+        );
+        let _ = w;
+    }
+    r
+}
+
+/// The avatar at the rail's bottom (30 pt circle); `login` None = signed out.
+pub fn rail_avatar(ui: &mut egui::Ui, login: Option<&str>, problem: bool) -> Response {
+    let p = pal(ui);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+    let c = row.center();
+    let rect = Rect::from_center_size(c, vec2(34.0, 34.0));
+    let r = ui.interact(rect, ui.next_auto_id(), Sense::click());
+    let painter = ui.painter();
+    if r.hovered() {
+        painter.circle_filled(c, 17.5, p.hover);
+    }
+    match login {
+        Some(l) => {
+            // the mockup's orange → red, as two half discs
+            painter.circle_filled(c, 15.0, Color32::from_rgb(229, 83, 75));
+            let mut pts = Vec::new();
+            for k in 0..=16 {
+                let a = std::f32::consts::PI * (0.75 + k as f32 / 16.0);
+                pts.push(c + vec2(a.cos(), a.sin()) * 15.0);
+            }
+            painter.add(egui::Shape::convex_polygon(
+                pts,
+                Color32::from_rgb(240, 136, 62),
+                Stroke::NONE,
+            ));
+            let letter = l
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default();
+            painter.text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                letter,
+                FontId::proportional(14.0),
+                Color32::WHITE,
+            );
+            if problem {
+                painter.circle_filled(c + vec2(11.0, 11.0), 4.5, p.red);
+            }
+        }
+        None => {
+            painter.circle_stroke(c, 14.0, Stroke::new(1.5, p.border_strong));
+            painter.text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                "\u{E624}",
+                FontId::proportional(15.0),
+                p.subtext,
+            );
+        }
+    }
+    r
+}
+
+// ---------------------------------------------------------------------------
+// Level 2 — the menu's building blocks
+// ---------------------------------------------------------------------------
+
+/// The project header's data.
+pub struct Header<'a> {
+    pub initials: &'a str,
+    pub color: Color32,
+    pub name: &'a str,
+    /// Branch name ("" = none yet), shown in the branch chip.
+    pub branch: &'a str,
+    pub ahead: usize,
+    pub behind: usize,
+    pub loading: bool,
+}
+
+pub struct HeaderResp {
+    pub name: Response,
+    pub branch: Response,
+    pub pull: Response,
+    pub push: Response,
+}
+
+/// Square + name + ▾, then the branch chip and ↓ Pull / ↑ Push.
+pub fn header(ui: &mut egui::Ui, h: &Header<'_>) -> HeaderResp {
+    let p = pal(ui);
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 72.0), Sense::hover());
+    let painter = ui.painter().clone();
+    painter.line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        Stroke::new(1.0, p.border),
+    );
+    // name row
+    let name_rect = Rect::from_min_max(
+        pos2(rect.left() + 6.0, rect.top() + 6.0),
+        pos2(rect.right() - 6.0, rect.top() + 36.0),
+    );
+    let name = ui
+        .interact(
+            name_rect,
+            egui::Id::unique("nav_header_name"),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&name));
+    if name.hovered() || open {
+        painter.rect_filled(name_rect, 7.0, p.hover);
+    }
+    let sq = Rect::from_min_size(
+        pos2(rect.left() + 12.0, rect.top() + 10.0),
+        vec2(22.0, 22.0),
+    );
+    painter.rect_filled(sq, 6.0, model::square_color(h.color));
+    bold_text(
+        &painter,
+        sq.center(),
+        egui::Align2::CENTER_CENTER,
+        h.initials,
+        FontId::proportional(10.0),
+        Color32::WHITE,
+    );
+    let caret_x = rect.right() - 16.0;
+    let clip = Rect::from_min_max(
+        pos2(sq.right() + 8.0, rect.top()),
+        pos2(caret_x - 20.0, rect.bottom()),
+    );
+    let g = ellipsized(
+        &painter,
+        h.name,
+        FontId::proportional(14.0),
+        p.text_strong,
+        clip.width(),
+    );
+    let gw = g.size().x;
+    let gy = sq.center().y - g.size().y / 2.0;
+    painter.galley(pos2(clip.left() + 0.45, gy), g.clone(), p.text_strong);
+    painter.galley(pos2(clip.left(), gy), g, p.text_strong);
+    if h.loading {
+        crate::shell::paint_spinner(
+            ui,
+            pos2((clip.left() + gw + 12.0).min(caret_x - 14.0), sq.center().y),
+            4.5,
+            p.faint,
+        );
+    }
+    theme::paint_caret(&painter, pos2(caret_x, sq.center().y), true, p.faint);
+    // branch chip · Pull · Push
+    let y0 = rect.top() + 40.0;
+    let narrow = w < 240.0;
+    let pull_t = match (h.behind, narrow) {
+        (0, false) => "↓ Pull".to_string(),
+        (n, false) => format!("↓{n} Pull"),
+        (0, true) => "↓".to_string(),
+        (n, true) => format!("↓{n}"),
+    };
+    let push_t = match (h.ahead, narrow) {
+        (0, false) => "↑ Push".to_string(),
+        (n, false) => format!("↑{n} Push"),
+        (0, true) => "↑".to_string(),
+        (n, true) => format!("↑{n}"),
+    };
+    let font = FontId::proportional(11.5);
+    let gpull = painter.layout_no_wrap(pull_t, font.clone(), p.subtext);
+    let gpush = painter.layout_no_wrap(push_t, font, p.subtext);
+    let bw = |g: &std::sync::Arc<egui::Galley>| g.size().x + 15.0;
+    let right = rect.right() - 12.0;
+    let push_r = Rect::from_min_max(pos2(right - bw(&gpush), y0), pos2(right, y0 + 24.0));
+    let pull_r = Rect::from_min_max(
+        pos2(push_r.left() - 6.0 - bw(&gpull), y0),
+        pos2(push_r.left() - 6.0, y0 + 24.0),
+    );
+    let chip_r = Rect::from_min_max(
+        pos2(rect.left() + 12.0, y0),
+        pos2(pull_r.left() - 6.0, y0 + 24.0),
+    );
+    let mk = |r: Rect, id: &str| {
+        ui.interact(r, egui::Id::unique(id), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    };
+    let branch = mk(chip_r, "nav_header_branch");
+    let pull = mk(pull_r, "nav_header_pull");
+    let push = mk(push_r, "nav_header_push");
+    let bopen = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&branch));
+    painter.rect(
+        chip_r,
+        7.0,
+        if branch.hovered() || bopen {
+            theme::alpha(p.accent, 0.12)
+        } else {
+            Color32::TRANSPARENT
+        },
+        Stroke::new(1.0, theme::alpha(p.accent, 0.45)),
+        egui::StrokeKind::Inside,
+    );
+    let label = if h.branch.is_empty() {
+        format!("{} no branch", theme::BRANCH)
+    } else {
+        format!("{} {}", theme::BRANCH, h.branch)
+    };
+    let bclip = chip_r.shrink2(vec2(8.0, 0.0));
+    let bclip = Rect::from_min_max(bclip.min, pos2(bclip.right() - 12.0, bclip.bottom()));
+    painter.with_clip_rect(bclip).text(
+        pos2(chip_r.left() + 8.0, chip_r.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.0),
+        p.accent_hover,
+    );
+    theme::paint_caret(
+        &painter,
+        pos2(chip_r.right() - 10.0, chip_r.center().y),
+        true,
+        p.accent_hover,
+    );
+    for (r, g, resp) in [(pull_r, gpull, &pull), (push_r, gpush, &push)] {
+        painter.rect(
+            r,
+            7.0,
+            if resp.hovered() { p.surface1 } else { p.raised },
+            Stroke::new(1.0, p.border),
+            egui::StrokeKind::Inside,
+        );
+        let c = if resp.hovered() { p.text } else { p.subtext };
+        painter.galley(
+            pos2(
+                r.center().x - g.size().x / 2.0,
+                r.center().y - g.size().y / 2.0,
+            ),
+            g,
+            c,
+        );
+    }
+    HeaderResp {
+        name,
+        branch,
+        pull,
+        push,
+    }
+}
+
+/// Home's header: the ⌂ square and "Home".
+pub fn home_header(ui: &mut egui::Ui) {
+    let p = pal(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
+    let painter = ui.painter();
+    painter.line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        Stroke::new(1.0, p.border),
+    );
+    let sq = Rect::from_min_size(
+        pos2(rect.left() + 12.0, rect.top() + 10.0),
+        vec2(22.0, 22.0),
+    );
+    painter.rect_filled(sq, 6.0, p.surface1);
+    painter.text(
+        sq.center(),
+        egui::Align2::CENTER_CENTER,
+        "⌂",
+        FontId::proportional(12.0),
+        p.subtext,
+    );
+    bold_text(
+        painter,
+        pos2(sq.right() + 8.0, sq.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Home",
+        FontId::proportional(14.0),
+        p.text_strong,
+    );
+}
+
+/// Small caps text with the mockup's letter spacing.
+fn caps_job(text: &str, size: f32, color: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &text.to_uppercase(),
+        0.0,
+        egui::TextFormat {
+            font_id: FontId::proportional(size),
+            color,
+            extra_letter_spacing: size * 0.07,
+            ..Default::default()
+        },
+    );
+    job
+}
+
+/// A group's header: ▸/▾ · icon · LABEL, and on the right the summary (collapsed) or a count.
+pub fn group_header(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    open: bool,
+    right: &Summary,
+) -> Response {
+    let p = pal(ui);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 27.0), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let painter = ui.painter();
+    let cy = rect.top() + 17.0;
+    let color = if resp.hovered() { p.text } else { p.faint };
+    theme::paint_caret(painter, pos2(rect.left() + 15.0, cy), open, color);
+    let mut x = rect.left() + 24.0;
+    if icon == "✦" {
+        paint_star(painter, pos2(x + 4.5, cy), 4.5, color);
+        x += 13.0;
+    } else if !icon.is_empty() {
+        let g = painter.layout_no_wrap(icon.to_string(), FontId::proportional(10.5), color);
+        let gw = g.size().x;
+        painter.galley(pos2(x, cy - g.size().y / 2.0), g, color);
+        x += gw + 5.0;
+    }
+    let g = painter.layout_job(caps_job(label, 10.5, color));
+    painter.galley(pos2(x, cy - g.size().y / 2.0), g, color);
+    paint_summary(painter, ui, pos2(rect.right() - 12.0, cy), right);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A plain small-caps heading (Home's "TASKS OF ALL PROJECTS").
+pub fn caps_heading(ui: &mut egui::Ui, text: &str) {
+    let p = pal(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 27.0), Sense::hover());
+    let g = ui.painter().layout_job(caps_job(text, 10.5, p.faint));
+    ui.painter().galley(
+        pos2(rect.left() + 12.0, rect.top() + 17.0 - g.size().y / 2.0),
+        g,
+        p.faint,
+    );
+}
+
+/// "● 1 · ! 1" right-aligned at `right_center`.
+fn paint_summary(painter: &egui::Painter, ui: &egui::Ui, right_center: egui::Pos2, s: &Summary) {
+    if s.is_empty() {
+        return;
+    }
+    let p = pal(ui);
+    let mut job = egui::text::LayoutJob::default();
+    let font = FontId::proportional(10.5);
+    for (k, (t, tn)) in s.iter().enumerate() {
+        if k > 0 {
+            job.append(" · ", 0.0, egui::TextFormat::simple(font.clone(), p.faint));
+        }
+        job.append(t, 0.0, egui::TextFormat::simple(font.clone(), tone(p, *tn)));
+    }
+    let g = painter.layout_job(job);
+    painter.galley(
+        pos2(
+            right_center.x - g.size().x,
+            right_center.y - g.size().y / 2.0,
+        ),
+        g,
+        p.faint,
+    );
+}
+
+/// What a menu row shows on its right.
+pub enum Right<'a> {
+    None,
+    /// Faint text ("7", "origin", "⇧⌘F").
+    Faint(&'a str),
+    /// A count in a filled pill (Changes 3).
+    Badge(&'a str),
+    /// Coloured text ("● 1 running", "passing").
+    Color(&'a str, Color32),
+    /// A count in a tinted pill (Home's Needs you).
+    Pill(&'a str, Color32),
+}
+
+/// A menu row: icon · label · right. `indent` = extra left padding (Board / Automations under AI).
+pub fn item(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    right: Right<'_>,
+    selected: bool,
+    indent: f32,
+) -> Response {
+    let p = pal(ui);
+    let (outer, resp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 29.0), Sense::click_and_drag());
+    if !ui.is_rect_visible(outer) {
+        return resp;
+    }
+    let rect = Rect::from_min_max(
+        pos2(outer.left() + 6.0, outer.top() + 1.0),
+        pos2(outer.right() - 6.0, outer.bottom() - 1.0),
+    );
+    let painter = ui.painter();
+    paint_row_bg(painter, p, rect, selected, resp.hovered());
+    let cy = rect.center().y;
+    let icon_c = pos2(rect.left() + 10.0 + indent + 8.0, cy);
+    let fg = if selected { p.text_strong } else { p.subtext };
+    paint_icon(
+        painter,
+        icon,
+        icon_c,
+        if selected {
+            p.text
+        } else {
+            theme::alpha(p.subtext, 0.9)
+        },
+    );
+    let x = icon_c.x + 8.0 + 8.0;
+    let mut limit = rect.right() - 10.0;
+    match right {
+        Right::None => {}
+        Right::Faint(t) | Right::Color(t, _) => {
+            let c = match right {
+                Right::Color(_, c) => c,
+                _ => p.faint,
+            };
+            let g = painter.layout_no_wrap(t.to_string(), FontId::proportional(11.0), c);
+            limit -= g.size().x;
+            painter.galley(pos2(limit, cy - g.size().y / 2.0), g, c);
+            limit -= 6.0;
+        }
+        Right::Badge(t) | Right::Pill(t, _) => {
+            let (fill, fg) = match right {
+                Right::Pill(_, c) => (theme::alpha(c, 0.18), c),
+                _ if selected => (p.surface2, p.text),
+                _ => (p.surface1, p.text),
+            };
+            let g = painter.layout_no_wrap(t.to_string(), FontId::proportional(11.0), fg);
+            let w = g.size().x + 12.0;
+            let r = Rect::from_min_max(pos2(limit - w, cy - 8.0), pos2(limit, cy + 8.0));
+            painter.rect_filled(r, 6.0, fill);
+            painter.galley(
+                pos2(r.center().x - g.size().x / 2.0, cy - g.size().y / 2.0),
+                g,
+                fg,
+            );
+            limit -= w + 6.0;
+        }
+    }
+    let g = ellipsized(painter, label, FontId::proportional(FONT), fg, limit - x);
+    painter.galley(pos2(x, cy - g.size().y / 2.0), g, fg);
+    resp
+}
+
+fn paint_row_bg(
+    painter: &egui::Painter,
+    p: &theme::Palette,
+    rect: Rect,
+    selected: bool,
+    hover: bool,
+) {
+    if selected {
+        painter.rect_filled(rect, 7.0, p.surface1);
+        painter.rect_filled(
+            Rect::from_min_size(rect.left_top(), vec2(2.0, rect.height())),
+            egui::CornerRadius {
+                nw: 7,
+                sw: 7,
+                ne: 0,
+                se: 0,
+            },
+            p.accent,
+        );
+    } else if hover {
+        painter.rect_filled(rect, 7.0, p.hover);
+    }
+}
+
+/// An icon glyph centred at `c` (✦ painted).
+pub fn paint_icon(painter: &egui::Painter, icon: &str, c: egui::Pos2, color: Color32) {
+    if icon == "✦" {
+        paint_star(painter, c, 5.0, color);
+    } else if !icon.is_empty() {
+        painter.text(
+            c,
+            egui::Align2::CENTER_CENTER,
+            icon,
+            FontId::proportional(12.5),
+            color,
+        );
+    }
+}
+
+/// The four-pointed star of the AI group (the fonts have no ✦).
+pub fn paint_star(painter: &egui::Painter, c: egui::Pos2, r: f32, color: Color32) {
+    let k = r * 0.24;
+    let pts = [
+        c + vec2(0.0, -r),
+        c + vec2(k, -k),
+        c + vec2(r, 0.0),
+        c + vec2(k, k),
+        c + vec2(0.0, r),
+        c + vec2(-k, k),
+        c + vec2(-r, 0.0),
+        c + vec2(-k, -k),
+    ];
+    // not convex: a fan of triangles from the centre
+    for i in 0..8 {
+        let a = pts[i];
+        let b = pts[(i + 1) % 8];
+        painter.add(egui::Shape::convex_polygon(
+            vec![c, a, b],
+            color,
+            Stroke::NONE,
+        ));
+    }
+}
+
+/// An agent chat in the menu.
+pub struct ChatRow<'a> {
+    pub title: &'a str,
+    pub meta: &'a str,
+    pub right: &'a str,
+    pub group: ChatGroup,
+    pub failed: bool,
+}
+
+/// A chat row: status dot / spinner · title · right text, the meta line under it.
+pub fn chat_row(ui: &mut egui::Ui, c: &ChatRow<'_>, selected: bool) -> Response {
+    let p = pal(ui);
+    let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 43.0), Sense::click());
+    if !ui.is_rect_visible(outer) {
+        return resp;
+    }
+    let rect = Rect::from_min_max(
+        pos2(outer.left() + 18.0, outer.top() + 1.0),
+        pos2(outer.right() - 6.0, outer.bottom() - 1.0),
+    );
+    let painter = ui.painter().clone();
+    paint_row_bg(&painter, p, rect, selected, resp.hovered());
+    let top_y = rect.top() + 5.0 + 9.0;
+    let dot = pos2(rect.left() + 8.0 + 6.0, top_y);
+    paint_group_dot(ui, &painter, dot, c.group, c.failed);
+    let x = rect.left() + 8.0 + 12.0 + 8.0;
+    let mut limit = rect.right() - 8.0;
+    if !c.right.is_empty() {
+        let color = match c.group {
+            ChatGroup::NeedsYou if c.failed => p.red,
+            ChatGroup::NeedsYou => p.yellow,
+            ChatGroup::Ready => p.accent_hover,
+            _ => p.faint,
+        };
+        let g = painter.layout_no_wrap(c.right.to_string(), FontId::proportional(10.5), color);
+        limit -= g.size().x;
+        painter.galley(pos2(limit, top_y - g.size().y / 2.0), g, color);
+        limit -= 6.0;
+    }
+    let tc = if selected { p.text_strong } else { p.text };
+    let g = ellipsized(&painter, c.title, FontId::proportional(FONT), tc, limit - x);
+    painter.galley(pos2(x, top_y - g.size().y / 2.0), g, tc);
+    let g = ellipsized(
+        &painter,
+        c.meta,
+        FontId::proportional(10.5),
+        p.faint,
+        rect.right() - 8.0 - x,
+    );
+    painter.galley(
+        pos2(x, rect.top() + 5.0 + 17.0 + 6.5 - g.size().y / 2.0),
+        g,
+        p.faint,
+    );
+    resp
+}
+
+/// A chat's status: a spinner while it works, yellow (red when it failed) when it needs you,
+/// blue when it's ready for review, grey otherwise.
+pub fn paint_group_dot(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    dot: egui::Pos2,
+    group: ChatGroup,
+    failed: bool,
+) {
+    let p = pal(ui);
+    match group {
+        ChatGroup::Working => {
+            painter.circle_stroke(dot, 4.0, Stroke::new(2.0, theme::alpha(p.accent, 0.4)));
+            let t = ui.input(|i| i.time) as f32 * 5.0;
+            let pts: Vec<egui::Pos2> = (0..=10)
+                .map(|k| {
+                    let a = t + k as f32 / 10.0 * std::f32::consts::FRAC_PI_2 * 1.2;
+                    dot + vec2(a.cos(), a.sin()) * 4.0
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts, Stroke::new(2.0, p.accent_hover)));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(60));
+        }
+        ChatGroup::NeedsYou => {
+            painter.circle_filled(dot, 4.0, if failed { p.red } else { p.yellow });
+        }
+        ChatGroup::Ready => {
+            painter.circle_filled(dot, 4.0, p.accent_hover);
+        }
+        ChatGroup::Idle => {
+            painter.circle_filled(dot, 4.0, p.faint);
+        }
+        ChatGroup::Done => {
+            painter.circle_stroke(dot, 3.5, Stroke::new(1.2, p.faint));
+        }
+    }
+}
+
+/// "+ New chat ⌘N" with a dashed outline.
+pub fn new_chat(ui: &mut egui::Ui, key: &str) -> Response {
+    let p = pal(ui);
+    let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::click());
+    let rect = Rect::from_min_max(
+        pos2(outer.left() + 18.0, outer.top() + 4.0),
+        pos2(outer.right() - 10.0, outer.bottom() - 2.0),
+    );
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(rect, 7.0, p.hover);
+    }
+    dashed_rounded_rect(
+        painter,
+        rect,
+        7.0,
+        Stroke::new(
+            1.0,
+            if resp.hovered() {
+                p.accent
+            } else {
+                p.border_strong
+            },
+        ),
+    );
+    painter.text(
+        pos2(rect.left() + 9.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "+ New chat",
+        FontId::proportional(12.0),
+        if resp.hovered() { p.text } else { p.subtext },
+    );
+    painter.text(
+        pos2(rect.right() - 8.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        key,
+        FontId::monospace(10.5),
+        p.faint,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A small row under a menu item (a folder of files, a script): `dot` · text · right.
+pub fn fold_row(
+    ui: &mut egui::Ui,
+    depth: usize,
+    dot: Option<Color32>,
+    text: &str,
+    right: &str,
+    color: Color32,
+) -> Response {
+    let p = pal(ui);
+    let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    if !ui.is_rect_visible(outer) {
+        return resp;
+    }
+    let rect = Rect::from_min_max(
+        pos2(outer.left() + 30.0, outer.top() + 1.0),
+        pos2(outer.right() - 6.0, outer.bottom() - 1.0),
+    );
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(rect, 6.0, p.hover);
+    }
+    let cy = rect.center().y;
+    let mut x = rect.left() + 8.0 + depth as f32 * 16.0;
+    if let Some(c) = dot {
+        painter.circle_filled(pos2(x + 4.0, cy), 4.0, c);
+        x += 14.0;
+    }
+    // "▾ src": a painted caret (the glyph is too big in this font)
+    let text = match text.strip_prefix("▾ ") {
+        Some(rest) => {
+            theme::paint_caret(painter, pos2(x + 3.5, cy), true, p.faint);
+            x += 12.0;
+            rest
+        }
+        None => text,
+    };
+    let mut limit = rect.right() - 8.0;
+    if !right.is_empty() {
+        let g = painter.layout_no_wrap(right.to_string(), FontId::proportional(11.0), p.faint);
+        limit -= g.size().x;
+        painter.galley(pos2(limit, cy - g.size().y / 2.0), g, p.faint);
+        limit -= 6.0;
+    }
+    let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(limit, rect.bottom()))
+        .intersect(ui.clip_rect());
+    painter.with_clip_rect(clip).text(
+        pos2(x, cy),
+        egui::Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(12.0),
+        color,
+    );
+    resp
+}
+
+/// An icon of the folded menu (narrow windows): 36 pt, highlighted when selected; `badge` =
+/// (count, needs you → yellow).
+pub fn compact_item(
+    ui: &mut egui::Ui,
+    icon: &str,
+    selected: bool,
+    badge: (usize, bool),
+) -> Response {
+    let p = pal(ui);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+    let rect = Rect::from_center_size(row.center(), vec2(36.0, 32.0));
+    let r = ui.interact(rect, ui.next_auto_id(), Sense::click());
+    let painter = ui.painter();
+    paint_row_bg(painter, p, rect, selected, r.hovered());
+    paint_icon(
+        painter,
+        icon,
+        rect.center(),
+        if selected || r.hovered() {
+            p.text
+        } else {
+            p.subtext
+        },
+    );
+    if badge.0 > 0 {
+        let t = badge.0.to_string();
+        let g = painter.layout_no_wrap(t, FontId::proportional(9.5), Color32::WHITE);
+        let w = (g.size().x + 8.0).max(14.0);
+        let b = Rect::from_min_size(
+            pos2(rect.right() - w + 2.0, rect.top() - 1.0),
+            vec2(w, 13.0),
+        );
+        let (fill, fg) = if badge.1 {
+            (p.yellow, Color32::from_gray(17))
+        } else {
+            (p.surface2, p.text)
+        };
+        painter.rect_filled(b.expand(1.5), 7.0, p.mantle);
+        painter.rect_filled(b, 6.5, fill);
+        painter.text(
+            b.center(),
+            egui::Align2::CENTER_CENTER,
+            g.text(),
+            FontId::proportional(9.5),
+            fg,
+        );
+    }
+    r
+}
+
+fn paint_plus(painter: &egui::Painter, c: egui::Pos2, s: f32, color: Color32) {
+    painter.line_segment(
+        [c - vec2(s, 0.0), c + vec2(s, 0.0)],
+        Stroke::new(1.5, color),
+    );
+    painter.line_segment(
+        [c - vec2(0.0, s), c + vec2(0.0, s)],
+        Stroke::new(1.5, color),
+    );
+}
+
+/// A dashed outline with rounded corners.
+pub fn dashed_rounded_rect(painter: &egui::Painter, r: Rect, radius: f32, stroke: Stroke) {
+    let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0);
+    let mut pts = Vec::new();
+    let corners = [
+        (pos2(r.right() - rad, r.top() + rad), -90.0f32),
+        (pos2(r.right() - rad, r.bottom() - rad), 0.0),
+        (pos2(r.left() + rad, r.bottom() - rad), 90.0),
+        (pos2(r.left() + rad, r.top() + rad), 180.0),
+    ];
+    for (c, start) in corners {
+        for k in 0..=6 {
+            let a = (start + k as f32 * 15.0).to_radians();
+            pts.push(c + vec2(a.cos(), a.sin()) * rad);
+        }
+    }
+    pts.push(pts[0]);
+    painter.extend(egui::Shape::dashed_line(&pts, stroke, 4.0, 3.0));
+}

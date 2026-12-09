@@ -648,69 +648,44 @@ impl GitHub {
 
     // ------------------------------------------------------------------ toolbar
 
-    pub fn toolbar_button(&mut self, ui: &mut egui::Ui) -> Option<MenuAction> {
+    /// The account menu (switch, add, remote repositories, open on GitHub, sign out) — the
+    /// rail avatar's popup.
+    pub fn account_menu(&mut self, ui: &mut egui::Ui) -> Option<MenuAction> {
+        let a = self.active_account()?;
         let mut act = None;
-        let Some(a) = self.active_account() else {
-            if !self.restoring.is_empty() {
-                ui.add(egui::Spinner::new().size(14.0));
-                return None;
-            }
-            if theme::ghost_button(ui, &GITHUB_GLYPH.to_string(), "Sign in", 0, false)
-                .on_hover_text("Connect a GitHub account")
-                .clicked()
-            {
-                act = Some(MenuAction::SignIn);
-            }
-            return act;
-        };
-        let resp = account_chip(ui, a, self.accounts.len());
-        let resp = resp.on_hover_text(match &a.problem {
-            Some(pb) => format!("GitHub: {}\n{pb}", a.login),
-            None => format!(
-                "Using {} for GitHub{}",
-                a.login,
-                if self.accounts.len() > 1 {
-                    "\nClick to switch account"
-                } else {
-                    ""
-                }
-            ),
-        });
         let active = a.login.clone();
         let html_url = a.html_url.clone();
         let mut switch: Option<String> = None;
         let mut sign_out = false;
-        egui::Popup::menu(&resp).show(|ui| {
-            ui.set_min_width(260.0);
-            let p = pal(ui);
-            ui.label(RichText::new("GITHUB ACCOUNTS").small().color(p.faint));
-            for acc in &self.accounts {
-                let is_active = acc.login == active;
-                let r = account_menu_row(ui, acc, is_active);
-                if r.clicked() && !is_active {
-                    switch = Some(acc.login.clone());
-                    ui.close();
-                }
-            }
-            if ui.button("✚  Add another account…").clicked() {
-                act = Some(MenuAction::SignIn);
+        ui.set_min_width(260.0);
+        let p = pal(ui);
+        ui.label(RichText::new("GITHUB ACCOUNTS").small().color(p.faint));
+        for acc in &self.accounts {
+            let is_active = acc.login == active;
+            let r = account_menu_row(ui, acc, is_active);
+            if r.clicked() && !is_active {
+                switch = Some(acc.login.clone());
                 ui.close();
             }
-            ui.separator();
-            if ui.button("Remote repositories").clicked() {
-                act = Some(MenuAction::OpenRemote);
-                ui.close();
-            }
-            if ui.button(format!("Open {active} on GitHub")).clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(&html_url));
-                ui.close();
-            }
-            ui.separator();
-            if ui.button(format!("Sign out of {active}")).clicked() {
-                sign_out = true;
-                ui.close();
-            }
-        });
+        }
+        if ui.button("✚  Add another account…").clicked() {
+            act = Some(MenuAction::SignIn);
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Remote repositories").clicked() {
+            act = Some(MenuAction::OpenRemote);
+            ui.close();
+        }
+        if ui.button(format!("Open {active} on GitHub")).clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(&html_url));
+            ui.close();
+        }
+        ui.separator();
+        if ui.button(format!("Sign out of {active}")).clicked() {
+            sign_out = true;
+            ui.close();
+        }
         if let Some(l) = switch {
             self.switch_to(&l);
         }
@@ -718,6 +693,11 @@ impl GitHub {
             self.sign_out(&active);
         }
         act
+    }
+
+    /// The active account has a problem (token expired …).
+    pub fn has_problem(&self) -> bool {
+        self.active_account().is_some_and(|a| a.problem.is_some())
     }
 
     // ------------------------------------------------------------------ remote page
@@ -1092,47 +1072,6 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
             ui.set_width(ui.available_width());
             add(ui)
         });
-}
-
-fn account_chip(ui: &mut egui::Ui, a: &Account, n_accounts: usize) -> egui::Response {
-    let p = pal(ui);
-    let painter = ui.painter().clone();
-    let g = painter.layout_no_wrap(a.login.clone(), FontId::proportional(13.0), p.text);
-    let extra = if n_accounts > 1 {
-        6.0 + theme::pill_width(&painter, &n_accounts.to_string())
-    } else {
-        0.0
-    };
-    let w = 8.0 + 20.0 + 7.0 + g.size().x + extra + 8.0 + 10.0 + 6.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
-    if resp.hovered() || open {
-        painter.rect_filled(rect, 7.0, p.surface1);
-    }
-    let cy = rect.center().y;
-    let c = pos2(rect.left() + 8.0 + 10.0, cy);
-    theme::paint_avatar(&painter, c, 10.0, &a.login);
-    if a.problem.is_some() {
-        painter.circle_filled(c + vec2(7.0, 7.0), 4.0, p.red);
-        painter.circle_stroke(c + vec2(7.0, 7.0), 4.0, Stroke::new(1.5, p.mantle));
-    }
-    let mut x = c.x + 10.0 + 7.0;
-    let gw = g.size().x;
-    painter.galley(pos2(x, cy - g.size().y / 2.0), g, p.text);
-    x += gw;
-    if n_accounts > 1 {
-        x += 6.0;
-        x += theme::paint_pill(
-            &painter,
-            x,
-            cy,
-            &n_accounts.to_string(),
-            p.surface2,
-            p.subtext,
-        );
-    }
-    theme::paint_caret(&painter, pos2(x + 12.0, cy), true, p.subtext);
-    resp
 }
 
 fn repo_row(

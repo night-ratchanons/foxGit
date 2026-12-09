@@ -11,6 +11,8 @@ use std::path::PathBuf;
 
 /// `git ls-files` of a folder (the jump bar's "go to file").
 pub use super::files::list_files;
+/// The Files explorer (tree + preview) — a project's Code → Files uses it on its own folder.
+pub use super::files::{Files, FilesAction};
 
 /// Where a chat stands, for the sidebar dots, Home's columns and the status bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -12,8 +12,10 @@ use egui::{
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub dark: bool,
-    /// Tab strip and status bar (the darkest layer).
+    /// Tab strip and title bar (the darkest layer but one).
     pub crust: Color32,
+    /// The project rail at the window's left edge (the darkest layer).
+    pub rail: Color32,
     /// Toolbar and sidebar.
     pub mantle: Color32,
     /// Main content panels.
@@ -62,6 +64,7 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 pub const DARK: Palette = Palette {
     dark: true,
     crust: rgb(12, 14, 19),
+    rail: rgb(8, 10, 14),
     mantle: rgb(17, 20, 27),
     base: rgb(22, 26, 34),
     raised: rgb(28, 33, 43),
@@ -98,6 +101,7 @@ pub const DARK: Palette = Palette {
 pub const LIGHT: Palette = Palette {
     dark: false,
     crust: rgb(226, 230, 237),
+    rail: rgb(217, 222, 231),
     mantle: rgb(241, 243, 247),
     base: rgb(252, 252, 254),
     raised: rgb(255, 255, 255),

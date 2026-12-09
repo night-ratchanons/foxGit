@@ -207,7 +207,7 @@ pub fn panel(
                 } else {
                     &d.tasks.linear
                 };
-                rows_ui(ui, st, picked, rows, &d.repos, out);
+                rows_ui(ui, st, picked, rows, &d.repos, out, MAX_ROWS);
             }
         }
     });
@@ -216,6 +216,20 @@ pub fn panel(
 const ROW_H: f32 = 28.0;
 const MAX_ROWS: usize = 6;
 
+/// A rows-based source as a list with ticks and the ▶ One by one / ⚡ Side by side bar —
+/// Home's Tasks panel, and a project's Tasks page (`max_rows` rows tall, then it scrolls).
+pub fn rows_panel(
+    ui: &mut egui::Ui,
+    st: &mut TasksState,
+    source: Source,
+    rows: &Rows,
+    repos: &[(PathBuf, String)],
+    out: &mut Vec<HomeEvent>,
+    max_rows: usize,
+) {
+    rows_ui(ui, st, source, rows, repos, out, max_rows)
+}
+
 fn rows_ui(
     ui: &mut egui::Ui,
     st: &mut TasksState,
@@ -223,6 +237,7 @@ fn rows_ui(
     rows: &Rows,
     repos: &[(PathBuf, String)],
     out: &mut Vec<HomeEvent>,
+    max_rows: usize,
 ) {
     let p = pal(ui);
     let rows = match rows {
@@ -267,7 +282,7 @@ fn rows_ui(
     }
     let mut toggle = None;
     // rows + the spacing show_rows puts between them
-    let h = (ROW_H + ui.spacing().item_spacing.y) * rows.len().min(MAX_ROWS) as f32;
+    let h = (ROW_H + ui.spacing().item_spacing.y) * rows.len().min(max_rows) as f32;
     egui::ScrollArea::vertical()
         .id_salt(("home_tasks", source.name()))
         .auto_shrink([false, true])

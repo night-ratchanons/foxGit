@@ -40,6 +40,10 @@ pub enum View {
     GitHub,
     /// Find in files.
     Search,
+    /// Code → Files: the project's folder as a tree + preview.
+    Files,
+    /// The project's tasks (ClickUp / GitHub / Linear).
+    Tasks,
 }
 
 type HistoryResult = Result<(Vec<CommitInfo>, Vec<GraphRow>), String>;
@@ -125,6 +129,8 @@ pub struct RepoTab {
     pub hist: crate::histfilter::Filter,
     /// Verified commit signatures (seals in the commit list).
     pub sigs: crate::signing::SigCache,
+    /// Code → Files (tree + preview of the project's folder).
+    pub files: crate::agents::overview::Files,
 }
 
 impl RepoTab {
@@ -185,6 +191,7 @@ impl RepoTab {
             bisect: Default::default(),
             hist,
             sigs: Default::default(),
+            files: Default::default(),
         };
         tab.reload_fast();
         tab.start_history_load(None);
@@ -648,10 +655,13 @@ struct Saved {
     /// lives in the keychain).
     #[serde(default)]
     clickup: crate::clickup::Config,
-    /// The browser-style project tab strip above the top bar (Settings → Appearance; off in
-    /// the workspace layout — the WORKSPACES sidebar lists the projects).
+    /// The browser-style project tab strip above the title bar (Settings → Appearance; off by
+    /// default — the project rail lists the projects).
     #[serde(default)]
     show_project_tabs: bool,
+    /// Project menu: last place and open groups per project, folded to icons (`crate::nav`).
+    #[serde(default)]
+    nav: crate::nav::model::NavSaved,
 }
 
 /// Result of looking for `git` at startup.
@@ -764,8 +774,11 @@ pub struct FoxGitApp {
     show_home: bool,
     /// The project tab strip (Settings → Appearance → Show project tabs).
     show_tabs: bool,
-    /// Rail, workspace sidebar, notification log, jump bar files (`crate::shell`).
+    /// Notification log, jump bar files (`crate::shell`).
     shell: crate::shell::ShellState,
+    /// Project menu state saved per project (`crate::nav`), and the session's part.
+    nav: crate::nav::model::NavSaved,
+    navui: chrome::NavUi,
     /// Home's composer, tasks panel … (`crate::home`).
     home: crate::home::HomeState,
     palette: crate::palette::Palette,
@@ -906,6 +919,8 @@ impl FoxGitApp {
             show_home: false,
             show_tabs: saved.show_project_tabs,
             shell: Default::default(),
+            nav: saved.nav.clone(),
+            navui: Default::default(),
             home: Default::default(),
             palette: Default::default(),
             settings: Default::default(),
@@ -1268,6 +1283,7 @@ impl FoxGitApp {
                 } else {
                     self.tabs.push(tab);
                     self.active = self.tabs.len() - 1;
+                    self.restore_place(self.active);
                 }
                 let now = chrono::Utc::now().timestamp();
                 match self.projects.iter_mut().find(|x| x.path == p) {
@@ -1983,10 +1999,17 @@ impl FoxGitApp {
         if self.demo_token {
             token.get_or_insert_with(|| "demo".into());
         }
+        #[allow(unused_mut)]
+        let mut slug = url.and_then(|u| crate::github::repo_slug(u));
+        // dev only: demos show made-up pull requests for a repository without GitHub
+        #[cfg(debug_assertions)]
+        if self.demo_token && slug.is_none() && self.navui.demo_github {
+            slug = Some(format!("example/{}", tab.name));
+        }
         hub::RepoInfo {
             path: tab.path.clone(),
             login: url.and_then(|u| self.github.login_for(u)),
-            slug: url.and_then(|u| crate::github::repo_slug(u)),
+            slug,
             token,
             remote: remote.or_else(|| refs.remote_names.first().cloned()),
             branch: if refs.head_detached || tab.repo.is_head_unborn() {
@@ -3991,25 +4014,172 @@ impl FoxGitApp {
         ctx.request_repaint_after(Duration::from_millis(250));
     }
 
+    /// Level 3 for a project: Changes / History, a chat or the board, GitHub, Search, Files,
+    /// Tasks — with the run panel docked under it.
+    fn project_page(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let p = theme::palette(self.dark);
+        let active = self.active;
+        let view = self.tabs[active].view;
+        let info = (view == View::GitHub
+            || view == View::FileStatus
+            || (view == View::History && self.tabs[active].selected_commit.is_some()))
+        .then(|| self.hub_info(active));
+        // conflict radar in Changes: your files that open pull requests change too
+        if view == View::FileStatus {
+            let prs = info
+                .as_ref()
+                .map(|i| self.hub.others_prs(i))
+                .unwrap_or_default();
+            let remote = info.as_ref().and_then(|i| i.remote.clone());
+            let tab = &mut self.tabs[active];
+            tab.radar = if prs.is_empty() {
+                Vec::new()
+            } else {
+                let head = tab.refs.head_oid;
+                if tab.radar_branch.as_ref().is_none_or(|b| b.0 != head) {
+                    let files = match (&remote, git2::Repository::open(&tab.path)) {
+                        (Some(r), Ok(repo)) => crate::radar::branch_files(&repo, r),
+                        _ => Vec::new(),
+                    };
+                    tab.radar_branch = Some((head, files));
+                }
+                let mut local: std::collections::BTreeSet<String> = tab
+                    .status
+                    .staged
+                    .iter()
+                    .chain(&tab.status.unstaged)
+                    .map(|f| f.path.clone())
+                    .collect();
+                if let Some((_, files)) = &tab.radar_branch {
+                    local.extend(files.iter().cloned());
+                }
+                crate::radar::overlap(&local, &prs)
+            };
+        }
+        // CI status of the commit selected in History
+        if view == View::History {
+            let tab = &self.tabs[active];
+            let ci = match (tab.selected_commit, &info) {
+                (
+                    Some(oid),
+                    Some(hub::RepoInfo {
+                        slug: Some(slug),
+                        token: Some(token),
+                        ..
+                    }),
+                ) => self
+                    .hub
+                    .commit_checks(slug, token, &oid.to_string())
+                    .filter(|c| c.as_ref().is_none_or(|v| !v.is_empty()))
+                    .map(|c| (oid, c)),
+                _ => None,
+            };
+            self.tabs[active].ci = ci;
+        }
+        let tab = &mut self.tabs[active];
+        // the run panel below the page
+        if tab.run.open {
+            let dir = tab.path.clone();
+            egui::Panel::bottom("run_panel")
+                .resizable(true)
+                .default_size(260.0)
+                .size_range(120.0..=800.0)
+                .frame(theme::panel(p.crust, 8, 6))
+                .show(ui, |ui| tab.run.ui(ui, &dir));
+        }
+        match view {
+            View::GitHub => {
+                let info = info.as_ref().expect("computed for the GitHub view");
+                let mut acts = self.hub.sidebar(ui, info);
+                acts.extend(self.hub.main(ui, info));
+                self.apply_hub_actions(acts, actions);
+                return;
+            }
+            View::Search => {
+                let dir = tab.path.clone();
+                tab.find.sidebar(ui, &dir);
+                if let Some(e) = tab.find.main(ui, &dir) {
+                    actions.push(Action::Notify(e, false));
+                }
+                return;
+            }
+            View::Files => return self.files_ui(ui),
+            View::Tasks => return self.project_tasks_ui(ui),
+            View::FileStatus | View::History => {
+                // the page's name and the git actions above it (the git sidebar is the menu's
+                // Git group now)
+                egui::Panel::top("sc_toolbar")
+                    .frame(theme::panel(p.base, 10, 6))
+                    .show(ui, |ui| self.sc_toolbar(ui, actions));
+            }
+            View::Agents => {}
+        }
+        let tab = &mut self.tabs[active];
+        crate::submodule::hint_bar(ui, tab, actions);
+        match tab.view {
+            View::History => views::history_view(ui, tab, actions),
+            View::FileStatus => views::file_status_view(ui, tab, actions),
+            View::Agents => match tab.agent_chat.filter(|id| self.agents.has(*id)) {
+                Some(id) => {
+                    let acts = self.agents.task_view(ui, id);
+                    self.apply_agent_actions(acts);
+                }
+                None => {
+                    let repo = tab.path.clone();
+                    let mut acts = Vec::new();
+                    for a in self.agents.board(ui, &repo) {
+                        match a {
+                            agents::BoardAction::New => {
+                                actions.push(Action::NewAgentTask(String::new()))
+                            }
+                            agents::BoardAction::Open(id) => {
+                                self.tabs[active].agent_chat = Some(id)
+                            }
+                            agents::BoardAction::Act(x) => acts.push(x),
+                        }
+                    }
+                    self.apply_agent_actions(acts);
+                }
+            },
+            _ => {}
+        }
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         use egui::Key;
         // consume_key runs before any widget sees the keys, so text fields and
         // focus navigation (Tab) don't swallow the tab shortcuts.
+        // Ctrl+Shift+… belongs to a focused text field / terminal on Linux and Windows
+        let shell_keys = crate::nav::model::shell_keys_allowed(
+            cfg!(target_os = "macos"),
+            ctx.memory(|m| m.focused().is_some()),
+        );
         let palette = ctx.input_mut(|i| {
             use egui::Modifiers as M;
             // ⌘K on macOS; elsewhere Ctrl+K belongs to the shell in the terminal
             (cfg!(target_os = "macos") && i.consume_key(M::COMMAND, Key::K))
-                || i.consume_key(M::COMMAND | M::SHIFT, Key::P)
+                || (shell_keys && i.consume_key(M::COMMAND | M::SHIFT, Key::P))
         });
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma)) {
             self.settings.open = !self.settings.open;
         }
-        // the rail: ⌘⇧H Home · A Workspaces · G Source control · F Search · I Tasks · U GitHub
-        if let Some(place) = crate::shell::place_keys(ctx) {
-            self.go(place, ctx);
+        // ⌘⇧H Home · A AI · G Git (Changes) · U GitHub · F Search · I Tasks
+        if shell_keys {
+            let jump = ctx.input_mut(|i| {
+                let m = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+                crate::nav::model::Jump::ALL.into_iter().find(|j| {
+                    egui::Key::from_name(&j.key().to_string()).is_some_and(|k| i.consume_key(m, k))
+                })
+            });
+            if let Some(j) = jump {
+                self.jump(j, ctx);
+            }
         }
-        // ⌘N (Ctrl+Shift+N): New workspace in the current project
-        if crate::shell::new_workspace_key(ctx) && self.dialog.is_none() {
+        // ⌘N (Ctrl+Shift+N): New chat in the current project
+        if (cfg!(target_os = "macos") || shell_keys)
+            && crate::shell::new_workspace_key(ctx)
+            && self.dialog.is_none()
+        {
             self.new_workspace(None);
         }
         if palette {
@@ -4268,8 +4438,11 @@ impl eframe::App for FoxGitApp {
             self.run_cmd(cmd, &ctx, &mut actions);
         }
 
-        // the chats as workspaces (sidebar, status bar, Home), read once a frame
-        let ws = self.agents.workspaces();
+        // the chats as workspaces (menu, rail badges, Home), read once a frame
+        #[allow(unused_mut)]
+        let mut ws = self.agents.workspaces();
+        #[cfg(debug_assertions)]
+        self.navui.patch_demo(&mut ws);
         let p = theme::palette(self.dark);
         // the browser-style project tabs, when turned on in Settings
         if self.show_tabs {
@@ -4284,151 +4457,73 @@ impl eframe::App for FoxGitApp {
                 .show(ui, |ui| self.tab_strip_ui(ui, &ctx));
         }
 
-        // top bar: fox menu · project › branch · jump bar · run · usage · bell · settings · account
+        // title bar: 🦊 · project › group › item · ⌘K jump bar · usage
+        let place = self.place(&ctx);
         egui::Panel::top("topbar")
-            .exact_size(44.0)
-            .frame(theme::panel(p.crust, 10, 0))
-            .show(ui, |ui| self.top_bar(ui, &ws, &mut actions));
+            .exact_size(38.0)
+            .frame(egui::Frame::new().fill(p.crust))
+            .show(ui, |ui| self.title_bar(ui, &ws, place, &mut actions));
 
         self.git_missing_banner(ui);
 
-        egui::Panel::bottom("statusbar")
-            .frame(theme::panel(p.crust, 12, 3))
-            .show(ui, |ui| self.status_bar_ui(ui, &ws));
+        // level 1: the project rail
+        egui::Panel::left("nav_rail")
+            .resizable(false)
+            .exact_size(crate::nav::RAIL_W)
+            .frame(egui::Frame::new().fill(p.rail))
+            .show(ui, |ui| self.rail_ui(ui, &ws, place));
 
-        // activity rail: Home · Workspaces · Source control · Search · Tasks · GitHub · Settings
-        self.rail_ui(ui, &ws);
-
-        // connected GitHub logins, for the "GitHub account" menu on remotes in the sidebar
+        // connected GitHub logins, for the "GitHub account" menu on remotes in the menu
         let logins = self.github.logins();
         ctx.data_mut(|d| d.insert_temp(views::github_logins_id(), logins));
         self.bw_prepare(&ctx);
-        if self.show_home || (self.tabs.is_empty() && !self.show_launcher) {
-            self.workspace_sidebar_ui(ui, &ws, true);
-            self.home_ui(ui, &ws);
-        } else if self.show_launcher || self.tabs.is_empty() {
-            egui::CentralPanel::default().show(ui, |ui| self.launcher_ui(ui));
+
+        // level 2: the project's menu (or Home's), folded to icons when the window is narrow
+        let place = self.place(&ctx);
+        if self.menu_compact(&ctx) {
+            egui::Panel::left("nav_menu_compact")
+                .resizable(false)
+                .exact_size(crate::nav::COMPACT_W)
+                .frame(egui::Frame::new().fill(p.mantle))
+                .show(ui, |ui| self.menu_ui(ui, &ws, place, &mut actions));
         } else {
-            let active = self.active;
-            let view = self.tabs[active].view;
-            let info = (view == View::GitHub
-                || view == View::FileStatus
-                || (view == View::History && self.tabs[active].selected_commit.is_some()))
-            .then(|| self.hub_info(active));
-            // conflict radar in Changes: your files that open pull requests change too
-            if view == View::FileStatus {
-                let prs = info
-                    .as_ref()
-                    .map(|i| self.hub.others_prs(i))
-                    .unwrap_or_default();
-                let remote = info.as_ref().and_then(|i| i.remote.clone());
-                let tab = &mut self.tabs[active];
-                tab.radar = if prs.is_empty() {
-                    Vec::new()
-                } else {
-                    let head = tab.refs.head_oid;
-                    if tab.radar_branch.as_ref().is_none_or(|b| b.0 != head) {
-                        let files = match (&remote, git2::Repository::open(&tab.path)) {
-                            (Some(r), Ok(repo)) => crate::radar::branch_files(&repo, r),
-                            _ => Vec::new(),
-                        };
-                        tab.radar_branch = Some((head, files));
-                    }
-                    let mut local: std::collections::BTreeSet<String> = tab
-                        .status
-                        .staged
-                        .iter()
-                        .chain(&tab.status.unstaged)
-                        .map(|f| f.path.clone())
-                        .collect();
-                    if let Some((_, files)) = &tab.radar_branch {
-                        local.extend(files.iter().cloned());
-                    }
-                    crate::radar::overlap(&local, &prs)
-                };
+            egui::Panel::left("nav_menu")
+                .resizable(true)
+                .default_size(crate::nav::MENU_W)
+                .size_range(220.0..=380.0)
+                .frame(egui::Frame::new().fill(p.mantle))
+                .show(ui, |ui| self.menu_ui(ui, &ws, place, &mut actions));
+        }
+
+        // level 3: what the menu picked
+        let place = self.place(&ctx);
+        self.remember_place(place);
+        use crate::nav::model::{HomeItem, Item, Place};
+        self.clickup.project = match place {
+            Place::Project(i, Item::Tasks) => Some(self.tabs[i].path.clone()),
+            _ => None,
+        };
+        match place {
+            Place::Projects => {
+                egui::CentralPanel::default().show(ui, |ui| self.launcher_ui(ui));
             }
-            // CI status of the commit selected in History
-            if view == View::History {
-                let tab = &self.tabs[active];
-                let ci = match (tab.selected_commit, &info) {
-                    (
-                        Some(oid),
-                        Some(hub::RepoInfo {
-                            slug: Some(slug),
-                            token: Some(token),
-                            ..
-                        }),
-                    ) => self
-                        .hub
-                        .commit_checks(slug, token, &oid.to_string())
-                        .filter(|c| c.as_ref().is_none_or(|v| !v.is_empty()))
-                        .map(|c| (oid, c)),
-                    _ => None,
-                };
-                self.tabs[active].ci = ci;
+            Place::Home(_) if self.show_launcher => {
+                egui::CentralPanel::default().show(ui, |ui| self.launcher_ui(ui));
             }
-            let tab = &mut self.tabs[active];
-            // zones: (rail) · sidebar · work area (+ the run panel below)
-            if tab.run.open {
-                let dir = tab.path.clone();
-                egui::Panel::bottom("run_panel")
-                    .resizable(true)
-                    .default_size(260.0)
-                    .size_range(120.0..=800.0)
-                    .frame(theme::panel(p.crust, 8, 6))
-                    .show(ui, |ui| tab.run.ui(ui, &dir));
-            }
-            if view == View::GitHub {
-                let info = info.as_ref().expect("computed for the GitHub view");
-                let mut acts = self.hub.sidebar(ui, info);
-                acts.extend(self.hub.main(ui, info));
-                self.apply_hub_actions(acts, &mut actions);
-            } else if view == View::Search {
-                let dir = tab.path.clone();
-                tab.find.sidebar(ui, &dir);
-                if let Some(e) = tab.find.main(ui, &dir) {
-                    actions.push(Action::Notify(e, false));
+            Place::Home(h) if h.chat_filter().is_some() => {
+                let looks = self.project_looks();
+                let only = h.chat_filter().flatten();
+                if let Some((repo, id)) = crate::nav::board::page(ui, &ws, only, &looks) {
+                    self.go_chat(&repo, id, &ctx);
                 }
-            } else if view == View::Agents {
-                // Workspaces: every project's main checkout and chats
-                self.workspace_sidebar_ui(ui, &ws, false);
-            } else {
-                // Source control: Changes | History + the git actions, then the git sidebar
-                egui::Panel::top("sc_toolbar")
-                    .frame(theme::panel(p.mantle, 8, 5))
-                    .show(ui, |ui| self.sc_toolbar(ui, &mut actions));
-                let tab = &mut self.tabs[active];
-                views::sidebar(ui, tab, &mut actions);
             }
-            let tab = &mut self.tabs[active];
-            crate::submodule::hint_bar(ui, tab, &mut actions);
-            match tab.view {
-                View::GitHub | View::Search => {}
-                View::History => views::history_view(ui, tab, &mut actions),
-                View::FileStatus => views::file_status_view(ui, tab, &mut actions),
-                View::Agents => match tab.agent_chat.filter(|id| self.agents.has(*id)) {
-                    Some(id) => {
-                        let acts = self.agents.task_view(ui, id);
-                        self.apply_agent_actions(acts);
-                    }
-                    None => {
-                        let repo = tab.path.clone();
-                        let mut acts = Vec::new();
-                        for a in self.agents.board(ui, &repo) {
-                            match a {
-                                agents::BoardAction::New => {
-                                    actions.push(Action::NewAgentTask(String::new()))
-                                }
-                                agents::BoardAction::Open(id) => {
-                                    self.tabs[active].agent_chat = Some(id)
-                                }
-                                agents::BoardAction::Act(x) => acts.push(x),
-                            }
-                        }
-                        self.apply_agent_actions(acts);
-                    }
-                },
+            Place::Home(HomeItem::Automations) if !self.tabs.is_empty() => {
+                crate::agents::automations::set_page_open(&ctx, true);
+                let repo = self.tabs[self.active].path.clone();
+                let _ = self.agents.board(ui, &repo);
             }
+            Place::Home(_) => self.home_ui(ui, &ws),
+            Place::Project(..) => self.project_page(ui, &mut actions),
         }
         // a chat started from the New task dialog: show it in its repository's tab
         if let Some((repo, id)) = self.agents.opened.take() {
@@ -4523,6 +4618,7 @@ impl eframe::App for FoxGitApp {
             linear: self.linear.account.clone(),
             clickup: self.clickup.cfg.clone(),
             show_project_tabs: self.show_tabs,
+            nav: self.nav.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }

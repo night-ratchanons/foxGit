@@ -1,5 +1,5 @@
-//! The pure part of the shell: the WORKSPACES tree (projects → their main checkout + agent
-//! chats), the short texts on its rows and in the status bar. No egui, so it's unit-tested.
+//! The pure part of the shell: projects with their agent chats (the jump bar's workspaces), the
+//! short texts about a chat, counts per group, clocks and ages. No egui, so it's unit-tested.
 
 use crate::agents::overview::{Group, Ws};
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ pub struct Project {
     pub active: bool,
 }
 
-/// One project of the WORKSPACES list.
+/// One project with its chats.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub project: Project,
@@ -29,14 +29,7 @@ pub struct Node {
     pub done: usize,
 }
 
-impl Node {
-    /// Chats still in play (shown next to the project name).
-    pub fn live(&self) -> usize {
-        self.chats.len()
-    }
-}
-
-/// The WORKSPACES list: open projects in tab order, then repositories that only have chats (by
+/// Projects with their chats: open projects in tab order, then repositories that only have chats (by
 /// name). Chats keep their order (newest first).
 pub fn tree(open: &[Project], ws: &[Ws]) -> Vec<Node> {
     let mut nodes: Vec<Node> = open
@@ -145,21 +138,6 @@ pub fn clock(secs: u64) -> String {
     }
 }
 
-/// The short text on the right of a chat row: step / time when working, "!" when it needs
-/// you, "✓" when ready.
-pub fn right_text(w: &Ws) -> String {
-    match w.group {
-        Group::Working => match (w.step, w.secs) {
-            (Some((n, m)), _) => format!("{n}/{m}"),
-            (None, Some(s)) => clock(s),
-            _ => String::new(),
-        },
-        Group::NeedsYou => "!".into(),
-        Group::Ready => "✓".into(),
-        Group::Idle | Group::Done => String::new(),
-    }
-}
-
 /// The line under a chat's title: who works on it and how far it is.
 pub fn sub_text(w: &Ws) -> String {
     let mut who = short_name(w.kind).to_string();
@@ -250,22 +228,6 @@ pub fn counts(ws: &[Ws]) -> Counts {
         }
     }
     c
-}
-
-/// The status bar's agent summary parts ("2 working", "1 needs you", "2 ready"); empty when
-/// nothing is going on.
-pub fn summary(c: Counts) -> Vec<String> {
-    let mut v = Vec::new();
-    if c.working > 0 {
-        v.push(format!("{} working", c.working));
-    }
-    if c.needs > 0 {
-        v.push(format!("{} needs you", c.needs));
-    }
-    if c.ready > 0 {
-        v.push(format!("{} ready", c.ready));
-    }
-    v
 }
 
 /// Morning / afternoon / evening greeting for the local hour.
@@ -390,11 +352,9 @@ mod tests {
     fn row_texts() {
         let mut w = ws(1, "/r", Group::Working);
         w.secs = Some(133);
-        assert_eq!(right_text(&w), "2:13");
         assert_eq!(sub_text(&w), "Claude · 2:13");
         w.step = Some((2, 4));
         w.model = "claude-opus-5-5".into();
-        assert_eq!(right_text(&w), "2/4");
         assert_eq!(sub_text(&w), "Claude · Opus 5.5 · step 2/4 · 2:13");
         assert_eq!(fraction(&w), Some(0.5));
         w.secs = None;
@@ -405,11 +365,9 @@ mod tests {
         let mut r = ws(2, "/r", Group::Ready);
         r.files = 1;
         r.commits = 2;
-        assert_eq!(right_text(&r), "✓");
         assert_eq!(progress_text(&r), "1 file · 2 commits");
         let mut n = ws(3, "/r", Group::NeedsYou);
         n.why = "asks: Bash".into();
-        assert_eq!(right_text(&n), "!");
         assert_eq!(progress_text(&n), "asks: Bash");
         assert_eq!(changes_text(0, 0), "no changes");
         assert_eq!(changes_text(3, 0), "3 files");
@@ -417,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn counts_and_summary() {
+    fn counts_per_group() {
         let chats = [
             ws(1, "/a", Group::Working),
             ws(2, "/a", Group::Working),
@@ -435,8 +393,6 @@ mod tests {
                 ready: 1
             }
         );
-        assert_eq!(summary(c), ["2 working", "1 needs you", "1 ready"]);
-        assert!(summary(Counts::default()).is_empty());
     }
 
     #[test]

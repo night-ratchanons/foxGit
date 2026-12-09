@@ -296,6 +296,26 @@ struct CreateForm {
     ai_error: Option<String>,
 }
 
+/// GitHub mode's lists, as the project menu names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Pulls,
+    Issues,
+    Actions,
+    /// Actions runs of the current branch.
+    Ci,
+    Releases,
+}
+
+/// The counts next to the project menu's GitHub items (None = not read yet).
+#[derive(Clone, Debug, Default)]
+pub struct MenuCounts {
+    pub prs: Option<usize>,
+    pub issues: Option<usize>,
+    pub running: usize,
+    pub release: Option<String>,
+}
+
 pub struct Hub {
     repos: HashMap<PathBuf, RepoHub>,
     commit_checks: HashMap<String, Loadable<Vec<Check>>>,
@@ -576,6 +596,76 @@ impl Hub {
     pub fn open_run(&mut self, repo: &std::path::Path, run: u64, job: Option<u64>) {
         self.repos.entry(repo.to_path_buf()).or_default().kind = ListKind::Actions;
         self.actions.open_run(repo, run, job);
+    }
+
+    /// What the project menu shows next to GitHub's items (and loads the open pull requests and
+    /// issues when `load` — the GitHub group is open — on a thread, at most every few minutes).
+    pub fn menu_counts(&mut self, info: &RepoInfo, load: bool) -> MenuCounts {
+        if load {
+            if let (Some(slug), Some(token)) = (&info.slug, &info.token) {
+                let rh = self.repos.entry(info.path.clone()).or_default();
+                if !rh.closed {
+                    if rh.pulls.stale() {
+                        rh.pulls.loading = true;
+                        let (slug, token, repo) = (slug.clone(), token.clone(), info.path.clone());
+                        spawn(&self.tx, &self.ctx, move || Msg::Pulls {
+                            result: github::list_pulls(&token, &slug, "open").map_err(err),
+                            repo,
+                            closed: false,
+                        });
+                    }
+                    if rh.issues.stale() {
+                        rh.issues.loading = true;
+                        let (slug, token, repo) = (slug.clone(), token.clone(), info.path.clone());
+                        spawn(&self.tx, &self.ctx, move || Msg::Issues {
+                            result: github::list_issues(&token, &slug, "open").map_err(err),
+                            repo,
+                            closed: false,
+                        });
+                    }
+                }
+            }
+        }
+        let rh = self.repos.get(&info.path);
+        let open = rh.filter(|r| !r.closed);
+        MenuCounts {
+            prs: open.and_then(|r| r.pulls.value.as_ref()).map(Vec::len),
+            issues: open.and_then(|r| r.issues.value.as_ref()).map(Vec::len),
+            running: self.actions.running(&info.path),
+            release: self.releases.latest(&info.path),
+        }
+    }
+
+    /// The list GitHub mode shows for a repository.
+    pub fn section(&self, repo: &std::path::Path) -> Section {
+        let kind = self.repos.get(repo).map(|r| r.kind).unwrap_or_default();
+        match kind {
+            ListKind::Pulls => Section::Pulls,
+            ListKind::Issues => Section::Issues,
+            ListKind::Actions if self.actions.this_branch(repo) => Section::Ci,
+            ListKind::Actions => Section::Actions,
+            ListKind::Releases => Section::Releases,
+        }
+    }
+
+    /// Show this list in GitHub mode (the project menu's items).
+    pub fn show_section(&mut self, repo: &std::path::Path, s: Section) {
+        let rh = self.repos.entry(repo.to_path_buf()).or_default();
+        let kind = match s {
+            Section::Pulls => ListKind::Pulls,
+            Section::Issues => ListKind::Issues,
+            Section::Actions | Section::Ci => ListKind::Actions,
+            Section::Releases => ListKind::Releases,
+        };
+        if rh.kind != kind {
+            rh.kind = kind;
+            rh.selected = None;
+        }
+        match s {
+            Section::Actions => self.actions.set_this_branch(repo, false),
+            Section::Ci => self.actions.set_this_branch(repo, true),
+            _ => {}
+        }
     }
 
     /// The repository whose pull request was just created (to show it).
@@ -1391,26 +1481,19 @@ impl Hub {
                     return;
                 }
                 let rh = self.repos.entry(info.path.clone()).or_default();
-                ui.add_space(6.0);
-                let mut idx = match rh.kind {
-                    ListKind::Pulls => 0,
-                    ListKind::Issues => 1,
-                    ListKind::Actions => 2,
-                    ListKind::Releases => 3,
-                };
-                if theme::segmented(
-                    ui,
-                    &["Pull requests", "Issues", "Actions", "Releases"],
-                    &mut idx,
-                ) {
-                    rh.kind = [
-                        ListKind::Pulls,
-                        ListKind::Issues,
-                        ListKind::Actions,
-                        ListKind::Releases,
-                    ][idx];
-                    rh.selected = None;
-                }
+                // the project menu (GitHub group) picks the list; its name heads the column
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(match rh.kind {
+                        ListKind::Pulls => "Pull requests",
+                        ListKind::Issues => "Issues",
+                        ListKind::Actions => "Actions",
+                        ListKind::Releases => "Releases",
+                    })
+                    .size(16.0)
+                    .strong()
+                    .color(p.text_strong),
+                );
                 if rh.kind == ListKind::Actions {
                     ui.add_space(6.0);
                     self.actions.sidebar(ui, info);
@@ -2286,6 +2369,17 @@ impl Hub {
         };
         rh.selected = Some(14);
         rh.details.insert(14, detail);
+    }
+
+    /// Dev only: passing checks for a commit (no network).
+    pub fn demo_ci(&mut self, sha: &str) {
+        let l = self.commit_checks.entry(sha.to_string()).or_default();
+        l.value = Some(vec![Check {
+            name: "build".into(),
+            state: CheckState::Success,
+            url: None,
+        }]);
+        l.at = Some(Instant::now());
     }
 
     /// The open New pull request form, filled in (preview, reviewers, labels, milestone).
