@@ -15,7 +15,8 @@ pub enum Block {
     /// (indent level, marker: None = bullet / Some(n) = numbered, task: None / Some(done), text)
     Item(usize, Option<u32>, Option<bool>, String),
     Quote(String),
-    Code(String),
+    /// A fenced code block: its text and the fence's language ("" = none).
+    Code(String, String),
     Table(Vec<Vec<String>>),
     Rule,
 }
@@ -134,13 +135,14 @@ pub fn parse(text: &str) -> Vec<Block> {
         if t.starts_with("```") || t.starts_with("~~~") {
             flush(&mut para, &mut out);
             let fence = &t[..3];
+            let lang = t[3..].split_whitespace().next().unwrap_or("").to_string();
             let mut code = Vec::new();
             i += 1;
             while i < lines.len() && !lines[i].trim().starts_with(fence) {
                 code.push(lines[i]);
                 i += 1;
             }
-            out.push(Block::Code(code.join("\n")));
+            out.push(Block::Code(code.join("\n"), lang));
             i += 1;
             continue;
         }
@@ -381,6 +383,70 @@ fn paragraph(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
     ui.painter().galley(rect.min, galley, color);
 }
 
+/// A code block's text with syntax colours by its fence language (cached per block; plain
+/// until the syntax set has loaded).
+fn code_job(ui: &egui::Ui, code: &str, lang: &str, p: &theme::Palette) -> LayoutJob {
+    use std::hash::{Hash, Hasher};
+    let font = FontId::monospace(12.5);
+    let fmt = |c: Color32| TextFormat::simple(font.clone(), c);
+    let plain = |code: &str| {
+        let mut j = LayoutJob::default();
+        j.append(code, 0.0, fmt(p.text));
+        j
+    };
+    if lang.trim().is_empty() {
+        return plain(code);
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (code, lang).hash(&mut h);
+    let id = egui::Id::unique(("md_code_hl", h.finish()));
+    let ctx = ui.ctx();
+    let spans =
+        match ctx.data(|d| d.get_temp::<std::sync::Arc<Vec<crate::highlight::LineSpans>>>(id)) {
+            Some(s) => s,
+            None => match crate::highlight::code_block(lang, code) {
+                Some(s) => {
+                    let s = std::sync::Arc::new(s);
+                    ctx.data_mut(|d| d.insert_temp(id, s.clone()));
+                    s
+                }
+                None => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                    return plain(code);
+                }
+            },
+        };
+    if spans.is_empty() {
+        return plain(code);
+    }
+    let mut j = LayoutJob::default();
+    for (n, line) in code.lines().enumerate() {
+        if n > 0 {
+            j.append("\n", 0.0, fmt(p.text));
+        }
+        let mut pos = 0usize;
+        for sp in spans.get(n).and_then(|s| s.as_deref()).unwrap_or(&[]) {
+            let (a, b) = (sp.start as usize, (sp.end as usize).min(line.len()));
+            if a < pos || a >= b || !line.is_char_boundary(a) || !line.is_char_boundary(b) {
+                continue;
+            }
+            if a > pos {
+                j.append(&line[pos..a], 0.0, fmt(p.text));
+            }
+            j.append(
+                &line[a..b],
+                0.0,
+                fmt(crate::highlight::tok_color(sp.tok, p.dark, p.text)),
+            );
+            pos = b;
+        }
+        if pos < line.len() {
+            j.append(&line[pos..], 0.0, fmt(p.text));
+        }
+    }
+    j
+}
+
 /// Render Markdown into the remaining width.
 pub fn show(ui: &mut egui::Ui, text: &str) {
     let p = pal(ui);
@@ -453,7 +519,8 @@ pub fn show(ui: &mut egui::Ui, text: &str) {
                             );
                         });
                 }
-                Block::Code(c) => {
+                Block::Code(c, lang) => {
+                    let job = code_job(ui, c, lang, p);
                     egui::Frame::new()
                         .fill(p.crust)
                         .stroke(Stroke::new(1.0, p.border))
@@ -464,15 +531,7 @@ pub fn show(ui: &mut egui::Ui, text: &str) {
                             egui::ScrollArea::horizontal()
                                 .id_salt(c.len() as u64 ^ 0x5eed)
                                 .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(c)
-                                                .monospace()
-                                                .size(12.5)
-                                                .color(p.text),
-                                        )
-                                        .extend(),
-                                    );
+                                    ui.add(egui::Label::new(job).extend());
                                 });
                         });
                 }
@@ -527,7 +586,7 @@ mod tests {
                 Block::Item(1, None, None, "nested".into()),
                 Block::Item(0, Some(1), None, "first".into()),
                 Block::Quote("quote\nmore".into()),
-                Block::Code("let x = 1;".into()),
+                Block::Code("let x = 1;".into(), "rust".into()),
                 Block::Table(vec![
                     vec!["a".into(), "b".into()],
                     vec!["1".into(), "2".into()]

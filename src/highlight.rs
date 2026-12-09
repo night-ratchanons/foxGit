@@ -316,6 +316,25 @@ pub fn highlight_lines<'a>(
     out
 }
 
+/// Highlights a Markdown code block by its fence language (```` ```rust ````, `ts`, `py` …).
+/// `None` while the syntax set is still loading (never blocks: try again on a later frame);
+/// empty when highlighting is off, the language is unknown or the block is too big.
+pub fn code_block(lang: &str, code: &str) -> Option<Vec<LineSpans>> {
+    let ss = SYNTAXES.get()?;
+    let lang = lang.trim();
+    if lang.is_empty() || !crate::diffopts::get().syntax || code.len() > MAX_FILE {
+        return Some(Vec::new());
+    }
+    let syn = ss
+        .find_syntax_by_token(lang)
+        .or_else(|| ss.find_syntax_by_name(lang))
+        .filter(|s| s.name != "Plain Text");
+    Some(match syn {
+        Some(syn) => highlight_lines(ss, syn, code.lines()),
+        None => Vec::new(),
+    })
+}
+
 /// Highlights a whole file given as lines (blame). Blocking: call it on a worker thread.
 /// Empty when highlighting is off, the language is unknown or the file is too big.
 pub fn text_lines(path: &str, lines: &[String]) -> Vec<LineSpans> {
@@ -754,6 +773,21 @@ mod tests {
 
     fn ss() -> &'static SyntaxSet {
         syntaxes()
+    }
+
+    #[test]
+    fn markdown_code_blocks_by_fence_language() {
+        ss();
+        let spans = code_block("rust", "pub fn list() {}\nlet x = 1;").expect("loaded");
+        assert_eq!(spans.len(), 2);
+        let first = spans[0].as_deref().unwrap();
+        assert!(first.iter().any(|s| s.tok == Tok::Keyword), "{first:?}");
+        assert!(code_block("ts", "const a = 1").unwrap()[0].is_some());
+        assert!(
+            code_block("", "x").unwrap().is_empty(),
+            "no language: plain"
+        );
+        assert!(code_block("no-such-lang", "x").unwrap().is_empty());
     }
 
     fn toks(line: &str, spans: &LineSpans) -> Vec<(String, Tok)> {
