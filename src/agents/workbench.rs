@@ -729,6 +729,36 @@ fn job(parts: Parts, font: &FontId) -> egui::text::LayoutJob {
     j
 }
 
+/// Which way a painted caret points.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Caret {
+    Down,
+    Right,
+    Up,
+}
+
+/// A small filled triangle (▾ ▸ ▴ drawn as shapes: the glyphs come from whatever system font
+/// covers them first and their size varies).
+pub(super) fn paint_caret(painter: &egui::Painter, c: egui::Pos2, dir: Caret, color: Color32) {
+    let (w, h) = (4.0, 2.6);
+    let pts = match dir {
+        Caret::Down => vec![c + vec2(-w, -h), c + vec2(w, -h), c + vec2(0.0, h)],
+        Caret::Up => vec![c + vec2(-w, h), c + vec2(w, h), c + vec2(0.0, -h)],
+        Caret::Right => vec![c + vec2(-h, -w), c + vec2(-h, w), c + vec2(h, 0.0)],
+    };
+    painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+
+/// A trailing " ▾" / " ▸" (or a lone "▾" / "▴") of a label becomes a painted caret.
+fn caret_of(text: &str) -> (&str, Option<Caret>) {
+    for (glyph, dir) in [("▾", Caret::Down), ("▸", Caret::Right), ("▴", Caret::Up)] {
+        if let Some(rest) = text.strip_suffix(glyph) {
+            return (rest.trim_end(), Some(dir));
+        }
+    }
+    (text, None)
+}
+
 /// A painted button of `parts` (each with its colour).
 pub(super) fn button_parts(ui: &mut egui::Ui, parts: Parts, kind: Btn, enabled: bool) -> Response {
     let lk = look(pal(ui));
@@ -738,9 +768,23 @@ pub(super) fn button_parts(ui: &mut egui::Ui, parts: Parts, kind: Btn, enabled: 
         Btn::Icon => (FontId::proportional(13.0), vec2(6.0, 3.0), 6.0),
         _ => (FontId::proportional(12.5), vec2(12.0, 6.0), 8.0),
     };
-    let g = ui.painter().layout_job(job(parts, &font));
+    // a trailing ▾ / ▸ is painted (see `paint_caret`)
+    let mut owned: Vec<(&str, Color32)> = parts.to_vec();
+    let mut caret = None;
+    if let Some(last) = owned.last_mut() {
+        let (rest, c) = caret_of(last.0);
+        last.0 = rest;
+        caret = c.map(|c| (c, last.1));
+    }
+    let g = ui.painter().layout_job(job(&owned, &font));
+    let text_w = g.size().x;
+    let caret_w = match caret {
+        Some(_) if text_w > 0.0 => 13.0,
+        Some(_) => 9.0,
+        None => 0.0,
+    };
     let size = vec2(
-        g.size().x + pad.x * 2.0,
+        text_w + caret_w + pad.x * 2.0,
         (g.size().y + pad.y * 2.0).max(20.0),
     );
     let sense = if enabled {
@@ -776,11 +820,12 @@ pub(super) fn button_parts(ui: &mut egui::Ui, parts: Parts, kind: Btn, enabled: 
         };
         let painter = ui.painter();
         painter.rect(rect, radius, fill, stroke, egui::StrokeKind::Inside);
-        painter.galley(
-            pos2(rect.left() + pad.x, rect.center().y - g.size().y / 2.0),
-            g,
-            p.text,
-        );
+        let gy = rect.center().y - g.size().y / 2.0;
+        painter.galley(pos2(rect.left() + pad.x, gy), g, p.text);
+        if let Some((dir, c)) = caret {
+            let x = rect.right() - pad.x - 4.5;
+            paint_caret(painter, pos2(x, rect.center().y + 0.5), dir, c);
+        }
     }
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -815,9 +860,9 @@ pub(super) fn split_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> (Res
     let g = ui
         .painter()
         .layout_no_wrap(text.to_string(), font.clone(), fg);
-    let caret = ui.painter().layout_no_wrap("▾".into(), font, p.on_accent);
+    let _ = font;
     let h = (g.size().y + 12.0).max(20.0);
-    let (wm, wc) = (g.size().x + 24.0, caret.size().x + 16.0);
+    let (wm, wc) = (g.size().x + 24.0, 24.0);
     let (rect, _) = ui.allocate_exact_size(vec2(wm + wc, h), Sense::hover());
     let main = Rect::from_min_size(rect.min, vec2(wm, h));
     let more = Rect::from_min_max(pos2(main.right(), rect.top()), rect.max);
@@ -872,12 +917,10 @@ pub(super) fn split_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> (Res
             g,
             fg,
         );
-        painter.galley(
-            pos2(
-                more.center().x - caret.size().x / 2.0,
-                more.center().y - caret.size().y / 2.0,
-            ),
-            caret,
+        paint_caret(
+            painter,
+            more.center() + vec2(0.0, 0.5),
+            Caret::Down,
             p.on_accent,
         );
     }
@@ -885,6 +928,29 @@ pub(super) fn split_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> (Res
         rm.on_hover_cursor(egui::CursorIcon::PointingHand),
         rc.on_hover_cursor(egui::CursorIcon::PointingHand),
     )
+}
+
+/// Small clickable text with a painted caret after it ("edit ▾").
+pub(super) fn text_caret(ui: &mut egui::Ui, text: &str, color: Color32) -> Response {
+    let (text, caret) = caret_of(text);
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), FontId::proportional(12.0), color);
+    let w = g.size().x + if caret.is_some() { 12.0 } else { 0.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, g.size().y.max(16.0)), Sense::click());
+    let c = if resp.hovered() { pal(ui).text } else { color };
+    let gw = g.size().x;
+    ui.painter()
+        .galley(pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, c);
+    if let Some(dir) = caret {
+        paint_caret(
+            ui.painter(),
+            pos2(rect.left() + gw + 7.0, rect.center().y + 0.5),
+            dir,
+            c,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A rounded pill (header) — clickable.

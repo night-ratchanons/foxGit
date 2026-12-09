@@ -444,13 +444,8 @@ fn tray(ui: &mut egui::Ui, t: &mut Task, lk: &Look) -> bool {
                     );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let edit = ui
-                        .add(
-                            egui::Label::new(RichText::new("edit ▾").size(12.0).color(p.subtext))
-                                .sense(egui::Sense::click()),
-                        )
-                        .on_hover_text("Add, reorder, edit or remove steps")
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let edit = super::text_caret(ui, "edit ▾", p.subtext)
+                        .on_hover_text("Add, reorder, edit or remove steps");
                     egui::Popup::menu(&edit)
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .show(|ui| {

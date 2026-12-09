@@ -105,6 +105,7 @@ irm https://github.com/night-ratchanons/foxGit/releases/latest/download/install.
 
 <p align="center"><img src="docs/screenshots/status.png" width="49%" alt="Changes"> <img src="docs/screenshots/light.png" width="49%" alt="Light theme"></p>
 <p align="center"><img src="docs/screenshots/projects.png" width="49%" alt="Projects"></p>
+<p align="center"><img src="docs/screenshots/workbench.png" width="98%" alt="Agent chat workbench"></p>
 
 ### ปุ่มลัด
 
