@@ -456,6 +456,11 @@ impl FoxGitApp {
                     self.dark = false;
                     self.apply_theme(ctx);
                 }
+                // light is the default now: `dark` shows the dark theme
+                "dark" => {
+                    self.dark = true;
+                    self.apply_theme(ctx);
+                }
                 "railwide" => self.nav.rail_wide = true,
                 "railhover" => {
                     let n: usize = arg.parse().unwrap_or(0);

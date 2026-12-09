@@ -6,6 +6,19 @@ into the GitHub Release notes.
 ## [Unreleased]
 
 ### New
+- **A new look (the FoxTrace look).** FoxGit is light by default now — white pages, a pale
+  green-grey sidebar, deep green accents, cards with thin borders, coloured status chips — with
+  the same navigation as before. The fonts are Inter, Noto Sans Thai (Thai text looks much
+  better) and JetBrains Mono, bundled with the app, with real bold weights; icons are one set of
+  line icons everywhere. The rail and the project menu run the full height (the FoxGit logo /
+  menu sits on top of the rail); the bar over the page has the path, the ⌘K search, "● n
+  working" and the usage chip. The menu starts with a project card (folder, branch, ↓ / ↑ with
+  counts) and ends with how the branch stands against its upstream ("Up to date with
+  origin/main · fetched 2 min ago"). Every page starts with the same header — what it is, what's
+  pending ("3 files changed · nothing staged · 2 commits to push") and its actions on the right
+  (Push 2, Stash, Branch, Fetch; New pull request; Open in editor; New chat …); Changes shows its
+  file lists, diff and commit box as cards. The dark theme is still there (☰ menu → theme) with
+  the same green accent; existing installs switch to the light look once.
 - **A simpler project menu.** Only the group of the page you're on is open — the others (AI ·
   Git · GitHub · Code · Tasks) are one clear line each with their summary (● 1 working · ! 1,
   ± 3, PR 5 · CI ●, dev, CU 12); a click opens the group where you left it. Group names are
