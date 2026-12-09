@@ -1,13 +1,16 @@
-//! Home's big box: what to do, in which project, from which branch, with which agent and model,
-//! Chat | Terminal, Plan first → Start (⌘↩) opens a new workspace with the agent working on it,
-//! or Open empty chat.
+//! Home's big box (inside the "Start a task" card): what to do, in which project, from which
+//! branch, with which agent and model, Chat | Terminal, Plan first → Start (⌘↩) opens a new
+//! workspace with the agent working on it, or Open empty chat. Images: ⌘V / drop / the camera
+//! button; idea chips fill the box.
 
 use super::{HomeData, HomeEvent, Pickable, Start};
+use crate::agents::attach;
 use crate::agents::overview::model_label;
 use crate::agents::{AgentKind, StartMode};
+use crate::look::{self, Kind, Lead};
 use crate::theme::{self, pal};
 use eframe::egui;
-use egui::{vec2, Color32, RichText, Stroke};
+use egui::{pos2, vec2, Id, RichText, Sense, Stroke};
 use std::path::PathBuf;
 
 #[derive(Default)]
@@ -23,7 +26,12 @@ pub struct Composer {
     pub mode: Option<StartMode>,
     pub plan: bool,
     focus: bool,
+    /// Width of the pickers row last frame (decides whether Open empty chat fits next to it).
+    controls_w: f32,
 }
+
+/// Width of "Open empty chat" and the gap before it.
+const EMPTY_W: f32 = 150.0;
 
 impl Composer {
     /// Put a starting point in the box (idea chips).
@@ -86,73 +94,123 @@ impl Composer {
         };
         let mut submit = false;
         let mut empty = false;
-        let frame = egui::Frame::new()
-            .fill(p.raised)
-            .stroke(Stroke::new(1.0, theme::alpha(p.accent, 0.45)))
-            .corner_radius(14.0)
-            .inner_margin(egui::Margin::symmetric(14, 12))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let r = ui.add(
-                    egui::TextEdit::multiline(&mut self.text)
-                        .hint_text(
-                            "e.g. “Add a Settings page where users can change their password, with tests” · paste a screenshot with ⌘V",
-                        )
-                        .frame(egui::Frame::new())
-                        .margin(egui::Margin::ZERO)
-                        .font(egui::FontId::proportional(14.5))
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY),
-                );
-                if self.focus {
-                    r.request_focus();
-                    self.focus = false;
-                }
-                if r.has_focus()
-                    && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter))
-                {
-                    submit = true;
-                }
-                // images: ⌘V / drop / 📷 (copied into the new copy when it starts)
-                let take = r.has_focus() || ui.memory(|m| m.focused().is_none());
-                if let Some(e) = crate::agents::attach::strip(ui, &mut self.text, None, take) {
-                    ui.label(RichText::new(e).small().color(p.red));
-                }
-                ui.add_space(6.0);
-                // one row when there's room, else the buttons go on a row of their own
-                if ui.available_width() >= 860.0 {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        self.controls(ui, d, repo.as_ref(), &base, kind, mode);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let r = self.buttons(ui, repo.is_some(), kind.is_some(), mode);
-                            submit |= r.0;
-                            empty |= r.1;
-                        });
-                    });
-                } else {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        self.controls(ui, d, repo.as_ref(), &base, kind, mode);
-                    });
-                    ui.add_space(4.0);
-                    let w = ui.available_width();
-                    let rtl = egui::Layout::right_to_left(egui::Align::Center);
-                    ui.allocate_ui_with_layout(vec2(w, 30.0), rtl, |ui| {
-                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        let r = self.buttons(ui, repo.is_some(), kind.is_some(), mode);
-                        submit |= r.0;
-                        empty |= r.1;
-                    });
+        ui.spacing_mut().item_spacing = vec2(7.0, 8.0);
+        // the text box
+        let edge = look::mix(p.border_strong, p.accent, 0.18);
+        let r = ui.add(
+            egui::TextEdit::multiline(&mut self.text)
+                .id(Id::unique("home_composer_text"))
+                .hint_text(
+                    "Describe the work — it runs in its own copy of the project, on its own branch… (paste a screenshot with ⌘V)",
+                )
+                .frame(
+                    egui::Frame::new()
+                        .fill(p.input)
+                        .stroke(Stroke::new(1.0, edge))
+                        .corner_radius(11)
+                        .inner_margin(egui::Margin::symmetric(14, 12)),
+                )
+                .font(egui::FontId::proportional(14.0))
+                .desired_rows(2)
+                .desired_width(f32::INFINITY),
+        );
+        if r.has_focus() {
+            ui.painter().rect_stroke(
+                r.rect,
+                11.0,
+                Stroke::new(1.5, p.accent),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().rect_stroke(
+                r.rect.expand(3.0),
+                14.0,
+                Stroke::new(3.0, theme::alpha(p.accent, 0.12)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if self.focus {
+            r.request_focus();
+            self.focus = false;
+        }
+        if r.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
+            submit = true;
+        }
+        // images: ⌘V / drop / the camera button (copied into the new copy when it starts)
+        let ctx = ui.ctx().clone();
+        let shot = Id::unique("home_composer_shot");
+        let take = r.has_focus() || ui.memory(|m| m.focused().is_none());
+        let mut err = None;
+        if take {
+            err = attach::take_images(&ctx, &mut self.text);
+        }
+        if let Some(e) = attach::poll_shot(&ctx, shot, &mut self.text) {
+            err = Some(e);
+        }
+        let hovering = take && attach::hovering_images(&ctx);
+        if !attach::mentions(&self.text).is_empty() || hovering {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                attach::image_chips(ui, &mut self.text, None);
+                if hovering {
+                    ui.label(
+                        RichText::new("Drop to attach the image(s)")
+                            .size(12.5)
+                            .strong()
+                            .color(p.accent),
+                    );
                 }
             });
-        // a soft ring around the box
-        ui.painter().rect_stroke(
-            frame.response.rect.expand(3.0),
-            16.0,
-            Stroke::new(3.0, theme::alpha(p.accent, 0.07)),
-            egui::StrokeKind::Inside,
-        );
+        }
+        if let Some(e) = err {
+            ui.label(RichText::new(e).size(12.5).color(p.red));
+        }
+        ui.add_space(4.0);
+        // the pickers, then Open empty chat at the right when it fits
+        let ready = repo.is_some() && kind.is_some();
+        let one_row = ui.available_width() >= self.controls_w + EMPTY_W;
+        if one_row {
+            ui.horizontal(|ui| {
+                self.controls(ui, d, repo.as_ref(), &base, kind, mode, shot);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    empty |= empty_button(ui, ready);
+                });
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                self.controls(ui, d, repo.as_ref(), &base, kind, mode, shot);
+            });
+        }
+        // Start, then idea chips
+        ui.horizontal_wrapped(|ui| {
+            let has_text = !self.text.trim().is_empty();
+            let can = ready && (has_text || mode == StartMode::Terminal);
+            let label = format!("Start  {}", theme::shortcut("↩"));
+            let r = look::button(ui, "play", &label, Kind::Primary, true, can);
+            if !can {
+                r.on_hover_text(if repo.is_none() {
+                    "Open a project first"
+                } else if kind.is_none() {
+                    "Install an agent CLI first (Claude Code, Codex …)"
+                } else {
+                    "Type what the agent should do"
+                });
+            } else if r.clicked() {
+                submit = true;
+            }
+            if !one_row {
+                empty |= empty_button(ui, ready);
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new("or try").size(12.0).color(p.faint));
+            for (k, (label, text)) in super::ideas(d).into_iter().enumerate() {
+                if idea_chip(ui, Id::unique(("home_idea", k)), &label)
+                    .on_hover_text(&text)
+                    .clicked()
+                {
+                    self.fill(&text);
+                }
+            }
+        });
         let (Some(repo), Some(kind)) = (repo, kind) else {
             return;
         };
@@ -177,7 +235,8 @@ impl Composer {
         }
     }
 
-    /// Project · base branch · agent + model · Chat | Terminal · Plan first.
+    /// Project · base branch · agent + model · Chat | Terminal · Plan first · screenshot.
+    #[allow(clippy::too_many_arguments)]
     fn controls(
         &mut self,
         ui: &mut egui::Ui,
@@ -186,91 +245,63 @@ impl Composer {
         base: &str,
         kind: Option<AgentKind>,
         mode: StartMode,
+        shot: Id,
     ) {
-        self.project_pick(ui, d, repo);
-        self.base_pick(ui, d, repo, base);
-        self.agent_pick(ui, d, kind);
+        let gap = ui.spacing().item_spacing.x;
+        let mut w = 0.0;
+        w += self.project_pick(ui, d, repo).rect.width() + gap;
+        w += self.base_pick(ui, d, repo, base).rect.width() + gap;
+        w += self.agent_pick(ui, d, kind).rect.width() + gap;
         let mut idx = usize::from(mode == StartMode::Terminal);
-        if small_seg(ui, "home_mode", &["Chat", "Terminal"], &mut idx) {
+        let before = ui.cursor().left();
+        if look::seg(ui, Id::unique("home_mode"), &["Chat", "Terminal"], &mut idx) {
             self.mode = Some(if idx == 1 {
                 StartMode::Terminal
             } else {
                 StartMode::Chat
             });
         }
-        let plan = egui::Button::selectable(
-            self.plan,
-            RichText::new(if self.plan {
-                "☑ Plan first"
-            } else {
-                "☐ Plan first"
-            })
-            .small(),
-        )
-        .min_size(vec2(0.0, 24.0));
-        if ui
-            .add(plan)
-            .on_hover_text("It proposes a plan and waits before changing anything")
-            .clicked()
-        {
+        w += (ui.cursor().left() - before).max(120.0);
+        let r = look::check(ui, Id::unique("home_plan"), self.plan, "Plan first")
+            .on_hover_text("It proposes a plan and waits before changing anything");
+        if r.clicked() {
             self.plan = !self.plan;
         }
+        w += r.rect.width() + gap;
+        if cfg!(target_os = "macos") {
+            let busy = attach::shot_busy(ui.ctx(), shot);
+            let r = look::button(ui, "camera", "", Kind::Secondary, true, !busy).on_hover_text(
+                if busy {
+                    "Select an area of the screen…"
+                } else {
+                    "Take a screenshot of an area of the screen and attach it (⌘V pastes an image too, or drop image files here)"
+                },
+            );
+            if r.clicked() {
+                attach::start_shot(ui.ctx(), shot);
+            }
+            w += r.rect.width() + gap;
+        }
+        self.controls_w = w;
     }
 
-    /// Start · Open empty chat (right to left). Returns (start, empty chat) clicked.
-    fn buttons(
+    fn project_pick(
         &mut self,
         ui: &mut egui::Ui,
-        has_repo: bool,
-        has_agent: bool,
-        mode: StartMode,
-    ) -> (bool, bool) {
+        d: &HomeData<'_>,
+        cur: Option<&Pickable>,
+    ) -> egui::Response {
         let p = pal(ui);
-        let (mut submit, mut empty) = (false, false);
-        let has_text = !self.text.trim().is_empty();
-        let ready = has_repo && has_agent;
-        let can = ready && (has_text || mode == StartMode::Terminal);
-        let label = format!("Start  {}", theme::shortcut("↩"));
-        let start = egui::Button::new(RichText::new(label).strong().color(p.on_accent))
-            .fill(p.accent)
-            .stroke(Stroke::NONE)
-            .corner_radius(8.0)
-            .min_size(vec2(0.0, 28.0));
-        let r = ui.add_enabled(can, start);
-        let r = if !ready {
-            r.on_disabled_hover_text(if !has_repo {
-                "Open a project first"
-            } else {
-                "Install an agent CLI first (Claude Code, Codex …)"
-            })
-        } else {
-            r.on_disabled_hover_text("Type what the agent should do")
-        };
-        if r.clicked() {
-            submit = true;
+        let id = Id::unique("home_pick_project");
+        let r = match cur {
+            Some(c) => {
+                let initials = crate::nav::model::initials(&c.name);
+                let color = crate::nav::model::square_color(c.color);
+                look::picker(ui, id, Lead::Square(&initials, color), &c.name)
+            }
+            None => look::picker(ui, id, Lead::Icon("folder"), "no project"),
         }
-        if ui
-            .add_enabled(
-                ready,
-                egui::Button::new(RichText::new("Open empty chat").small())
-                    .fill(Color32::TRANSPARENT)
-                    .min_size(vec2(0.0, 28.0)),
-            )
-            .on_hover_text("A new workspace with nothing sent yet — type your first message in it")
-            .clicked()
-        {
-            empty = true;
-        }
-        (submit, empty)
-    }
-
-    fn project_pick(&mut self, ui: &mut egui::Ui, d: &HomeData<'_>, cur: Option<&Pickable>) {
-        let p = pal(ui);
-        let text = match cur {
-            Some(c) => format!("in  {}  ⏷", c.name),
-            None => "no project  ⏷".into(),
-        };
-        let r = pick_button(ui, &text);
+        .on_hover_text("The project the new workspace is made from");
         egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(220.0);
             if d.pickable.is_empty() {
@@ -297,6 +328,7 @@ impl Composer {
                 }
             }
         });
+        r
     }
 
     fn base_pick(
@@ -305,11 +337,16 @@ impl Composer {
         d: &HomeData<'_>,
         repo: Option<&Pickable>,
         base: &str,
-    ) {
+    ) -> egui::Response {
         let p = pal(ui);
-        let r = pick_button(ui, &format!("from  {base}  ⏷"))
-            .on_hover_text("The branch the new workspace starts from");
-        let Some(repo) = repo else { return };
+        let r = look::picker(
+            ui,
+            Id::unique("home_pick_base"),
+            Lead::Icon("branch"),
+            &format!("from {base}"),
+        )
+        .on_hover_text("The branch the new workspace starts from");
+        let Some(repo) = repo else { return r };
         egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(200.0);
             match &d.branches {
@@ -338,23 +375,29 @@ impl Composer {
                 }
             }
         });
+        r
     }
 
-    fn agent_pick(&mut self, ui: &mut egui::Ui, d: &HomeData<'_>, kind: Option<AgentKind>) {
+    fn agent_pick(
+        &mut self,
+        ui: &mut egui::Ui,
+        d: &HomeData<'_>,
+        kind: Option<AgentKind>,
+    ) -> egui::Response {
         let p = pal(ui);
         let text = match kind {
             Some(k) => {
                 let m = model_label(k, &self.model(k, d));
-                let name = crate::shell::model::short_name(k);
                 if m.is_empty() {
-                    format!("✨ {name}  ⏷")
+                    k.name().to_string()
                 } else {
-                    format!("✨ {name} · {m}  ⏷")
+                    format!("{} · {m}", k.name())
                 }
             }
-            None => "✨ No agent installed  ⏷".into(),
+            None => "No agent installed".into(),
         };
-        let r = pick_button(ui, &text).on_hover_text("Agent and model");
+        let r = look::picker(ui, Id::unique("home_pick_agent"), Lead::Icon("bot"), &text)
+            .on_hover_text("Agent and model");
         egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(240.0);
             ui.label(RichText::new("AGENT").small().color(p.faint));
@@ -399,57 +442,54 @@ impl Composer {
                 self.model = Some((k, typed));
             }
         });
+        r
     }
 }
 
-/// A small dropdown-looking button.
-fn pick_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let p = pal(ui);
-    ui.add(
-        egui::Button::new(RichText::new(text).small().color(p.text))
-            .fill(p.surface0)
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(7.0)
-            .min_size(vec2(0.0, 24.0)),
-    )
+/// Open empty chat. Returns true when clicked.
+fn empty_button(ui: &mut egui::Ui, ready: bool) -> bool {
+    let r = look::button(ui, "", "Open empty chat", Kind::Secondary, true, ready);
+    if ready {
+        r.on_hover_text("A new workspace with nothing sent yet — type your first message in it")
+            .clicked()
+    } else {
+        r.on_hover_text("Open a project and install an agent CLI first");
+        false
+    }
 }
 
-/// A compact two- or three-way switch (24 px high).
-pub(crate) fn small_seg(
-    ui: &mut egui::Ui,
-    id: &str,
-    options: &[&str],
-    selected: &mut usize,
-) -> bool {
+/// A small white pill that fills the box with a starting point.
+fn idea_chip(ui: &mut egui::Ui, id: Id, label: &str) -> egui::Response {
     let p = pal(ui);
-    let mut changed = false;
-    ui.push_id(id, |ui| {
-        egui::Frame::new()
-            .fill(p.surface0)
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(7.0)
-            .inner_margin(egui::Margin::same(1))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    for (i, o) in options.iter().enumerate() {
-                        let on = *selected == i;
-                        let b = egui::Button::new(RichText::new(*o).small().color(if on {
-                            p.text_strong
-                        } else {
-                            p.subtext
-                        }))
-                        .fill(if on { p.surface2 } else { Color32::TRANSPARENT })
-                        .stroke(Stroke::NONE)
-                        .corner_radius(6.0)
-                        .min_size(vec2(0.0, 22.0));
-                        if ui.add(b).clicked() && !on {
-                            *selected = i;
-                            changed = true;
-                        }
-                    }
-                });
-            });
-    });
-    changed
+    let g = ui.painter().layout_job(theme::weighted_job(
+        label,
+        12.0,
+        theme::MEDIUM,
+        egui::Color32::PLACEHOLDER,
+    ));
+    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 22.0, 28.0), Sense::hover());
+    let resp = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = resp.hovered();
+    ui.painter().rect(
+        rect,
+        14.0,
+        if hover { p.hover } else { p.input },
+        Stroke::new(
+            1.0,
+            if hover {
+                look::mix(p.border_strong, p.accent, 0.4)
+            } else {
+                p.border
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        pos2(rect.left() + 11.0, rect.center().y - g.size().y / 2.0),
+        g,
+        if hover { p.text_strong } else { p.subtext },
+    );
+    resp
 }

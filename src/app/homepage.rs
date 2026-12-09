@@ -19,13 +19,16 @@ impl FoxGitApp {
         let ctx = ui.ctx().clone();
         let p = theme::pal(ui);
         // projects for the composer: the open ones (current first), then recent ones
+        let colors = self.tab_colors();
         let mut pickable: Vec<Pickable> = self
             .tabs
             .iter()
-            .map(|t| Pickable {
+            .zip(&colors)
+            .map(|(t, c)| Pickable {
                 path: t.path.clone(),
                 name: t.name.clone(),
                 open: true,
+                color: *c,
             })
             .collect();
         if self.active < pickable.len() {
@@ -39,6 +42,7 @@ impl FoxGitApp {
                     path,
                     name: pr.name(),
                     open: false,
+                    color: tabs::project_color(&pr.path),
                 });
             }
         }
@@ -181,9 +185,11 @@ impl FoxGitApp {
             order.retain(|i| *i != self.active);
             order.insert(0, self.active);
         }
+        let colors = self.tab_colors();
         let mut cards = Vec::new();
         for i in order {
             let ci = self.head_ci(i);
+            let color = colors.get(i).copied().unwrap_or(egui::Color32::GRAY);
             let t = &self.tabs[i];
             let head = t.head_branch();
             cards.push(Card {
@@ -205,6 +211,7 @@ impl FoxGitApp {
                     .map(|c| model::ago(c.time, now))
                     .unwrap_or_default(),
                 pinned: pinned(&t.path),
+                color,
             });
         }
         for pr in tabs::sorted_projects(&self.projects).into_iter().take(12) {
@@ -234,6 +241,7 @@ impl FoxGitApp {
                 changes: 0,
                 ahead: 0,
                 ci: None,
+                color: tabs::project_color(&pr.path),
             });
         }
         cards
@@ -383,6 +391,7 @@ impl FoxGitApp {
                         exe,
                     );
                 }
+                HomeEvent::NewChat(repo) => self.new_workspace(repo),
                 HomeEvent::OpenChat(repo, id) => self.go_chat(&repo, id, ctx),
                 HomeEvent::ViewDiff(repo, id) => {
                     self.go_chat(&repo, id, ctx);
@@ -408,7 +417,7 @@ impl FoxGitApp {
                     self.open_launcher();
                     self.launcher.mode = mode;
                 }
-                HomeEvent::Board => self.go_board(false, None, ctx),
+                HomeEvent::Go(h) => self.go(crate::nav::model::Place::Home(h), ctx),
                 HomeEvent::Automations => self.go_board(true, None, ctx),
                 HomeEvent::Tasks(s) => self.go_tasks(Some(s), ctx),
                 HomeEvent::OpenItem {
@@ -417,6 +426,7 @@ impl FoxGitApp {
                     is_pr,
                 } => self.open_inbox_item(&repo, number, is_pr),
                 HomeEvent::Usage => self.usage.open = true,
+                HomeEvent::Settings => self.settings.open = true,
                 HomeEvent::SignIn => self.github.open_signin(),
                 HomeEvent::Ask(pick) => self.ask_on_task(pick),
                 HomeEvent::Batch { one_by_one, picks } => self.start_picks(one_by_one, picks),
