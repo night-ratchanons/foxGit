@@ -189,6 +189,31 @@ pub fn card<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .inner
 }
 
+/// The frame of a card that fills a panel (lists, diffs): white, thin border, 14 pt corners.
+pub fn card_frame(p: &theme::Palette, margin: i8) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.raised)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(14.0)
+        .inner_margin(egui::Margin::same(margin))
+}
+
+/// A panel's frame on the page background with the given outer margins (cards go inside).
+pub fn page_frame(p: &theme::Palette, left: i8, right: i8, top: i8, bottom: i8) -> egui::Frame {
+    egui::Frame::new().fill(p.base).inner_margin(egui::Margin {
+        left,
+        right,
+        top,
+        bottom,
+    })
+}
+
+/// A list section's heading inside a card: "UNSTAGED · 3" in small caps.
+pub fn section_label(ui: &mut egui::Ui, text: &str) -> Response {
+    let p = pal(ui);
+    ui.label(overline_job(text, p.faint))
+}
+
 /// A tinted card (FoxTrace's green hero card; `color` = the tint, e.g. the accent or yellow).
 pub fn tinted_card<R>(
     ui: &mut egui::Ui,

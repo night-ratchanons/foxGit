@@ -1999,17 +1999,32 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
         }
     }
 
+    // the FoxTrace look: the commit box, the file lists and the diff are cards on the page
+    let pl = pal(ui);
     egui::Panel::bottom("commit_box")
         .resizable(true)
-        .default_size(170.0)
-        .size_range(120.0..=400.0)
-        .show(ui, |ui| commit_box(ui, tab, actions));
+        .show_separator_line(false)
+        .default_size(186.0)
+        .size_range(136.0..=420.0)
+        .frame(crate::look::page_frame(pl, 28, 28, 8, 16))
+        .show(ui, |ui| {
+            crate::look::card_frame(pl, 14).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_height(ui.available_height());
+                commit_box(ui, tab, actions)
+            })
+        });
 
     egui::Panel::left("status_files")
         .resizable(true)
-        .default_size(420.0)
-        .size_range(240.0..=800.0)
+        .show_separator_line(false)
+        .default_size(440.0)
+        .size_range(260.0..=820.0)
+        .frame(crate::look::page_frame(pl, 28, 8, 0, 0))
         .show(ui, |ui| {
+            crate::look::card_frame(pl, 14).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_height(ui.available_height());
             crate::conflict::banner(ui, tab, actions);
             crate::bisect::banner(ui, tab, actions);
             crate::gitflow::paused_banner(ui, tab, actions);
@@ -2019,9 +2034,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
 
             // Staged
             ui.horizontal(|ui| {
-                let p = pal(ui);
-                ui.label(RichText::new("Staged files").strong().color(p.text_strong));
-                ui.label(RichText::new(tab.status.staged.len().to_string()).color(p.faint));
+                crate::look::section_label(ui, &format!("Staged · {}", tab.status.staged.len()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     crate::filetree::toggle(ui);
                     if ui
@@ -2067,9 +2080,7 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
             ui.add_space(8.0);
             // Unstaged
             ui.horizontal(|ui| {
-                let p = pal(ui);
-                ui.label(RichText::new("Unstaged files").strong().color(p.text_strong));
-                ui.label(RichText::new(tab.status.unstaged.len().to_string()).color(p.faint));
+                crate::look::section_label(ui, &format!("Unstaged · {}", tab.status.unstaged.len()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let any = !tab.status.unstaged.is_empty();
                     if ui.add_enabled(any, egui::Button::new("Stage all")).clicked() {
@@ -2117,20 +2128,27 @@ pub fn file_status_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<
                         r.context_menu(|ui| file_menu(ui, tab, f, &sel, in_sel, false, unborn, actions));
                     }
                 });
+            });
         });
 
-    egui::CentralPanel::default().show(ui, |ui| {
-        if matches!(tab.diff_target, Some(DiffTarget::Commit { .. })) {
-            // working copy is clean: don't show the History selection here
-            ui.centered_and_justified(|ui| {
-                ui.label(RichText::new("No local changes").weak());
+    egui::CentralPanel::default()
+        .frame(crate::look::page_frame(pl, 8, 28, 0, 0))
+        .show(ui, |ui| {
+            crate::look::card_frame(pl, 14).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_height(ui.available_height());
+                if matches!(tab.diff_target, Some(DiffTarget::Commit { .. })) {
+                    // working copy is clean: don't show the History selection here
+                    ui.centered_and_justified(|ui| {
+                        ui.label(RichText::new("No local changes").weak());
+                    });
+                } else if let Some(path) = selected_conflict(tab) {
+                    crate::conflict::view(ui, tab, &path, actions);
+                } else {
+                    diffview::diff_view(ui, tab, actions);
+                }
             });
-        } else if let Some(path) = selected_conflict(tab) {
-            crate::conflict::view(ui, tab, &path, actions);
-        } else {
-            diffview::diff_view(ui, tab, actions);
-        }
-    });
+        });
 }
 
 /// The selected working-copy file, if it has conflicts.
