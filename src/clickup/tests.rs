@@ -255,14 +255,18 @@ fn parses_statuses_spaces_and_lists() {
         lists.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         ["Shop / Sprint 12", "Shop / Bugs", "Inbox"]
     );
-    // folders listed without their lists: nothing breaks
+    // folders listed without their lists (as in the reference's example): read them on their own
+    let bare =
+        json!({"folders": [{"id": "1", "name": "F", "lists": []}, {"id": "2", "name": "G"}]});
+    assert_eq!(parse_lists(&bare, &json!({})), vec![]);
     assert_eq!(
-        parse_lists(
-            &json!({"folders": [{"id": "1", "name": "F", "lists": []}]}),
-            &json!({})
-        ),
-        vec![]
+        folders_without_lists(&bare),
+        vec![
+            ("1".to_string(), "F".to_string()),
+            ("2".to_string(), "G".to_string())
+        ]
     );
+    assert!(folders_without_lists(&folders).is_empty());
 }
 
 #[test]
@@ -718,8 +722,15 @@ fn clickup_live() {
     println!("{} spaces", spaces.len());
     if let Some(sp) = spaces.first() {
         let f = get(&token, &format!("/space/{}/folder", sp.id)).unwrap();
-        let l = get(&token, &format!("/space/{}/list", sp.id)).unwrap();
-        println!("lists of {}: {:?}", sp.name, parse_lists(&f, &l));
+        println!(
+            "folders without lists in the answer: {:?}",
+            folders_without_lists(&f)
+        );
+        println!(
+            "lists of {}: {:?}",
+            sp.name,
+            load_lists(&token, &sp.id).unwrap()
+        );
     }
     let q = Query {
         team: team.id.clone(),

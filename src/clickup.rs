@@ -595,6 +595,23 @@ pub fn parse_spaces(v: &Value) -> Vec<Space> {
         .unwrap_or_default()
 }
 
+/// Folders of `GET /space/{id}/folder` that came without their lists: (id, name).
+pub fn folders_without_lists(folders: &Value) -> Vec<(String, String)> {
+    folders
+        .get("folders")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|f| {
+            f.get("lists")
+                .and_then(Value::as_array)
+                .is_none_or(|l| !l.iter().any(|x| x.get("id").is_some()))
+        })
+        .map(|f| (s(f, "/id"), s(f, "/name")))
+        .filter(|(id, _)| !id.is_empty())
+        .collect()
+}
+
 /// The lists of a space: those in its folders (`GET /space/{id}/folder`, shown "Folder / List")
 /// and the folderless ones (`GET /space/{id}/list`).
 pub fn parse_lists(folders: &Value, folderless: &Value) -> Vec<Place> {
@@ -798,6 +815,22 @@ fn load_detail(token: &str, id: &str) -> Result<Detail, String> {
         d.comments = parse_comments(&c);
     }
     Ok(d)
+}
+
+/// Every list of a space (folders without their lists in the answer: read one by one, ≤ 20).
+fn load_lists(token: &str, space: &str) -> Result<Vec<Place>, String> {
+    let f = get(token, &format!("/space/{}/folder", enc(space)))?;
+    let l = get(token, &format!("/space/{}/list", enc(space)))?;
+    let mut out = parse_lists(&f, &l);
+    for (id, name) in folders_without_lists(&f).into_iter().take(20) {
+        if let Ok(v) = get(token, &format!("/folder/{}/list", enc(&id))) {
+            out.extend(parse_lists(&Value::Null, &v).into_iter().map(|p| Place {
+                id: p.id,
+                name: format!("{name} / {}", p.name),
+            }));
+        }
+    }
+    Ok(out)
 }
 
 fn load_statuses(token: &str, list: &str) -> Result<Vec<Status>, String> {
@@ -1337,10 +1370,7 @@ impl ClickUp {
         self.lists.insert(space.to_string(), Load::Busy);
         let space = space.to_string();
         self.spawn(move || {
-            let r = get(&token, &format!("/space/{}/folder", enc(&space))).and_then(|f| {
-                let l = get(&token, &format!("/space/{}/list", enc(&space)))?;
-                Ok(parse_lists(&f, &l))
-            });
+            let r = load_lists(&token, &space);
             Msg::Lists(space, r)
         });
     }
