@@ -83,6 +83,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
+      - name: Build Windows Setup
+        shell: pwsh
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $compiler)) { throw "Inno Setup compiler is missing" }
+          & $compiler "/DAppVersion=${{ needs.version.outputs.version }}" "/DRepoUrl=https://github.com/${{ github.repository }}" packaging/windows/foxlayers.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package
         shell: pwsh
         run: |
@@ -94,7 +101,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
 
   linux:
     needs: version
@@ -109,6 +118,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libxkbcommon-dev libgl1-mesa-dev libx11-dev \
             libxcursor-dev libxrandr-dev libxi-dev libwayland-dev
+      - name: Test before release
+        run: cargo test --locked
       - run: cargo build --release --locked
       - name: Package .tar.gz
         run: |
@@ -140,7 +151,6 @@ jobs:
     env:
       # the website's update feeds (like FOXTRACE's Sparkle appcasts) — only when the key is set
       UPDATE_ED_KEY: ${{ secrets.UPDATE_ED_KEY }}
-      UPDATE_DOWNLOAD_URL: ${{ vars.UPDATE_DOWNLOAD_URL }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -156,14 +166,14 @@ jobs:
             $0 ~ "^## \\[" v "\\]" { on=1; next }
             on && /^## \[/ { exit }
             on { print }' CHANGELOG.md > notes.md
-          sed "s/<version>/$VERSION/g" packaging/release-notes-footer.md >> notes.md
+          sed -e "s/<version>/$VERSION/g" -e "s|<repo>|${{ github.repository }}|g" packaging/release-notes-footer.md >> notes.md
       - uses: actions/download-artifact@v4
-        if: ${{ env.UPDATE_ED_KEY != '' && env.UPDATE_DOWNLOAD_URL != '' }}
+        if: ${{ env.UPDATE_ED_KEY != '' }}
         with:
           name: tool
           path: tool
       - name: Website update feeds (signed appcasts + latest.json)
-        if: ${{ env.UPDATE_ED_KEY != '' && env.UPDATE_DOWNLOAD_URL != '' }}
+        if: ${{ env.UPDATE_ED_KEY != '' }}
         run: |
           VERSION=${{ needs.version.outputs.version }}
           awk -v v="$VERSION" '
@@ -173,10 +183,10 @@ jobs:
           umask 077 && printf '%s\n' "$UPDATE_ED_KEY" > ed.key
           chmod +x tool/foxlayers 2>/dev/null || true
           ./tool/foxlayers appcast build --key ed.key --version "$VERSION" \
-            --url "$UPDATE_DOWNLOAD_URL" --notes changes.md --out updates artifacts/*
+            --url "https://github.com/${{ github.repository }}/releases/download/v${VERSION}/" --notes changes.md --out updates artifacts/*
           rm -f ed.key
       - uses: actions/upload-artifact@v4
-        if: ${{ env.UPDATE_ED_KEY != '' && env.UPDATE_DOWNLOAD_URL != '' }}
+        if: ${{ env.UPDATE_ED_KEY != '' }}
         with:
           name: website-updates
           path: updates/

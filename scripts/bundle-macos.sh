@@ -31,15 +31,15 @@ export MACOSX_DEPLOYMENT_TARGET=11.0
 
 if [[ $UNIVERSAL == 1 ]]; then
   rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
-  cargo build --release --target aarch64-apple-darwin
-  cargo build --release --target x86_64-apple-darwin
+  cargo build --release --locked --target aarch64-apple-darwin
+  cargo build --release --locked --target x86_64-apple-darwin
   BIN=target/release/foxlayers-universal
   mkdir -p target/release
   lipo -create -output "$BIN" \
     target/aarch64-apple-darwin/release/foxlayers \
     target/x86_64-apple-darwin/release/foxlayers
 else
-  cargo build --release
+  cargo build --release --locked
   BIN=target/release/foxlayers
 fi
 

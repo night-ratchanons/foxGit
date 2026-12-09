@@ -1,5 +1,15 @@
 # ปล่อยเวอร์ชันใหม่ (สำหรับผู้ดูแลโปรเจกต์)
 
+## Foxtrova production
+
+- Download page: `https://foxtrova.com/#download-layers`.
+- Signed update feed: `https://foxtrova.com/updates/foxlayers/{platform}.xml`.
+- Release artifacts are hosted in the matching GitHub release (`releases/download/v<VERSION>/`).
+- `UPDATE_ED_KEY` is the repository secret; the public key is tracked in `packaging/update-ed.pub`.
+- The release workflow derives the artifact URL from its version, so no per-release URL variable is required.
+- After reviewing and publishing the draft release, deploy the `website-updates` artifact to the website's `dist/updates/foxlayers/` directory and update the download links.
+- Windows Setup, the portable ZIP, universal macOS DMG, Linux tarball and Debian package are release outputs. Without platform signing certificates, tell users the macOS and Windows downloads are not notarized / Authenticode-signed.
+
 ## ตั้งค่าครั้งแรก
 
 1. **สร้าง repo บน GitHub แบบ public** แล้ว push โค้ดขึ้นไป

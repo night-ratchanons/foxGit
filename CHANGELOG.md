@@ -5,6 +5,13 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
+### Distribution
+- Download FoxLayers for macOS, Windows and Linux at https://foxtrova.com.
+- Windows Setup is included alongside the portable ZIP.
+- Website update feeds are signed and served from https://foxtrova.com/updates/foxlayers/.
+
 ### New
 - **Updates from the website, the way FOXTRACE updates.** FoxLayers reads a Sparkle appcast
   from its website (`/updates/macos-arm64.xml`, `windows-x64.xml`, `linux-x64.xml` …) — the
