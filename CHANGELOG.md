@@ -6,6 +6,13 @@ into the GitHub Release notes.
 ## [Unreleased]
 
 ### New
+- **A simpler project menu.** Only the group of the page you're on is open — the others (AI ·
+  Git · GitHub · Code · Tasks) are one clear line each with their summary (● 1 working · ! 1,
+  ± 3, PR 5 · CI ●, dev, CU 12); a click opens the group where you left it. Group names are
+  bigger and easy to find, the open group's items are plain text lined up under its name on a
+  guide line (the selected one lights its part of the line; chat status dots sit on it), and
+  Pull / Push are ↓ / ↑ buttons with the number of commits. The Tasks group lists only the
+  sources the project can use (GitHub with a GitHub remote, Linear once it's connected).
 - **ClickUp remembers each project's own choices.** Every project's Tasks page keeps its own
   filters (Assigned to me / Everyone, Space, List, status), its own ticked tasks and the task
   that's open — switching projects no longer carries one project's filters to the next; a

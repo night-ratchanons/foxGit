@@ -76,7 +76,8 @@ impl NavUi {
 enum MenuEv {
     Go(Place),
     NewChat,
-    Toggle(Group),
+    /// A click on a folded group: go to its last place.
+    OpenGroup(Group),
     ToggleRun,
     RunTask(String, String),
     Focus(usize),
@@ -925,10 +926,15 @@ impl FoxGitApp {
         match e {
             MenuEv::Go(p) => self.go(p, ctx),
             MenuEv::NewChat => self.new_workspace(None),
-            MenuEv::Toggle(g) => {
+            MenuEv::OpenGroup(g) => {
                 if let Some(t) = self.tabs.get(i) {
+                    // back to the group's last place (a chat that's gone → the board)
                     let key = t.path.display().to_string();
-                    self.nav.entry(&key).toggle(g);
+                    let item = match self.nav.get(&key).place_in(g) {
+                        Item::Chat(id) if !self.agents.has(id) => Item::first_of(g),
+                        x => x,
+                    };
+                    self.go(Place::Project(i, item), ctx);
                 }
             }
             MenuEv::ToggleRun => {
@@ -1042,24 +1048,22 @@ impl FoxGitApp {
                 ui.add(egui::Label::new(RichText::new(e).small().color(p.red)).truncate());
             });
         }
-        let key = self.tabs[i].path.display().to_string();
-        let state = self.nav.get(&key);
         egui::ScrollArea::vertical()
             .id_salt("nav_menu_scroll")
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add_space(4.0);
+                ui.add_space(6.0);
+                // one group open at a time — the page's; the others are a line with a summary
                 for g in Group::ALL {
-                    // going somewhere opens its group (`NavSaved::visit`); folding it by hand
-                    // keeps the place and shows the group's summary
-                    let open = state.is_open(g);
-                    self.menu_group(ui, ws, i, item, g, open, actions, ev);
+                    self.menu_group(ui, ws, i, item, g, actions, ev);
                 }
                 ui.add_space(10.0);
             });
     }
 
+    /// A group of the project menu: its header, and when it's the page's group its items under
+    /// it (text, on a guide line).
     #[allow(clippy::too_many_arguments)]
     fn menu_group(
         &mut self,
@@ -1068,24 +1072,17 @@ impl FoxGitApp {
         i: usize,
         item: Item,
         g: Group,
-        open: bool,
         actions: &mut Vec<Action>,
         ev: &mut Vec<MenuEv>,
     ) {
         let p = theme::pal(ui);
+        let current = item.group() == g;
         let path = self.tabs[i].path.clone();
         let mine: Vec<&Ws> = ws.iter().filter(|w| model::same(&w.repo, &path)).collect();
         let live: Vec<&&Ws> = mine.iter().filter(|w| w.group != ChatGroup::Done).collect();
-        let summary = match (g, open) {
-            (Group::Ai, true) => {
-                if live.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![(live.len().to_string(), nm::Tone::Faint)]
-                }
-            }
-            (_, true) => Vec::new(),
-            (Group::Ai, false) => nm::ai_summary(
+        let summary = match g {
+            _ if current => Vec::new(),
+            Group::Ai => nm::ai_summary(
                 live.iter()
                     .filter(|w| w.group == ChatGroup::Working)
                     .count(),
@@ -1094,7 +1091,7 @@ impl FoxGitApp {
                     .count(),
                 live.len(),
             ),
-            (Group::Git, false) => {
+            Group::Git => {
                 let t = &self.tabs[i];
                 let conflicts = t
                     .status
@@ -1103,30 +1100,40 @@ impl FoxGitApp {
                     .any(|f| f.kind == crate::git::ChangeKind::Conflicted);
                 nm::git_summary(t.status.staged.len() + t.status.unstaged.len(), conflicts)
             }
-            (Group::GitHub, false) => {
+            Group::GitHub => {
                 let info = self.hub_info(i);
                 let counts = self.hub.menu_counts(&info, false);
                 let ci = self.head_ci(i).map(ci_state);
                 nm::github_summary(counts.prs, ci)
             }
-            (Group::Code, false) => {
+            Group::Code => {
                 let s = self.tabs[i].run.sessions();
                 nm::code_summary(s.iter().find(|x| x.alive).map(|x| x.title.as_str()))
             }
-            (Group::Tasks, false) => {
+            Group::Tasks => {
                 let (cu, gh) = self.task_counts(&path);
                 nm::tasks_summary(cu, gh, None)
             }
         };
-        let r = nav::group_header(ui, g.icon(), g.label(), open, &summary);
-        let r = r.on_hover_text(if open { "Fold" } else { "Unfold" });
-        if r.clicked() {
-            ev.push(MenuEv::Toggle(g));
+        if g != Group::ALL[0] {
+            ui.add_space(2.0);
         }
-        if !open {
+        let r = nav::group_header(ui, g.icon(), g.label(), current, &summary);
+        if !current {
+            let tip = match g {
+                Group::Ai => "Agent chats of this project",
+                Group::Git => "Changes, history, branches",
+                Group::GitHub => "Pull requests, issues, Actions, releases",
+                Group::Code => "Files, search, run scripts, terminals",
+                Group::Tasks => "ClickUp / GitHub / Linear tasks to hand to an agent",
+            };
+            if r.on_hover_text(tip).clicked() {
+                ev.push(MenuEv::OpenGroup(g));
+            }
             return;
         }
         let on = |x: Item| item == x;
+        let guide = nav::guide_start(ui);
         match g {
             Group::Ai => {
                 let key = shell::new_workspace_shortcut();
@@ -1162,9 +1169,8 @@ impl FoxGitApp {
                     }
                 }
                 let n = mine.len().to_string();
-                let r = nav::item(
+                let r = nav::sub_item(
                     ui,
-                    "▦",
                     "Board",
                     if mine.is_empty() {
                         Right::None
@@ -1172,7 +1178,6 @@ impl FoxGitApp {
                         Right::Faint(&n)
                     },
                     on(Item::Board),
-                    20.0,
                 );
                 if r.on_hover_text("Every chat of this project as a Kanban")
                     .clicked()
@@ -1187,9 +1192,8 @@ impl FoxGitApp {
                     .filter(|a| model::same(&a.repo, &path))
                     .count();
                 let n = autos.to_string();
-                let r = nav::item(
+                let r = nav::sub_item(
                     ui,
-                    "⏱",
                     "Automations",
                     if autos == 0 {
                         Right::None
@@ -1197,19 +1201,18 @@ impl FoxGitApp {
                         Right::Faint(&n)
                     },
                     on(Item::Automations),
-                    20.0,
                 );
                 if r.on_hover_text("Agent runs on a schedule").clicked() {
                     ev.push(MenuEv::Go(Place::Project(i, Item::Automations)));
                 }
+                nav::guide_end(ui, guide);
             }
             Group::Git => {
                 let t = &self.tabs[i];
                 let changes = t.status.staged.len() + t.status.unstaged.len();
                 let n = changes.to_string();
-                let r = nav::item(
+                let r = nav::sub_item(
                     ui,
-                    "±",
                     "Changes",
                     if changes > 0 {
                         Right::Badge(&n)
@@ -1217,39 +1220,17 @@ impl FoxGitApp {
                         Right::None
                     },
                     on(Item::Changes),
-                    0.0,
                 );
                 if r.on_hover_text("Stage and commit your changes").clicked() {
                     ev.push(MenuEv::Go(Place::Project(i, Item::Changes)));
                 }
-                let r = nav::item(ui, "◷", "History", Right::None, on(Item::History), 0.0);
+                let r = nav::sub_item(ui, "History", Right::None, on(Item::History));
                 if r.on_hover_text("Commits and the branch graph").clicked() {
                     ev.push(MenuEv::Go(Place::Project(i, Item::History)));
                 }
-                if item.group() != Group::Git {
-                    // another group is in use: Git stays short (branches, the rest in one row)
-                    let t = &self.tabs[i];
-                    let n = t.refs.locals.len().to_string();
-                    let r = nav::item(ui, theme::BRANCH, "Branches", Right::Faint(&n), false, 0.0);
-                    if r.on_hover_text("Branches — in History").clicked() {
-                        ev.push(MenuEv::Go(Place::Project(i, Item::History)));
-                    }
-                    let r = nav::item(
-                        ui,
-                        "▤",
-                        "Stashes · Tags · Remotes",
-                        Right::Faint("›"),
-                        false,
-                        0.0,
-                    );
-                    if r.on_hover_text("Stashes, tags, remotes, worktrees — in History")
-                        .clicked()
-                    {
-                        ev.push(MenuEv::Go(Place::Project(i, Item::History)));
-                    }
-                    return;
-                }
+                nav::guide_end(ui, guide);
                 // the git sidebar: branches, stashes, tags, remotes, worktrees, submodules, LFS
+                ui.add_space(4.0);
                 let before = self.tabs[i].view;
                 crate::views::git_sections(ui, &mut self.tabs[i], actions);
                 if self.tabs[i].view != before {
@@ -1260,7 +1241,7 @@ impl FoxGitApp {
                 if t.tools.snap.shallow || t.tools.snap.sparse.enabled {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.add_space(34.0);
+                        ui.add_space(nav::LABEL_X);
                         crate::repotools::status_pills(ui, t);
                     });
                 }
@@ -1276,39 +1257,34 @@ impl FoxGitApp {
                     }
                 }
                 let prs = counts.prs.map(|n| n.to_string()).unwrap_or_default();
-                let r = nav::item(
+                let r = nav::sub_item(
                     ui,
-                    "⇄",
                     "Pull requests",
                     match counts.prs {
                         Some(n) if n > 0 => Right::Badge(&prs),
                         _ => Right::None,
                     },
                     on(Item::Pulls),
-                    0.0,
                 );
                 if r.clicked() {
                     ev.push(MenuEv::Go(Place::Project(i, Item::Pulls)));
                 }
                 let iss = counts.issues.map(|n| n.to_string()).unwrap_or_default();
-                let r = nav::item(
+                let r = nav::sub_item(
                     ui,
-                    "◉",
                     "Issues",
                     match counts.issues {
                         Some(n) if n > 0 => Right::Faint(&iss),
                         _ => Right::None,
                     },
                     on(Item::Issues),
-                    0.0,
                 );
                 if r.clicked() {
                     ev.push(MenuEv::Go(Place::Project(i, Item::Issues)));
                 }
                 let run = format!("● {} running", counts.running);
-                let r = nav::item(
+                let r = nav::sub_item(
                     ui,
-                    "▶",
                     "Actions",
                     if counts.running > 0 {
                         Right::Color(&run, p.yellow)
@@ -1316,15 +1292,13 @@ impl FoxGitApp {
                         Right::None
                     },
                     on(Item::Actions),
-                    0.0,
                 );
                 if r.on_hover_text("GitHub Actions — workflow runs").clicked() {
                     ev.push(MenuEv::Go(Place::Project(i, Item::Actions)));
                 }
                 let rel = counts.release.clone().unwrap_or_default();
-                let r = nav::item(
+                let r = nav::sub_item(
                     ui,
-                    "🏷",
                     "Releases",
                     if rel.is_empty() {
                         Right::None
@@ -1332,7 +1306,6 @@ impl FoxGitApp {
                         Right::Faint(&rel)
                     },
                     on(Item::Releases),
-                    0.0,
                 );
                 if r.clicked() {
                     ev.push(MenuEv::Go(Place::Project(i, Item::Releases)));
@@ -1342,33 +1315,31 @@ impl FoxGitApp {
                     .head_name
                     .clone()
                     .unwrap_or_else(|| "HEAD".into());
-                let label = format!("CI of {branch}");
                 let (txt, col) = match ci {
-                    Some(Ci::Passed) => ("passing", p.green),
-                    Some(Ci::Failed) => ("failing", p.red),
-                    Some(Ci::Running) => ("running", p.yellow),
+                    Some(Ci::Passed) => ("● passing", p.green),
+                    Some(Ci::Failed) => ("● failing", p.red),
+                    Some(Ci::Running) => ("● running", p.yellow),
                     None => ("", p.faint),
                 };
-                let r = nav::item(
+                let r = nav::sub_item(
                     ui,
-                    "✓",
-                    &label,
+                    "CI",
                     if txt.is_empty() {
                         Right::None
                     } else {
                         Right::Color(txt, col)
                     },
                     on(Item::Ci),
-                    0.0,
                 );
-                if r.on_hover_text("Workflow runs of the current branch")
+                if r.on_hover_text(format!("Workflow runs of {branch}"))
                     .clicked()
                 {
                     ev.push(MenuEv::Go(Place::Project(i, Item::Ci)));
                 }
+                nav::guide_end(ui, guide);
             }
             Group::Code => {
-                let r = nav::item(ui, "🗂", "Files", Right::None, on(Item::Files), 0.0);
+                let r = nav::sub_item(ui, "Files", Right::None, on(Item::Files));
                 if r.on_hover_text("The project's files: tree + preview")
                     .clicked()
                 {
@@ -1391,13 +1362,22 @@ impl FoxGitApp {
                 } else {
                     theme::shortcut("Shift+F")
                 };
-                let r = nav::item(ui, "⌕", "Search", Right::Faint(&key), on(Item::Search), 0.0);
+                let r = nav::sub_item(ui, "Search", Right::Faint(&key), on(Item::Search));
                 if r.on_hover_text("Find in files").clicked() {
                     ev.push(MenuEv::Go(Place::Project(i, Item::Search)));
                 }
                 let open_panel = self.tabs[i].run.open;
                 let dir = path.clone();
-                let r = nav::item(ui, "▶", "Run", Right::None, false, 0.0);
+                let r = nav::sub_item(
+                    ui,
+                    "Run",
+                    if open_panel {
+                        Right::Faint("shown")
+                    } else {
+                        Right::None
+                    },
+                    false,
+                );
                 let r = r.on_hover_text(if open_panel {
                     "Hide the run panel · right-click for every script"
                 } else {
@@ -1453,35 +1433,45 @@ impl FoxGitApp {
                     .filter(|s| s.alive && s.command.is_none())
                     .count();
                 let n = terms.to_string();
-                let r = nav::item(
+                let r = nav::sub_item(
                     ui,
-                    "⌨",
                     "Terminal",
                     if terms > 0 {
                         Right::Faint(&n)
                     } else {
-                        Right::None
+                        Right::Faint("+")
                     },
                     false,
-                    0.0,
                 );
                 if r.on_hover_text("A new terminal in the run panel").clicked() {
                     ev.push(MenuEv::NewTerminal);
                 }
+                nav::guide_end(ui, guide);
             }
             Group::Tasks => {
                 use crate::home::tasks::Source;
                 let (cu, gh) = self.task_counts(&path);
                 let src = self.navui.tasks.source.unwrap_or(Source::ClickUp);
-                for (s, icon, label, n) in [
-                    (Source::ClickUp, "☑", "ClickUp", cu),
-                    (Source::GitHub, "◎", "GitHub issues", gh),
-                    (Source::Linear, "◇", "Linear", None),
+                // only the sources this project can use: ClickUp always (it explains how to
+                // connect), GitHub with a GitHub remote, Linear once it's connected
+                let github = self.hub_info(i).slug.is_some();
+                let linear = self.linear.connected();
+                for (s, label, n, shown) in [
+                    (Source::ClickUp, "ClickUp", cu, true),
+                    (Source::GitHub, "GitHub issues", gh, github),
+                    (
+                        Source::Linear,
+                        "Linear",
+                        None,
+                        linear || src == Source::Linear,
+                    ),
                 ] {
+                    if !shown {
+                        continue;
+                    }
                     let t = n.map(|n| n.to_string()).unwrap_or_default();
-                    let r = nav::item(
+                    let r = nav::sub_item(
                         ui,
-                        icon,
                         label,
                         if t.is_empty() || t == "0" {
                             Right::None
@@ -1489,7 +1479,6 @@ impl FoxGitApp {
                             Right::Faint(&t)
                         },
                         on(Item::Tasks) && src == s,
-                        0.0,
                     );
                     if r.on_hover_text("Tick tasks and hand them to an agent")
                         .clicked()
@@ -1497,8 +1486,10 @@ impl FoxGitApp {
                         ev.push(MenuEv::TasksSource(s));
                     }
                 }
+                nav::guide_end(ui, guide);
             }
         }
+        ui.add_space(4.0);
     }
 
     /// (ClickUp tasks in this project's Lists, GitHub issues / PRs assigned to you in it).
@@ -2148,10 +2139,8 @@ impl FoxGitApp {
         let repos = self.clickup_repos();
         self.clickup.demo("", &repos);
         let key = p.display().to_string();
-        let only = |app: &mut Self, g: Group| app.nav.entry(&key).open = Some(vec![g]);
         match arg {
             "git" => {
-                only(self, Group::Git);
                 // three uncommitted files (throw-away demo repositories only)
                 let tmp = p.starts_with(std::env::temp_dir())
                     || p.starts_with("/tmp")
@@ -2171,16 +2160,13 @@ impl FoxGitApp {
                 self.go(Place::Project(i, Item::Changes), ctx);
             }
             "github" => {
-                only(self, Group::GitHub);
                 self.go(Place::Project(i, Item::Pulls), ctx);
             }
             "code" => {
-                only(self, Group::Code);
                 self.shell.prewarm(&p, ctx);
                 self.go(Place::Project(i, Item::Files), ctx);
             }
             "tasks" => {
-                only(self, Group::Tasks);
                 self.navui.tasks.source = Some(crate::home::tasks::Source::ClickUp);
                 // "Bugs" not linked to a project yet: its tasks show with "Link here"
                 self.clickup.cfg.lists.retain(|l| l.list_id != "l2");
@@ -2212,7 +2198,7 @@ fn script_chips(ui: &mut egui::Ui, tasks: &[crate::runner::Task], ev: &mut Vec<M
     let p = theme::pal(ui);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(10.0, 2.0);
-        ui.add_space(38.0);
+        ui.add_space(nav::LABEL_X - 2.0);
         for t in tasks {
             let r = ui
                 .add(

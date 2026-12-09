@@ -953,24 +953,17 @@ pub fn header(ui: &mut egui::Ui, h: &Header<'_>) -> HeaderResp {
     }
     theme::paint_caret(&painter, pos2(caret_x, sq.center().y), true, p.faint);
     // branch chip · Pull · Push
+    // ↓ / ↑ with the count of commits to pull / push (the tooltips name them)
     let y0 = rect.top() + 40.0;
-    let narrow = w < 240.0;
-    let pull_t = match (h.behind, narrow) {
-        (0, false) => "↓ Pull".to_string(),
-        (n, false) => format!("↓{n} Pull"),
-        (0, true) => "↓".to_string(),
-        (n, true) => format!("↓{n}"),
+    let count = |arrow: &str, n: usize| match n {
+        0 => arrow.to_string(),
+        n => format!("{arrow} {n}"),
     };
-    let push_t = match (h.ahead, narrow) {
-        (0, false) => "↑ Push".to_string(),
-        (n, false) => format!("↑{n} Push"),
-        (0, true) => "↑".to_string(),
-        (n, true) => format!("↑{n}"),
-    };
-    let font = FontId::proportional(11.5);
-    let gpull = painter.layout_no_wrap(pull_t, font.clone(), p.subtext);
-    let gpush = painter.layout_no_wrap(push_t, font, p.subtext);
-    let bw = |g: &std::sync::Arc<egui::Galley>| g.size().x + 15.0;
+    let font = FontId::proportional(12.0);
+    let tint = |n: usize| if n > 0 { p.accent_hover } else { p.subtext };
+    let gpull = painter.layout_no_wrap(count("↓", h.behind), font.clone(), tint(h.behind));
+    let gpush = painter.layout_no_wrap(count("↑", h.ahead), font, tint(h.ahead));
+    let bw = |g: &std::sync::Arc<egui::Galley>| (g.size().x + 16.0).max(30.0);
     let right = rect.right() - 12.0;
     let push_r = Rect::from_min_max(pos2(right - bw(&gpush), y0), pos2(right, y0 + 24.0));
     let pull_r = Rect::from_min_max(
@@ -1029,6 +1022,7 @@ pub fn header(ui: &mut egui::Ui, h: &Header<'_>) -> HeaderResp {
             egui::StrokeKind::Inside,
         );
         let c = if resp.hovered() { p.text } else { p.subtext };
+        // the galley keeps its own colour (accent when there's something to pull / push)
         painter.galley(
             pos2(
                 r.center().x - g.size().x / 2.0,
@@ -1093,36 +1087,131 @@ fn caps_job(text: &str, size: f32, color: Color32) -> egui::text::LayoutJob {
     job
 }
 
-/// A group's header: ▸/▾ · icon · LABEL, and on the right the summary (collapsed) or a count.
+/// Where the project menu's columns are, from a row's left edge: the group icons and the guide
+/// line of the open group, then the labels (group names and their items line up).
+pub const GUIDE_X: f32 = 22.0;
+pub const LABEL_X: f32 = 40.0;
+
+/// A group of the project menu: icon · name, its summary on the right. `current` = the group of
+/// the page shown — its items follow it; the others are one line each and a click opens them.
 pub fn group_header(
     ui: &mut egui::Ui,
     icon: &str,
     label: &str,
-    open: bool,
+    current: bool,
     right: &Summary,
 ) -> Response {
     let p = pal(ui);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 27.0), Sense::click());
-    if !ui.is_rect_visible(rect) {
+    let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    if !ui.is_rect_visible(outer) {
         return resp;
     }
+    let rect = Rect::from_min_max(
+        pos2(outer.left() + 6.0, outer.top() + 2.0),
+        pos2(outer.right() - 6.0, outer.bottom() - 2.0),
+    );
     let painter = ui.painter();
-    let cy = rect.top() + 17.0;
-    let color = if resp.hovered() { p.text } else { p.faint };
-    theme::paint_caret(painter, pos2(rect.left() + 15.0, cy), open, color);
-    let mut x = rect.left() + 24.0;
-    if icon == "✦" {
-        paint_star(painter, pos2(x + 4.5, cy), 4.5, color);
-        x += 13.0;
-    } else if !icon.is_empty() {
-        let g = painter.layout_no_wrap(icon.to_string(), FontId::proportional(10.5), color);
-        let gw = g.size().x;
-        painter.galley(pos2(x, cy - g.size().y / 2.0), g, color);
-        x += gw + 5.0;
+    let hover = resp.hovered() && !current;
+    if hover {
+        painter.rect_filled(rect, 7.0, p.hover);
     }
-    let g = painter.layout_job(caps_job(label, 10.5, color));
-    painter.galley(pos2(x, cy - g.size().y / 2.0), g, color);
-    paint_summary(painter, ui, pos2(rect.right() - 12.0, cy), right);
+    let cy = rect.center().y;
+    let (icon_c, text_c) = if current {
+        (p.accent_hover, p.text_strong)
+    } else if hover {
+        (p.text, p.text)
+    } else {
+        (p.subtext, label_color(p))
+    };
+    paint_icon_sized(
+        painter,
+        icon,
+        pos2(outer.left() + GUIDE_X, cy),
+        icon_c,
+        14.0,
+    );
+    let x = outer.left() + LABEL_X;
+    let left = paint_summary(painter, ui, pos2(rect.right() - 10.0, cy), right);
+    let font = FontId::proportional(14.0);
+    let g = ellipsized(painter, label, font, text_c, left - 8.0 - x);
+    let gy = cy - g.size().y / 2.0;
+    if current {
+        // faux bold, like the project name
+        painter.galley(pos2(x + 0.45, gy), g.clone(), text_c);
+    }
+    painter.galley(pos2(x, gy), g, text_c);
+    if current {
+        resp
+    } else {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+}
+
+/// The open group's guide line: call [`guide_start`] before its items and [`guide_end`] after;
+/// the line goes under them (a selected item lights its part of it).
+pub fn guide_start(ui: &egui::Ui) -> (egui::layers::ShapeIdx, egui::Pos2) {
+    (ui.painter().add(egui::Shape::Noop), ui.cursor().min)
+}
+
+pub fn guide_end(ui: &egui::Ui, start: (egui::layers::ShapeIdx, egui::Pos2)) {
+    let (idx, top) = start;
+    let bottom = ui.cursor().top();
+    if bottom - top.y < 8.0 {
+        return;
+    }
+    let x = top.x + GUIDE_X;
+    ui.painter().set(
+        idx,
+        egui::Shape::line_segment(
+            [pos2(x, top.y + 2.0), pos2(x, bottom - 4.0)],
+            Stroke::new(1.0, pal(ui).border),
+        ),
+    );
+}
+
+/// A selected item's part of the guide line.
+fn paint_guide_mark(painter: &egui::Painter, p: &theme::Palette, outer: Rect) {
+    let x = outer.left() + GUIDE_X;
+    painter.rect_filled(
+        Rect::from_min_max(
+            pos2(x - 1.0, outer.top() + 5.0),
+            pos2(x + 1.0, outer.bottom() - 5.0),
+        ),
+        1.0,
+        p.accent,
+    );
+}
+
+/// An item of the open group: its name under the group's, a count / status on the right.
+pub fn sub_item(ui: &mut egui::Ui, label: &str, right: Right<'_>, selected: bool) -> Response {
+    let p = pal(ui);
+    let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    if !ui.is_rect_visible(outer) {
+        return resp;
+    }
+    let rect = Rect::from_min_max(
+        pos2(outer.left() + LABEL_X - 10.0, outer.top() + 1.0),
+        pos2(outer.right() - 6.0, outer.bottom() - 1.0),
+    );
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, 7.0, p.surface1);
+        paint_guide_mark(painter, p, outer);
+    } else if resp.hovered() {
+        painter.rect_filled(rect, 7.0, p.hover);
+    }
+    let cy = rect.center().y;
+    let fg = if selected {
+        p.text_strong
+    } else if resp.hovered() {
+        p.text
+    } else {
+        label_color(p)
+    };
+    let x = outer.left() + LABEL_X;
+    let limit = paint_right(painter, p, right, rect.right() - 10.0, cy, selected);
+    let g = ellipsized(painter, label, FontId::proportional(FONT), fg, limit - x);
+    painter.galley(pos2(x, cy - g.size().y / 2.0), g, fg);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1138,14 +1227,19 @@ pub fn caps_heading(ui: &mut egui::Ui, text: &str) {
     );
 }
 
-/// "● 1 · ! 1" right-aligned at `right_center`.
-fn paint_summary(painter: &egui::Painter, ui: &egui::Ui, right_center: egui::Pos2, s: &Summary) {
+/// "● 1 · ! 1" right-aligned at `right_center`; returns where it starts.
+fn paint_summary(
+    painter: &egui::Painter,
+    ui: &egui::Ui,
+    right_center: egui::Pos2,
+    s: &Summary,
+) -> f32 {
     if s.is_empty() {
-        return;
+        return right_center.x;
     }
     let p = pal(ui);
     let mut job = egui::text::LayoutJob::default();
-    let font = FontId::proportional(10.5);
+    let font = FontId::proportional(11.0);
     for (k, (t, tn)) in s.iter().enumerate() {
         if k > 0 {
             job.append(" · ", 0.0, egui::TextFormat::simple(font.clone(), p.faint));
@@ -1153,14 +1247,9 @@ fn paint_summary(painter: &egui::Painter, ui: &egui::Ui, right_center: egui::Pos
         job.append(t, 0.0, egui::TextFormat::simple(font.clone(), tone(p, *tn)));
     }
     let g = painter.layout_job(job);
-    painter.galley(
-        pos2(
-            right_center.x - g.size().x,
-            right_center.y - g.size().y / 2.0,
-        ),
-        g,
-        p.faint,
-    );
+    let left = right_center.x - g.size().x;
+    painter.galley(pos2(left, right_center.y - g.size().y / 2.0), g, p.faint);
+    left
 }
 
 /// What a menu row shows on its right.
@@ -1211,7 +1300,21 @@ pub fn item(
         if selected { p.text } else { label_color(p) },
     );
     let x = icon_c.x + 8.0 + 8.0;
-    let mut limit = rect.right() - 10.0;
+    let limit = paint_right(painter, p, right, rect.right() - 10.0, cy, selected);
+    let g = ellipsized(painter, label, FontId::proportional(FONT), fg, limit - x);
+    painter.galley(pos2(x, cy - g.size().y / 2.0), g, fg);
+    resp
+}
+
+/// A row's right side (text, badge or pill) ending at `limit`; returns where the label must end.
+fn paint_right(
+    painter: &egui::Painter,
+    p: &theme::Palette,
+    right: Right<'_>,
+    mut limit: f32,
+    cy: f32,
+    selected: bool,
+) -> f32 {
     match right {
         Right::None => {}
         Right::Faint(t) | Right::Color(t, _) => {
@@ -1242,9 +1345,7 @@ pub fn item(
             limit -= w + 6.0;
         }
     }
-    let g = ellipsized(painter, label, FontId::proportional(FONT), fg, limit - x);
-    painter.galley(pos2(x, cy - g.size().y / 2.0), g, fg);
-    resp
+    limit
 }
 
 /// A menu row's label: between the palette's subtext and text (the mockup's `--sub`; the UI
@@ -1281,14 +1382,24 @@ fn paint_row_bg(
 
 /// An icon glyph centred at `c` (✦ painted).
 pub fn paint_icon(painter: &egui::Painter, icon: &str, c: egui::Pos2, color: Color32) {
+    paint_icon_sized(painter, icon, c, color, 12.5);
+}
+
+fn paint_icon_sized(painter: &egui::Painter, icon: &str, c: egui::Pos2, color: Color32, size: f32) {
     if icon == "✦" {
-        paint_star(painter, c, 5.0, color);
+        paint_star(painter, c, size * 0.4, color);
     } else if !icon.is_empty() {
+        // ⎇ sits high in its font
+        let c = if icon == theme::BRANCH {
+            c + vec2(0.0, size * 0.14)
+        } else {
+            c
+        };
         painter.text(
             c,
             egui::Align2::CENTER_CENTER,
             icon,
-            FontId::proportional(12.5),
+            FontId::proportional(size),
             color,
         );
     }
@@ -1335,16 +1446,28 @@ pub fn chat_row(ui: &mut egui::Ui, c: &ChatRow<'_>, selected: bool) -> Response 
     if !ui.is_rect_visible(outer) {
         return resp;
     }
+    // the title lines up with the menu's items; the status dot sits on the guide line
     let rect = Rect::from_min_max(
-        pos2(outer.left() + 18.0, outer.top() + 1.0),
+        pos2(outer.left() + LABEL_X - 10.0, outer.top() + 1.0),
         pos2(outer.right() - 6.0, outer.bottom() - 1.0),
     );
     let painter = ui.painter().clone();
-    paint_row_bg(&painter, p, rect, selected, resp.hovered());
+    if selected {
+        painter.rect_filled(rect, 7.0, p.surface1);
+    } else if resp.hovered() {
+        painter.rect_filled(rect, 7.0, p.hover);
+    }
     let top_y = rect.top() + 5.0 + 9.0;
-    let dot = pos2(rect.left() + 8.0 + 6.0, top_y);
+    let dot = pos2(outer.left() + GUIDE_X, top_y);
+    // in the menu panel the dot cuts the guide line (popups have no line)
+    if ui.layer_id().order == egui::Order::Background {
+        painter.circle_filled(dot, 6.5, p.mantle);
+    }
+    if selected {
+        painter.circle_stroke(dot, 6.5, Stroke::new(1.5, p.accent));
+    }
     paint_group_dot(ui, &painter, dot, c.group, c.failed);
-    let x = rect.left() + 8.0 + 12.0 + 8.0;
+    let x = outer.left() + LABEL_X;
     let mut limit = rect.right() - 8.0;
     if !c.right.is_empty() {
         let color = match c.group {
@@ -1418,10 +1541,10 @@ pub fn paint_group_dot(
 /// "+ New chat ⌘N" with a dashed outline.
 pub fn new_chat(ui: &mut egui::Ui, key: &str) -> Response {
     let p = pal(ui);
-    let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::click());
+    let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let rect = Rect::from_min_max(
-        pos2(outer.left() + 18.0, outer.top() + 4.0),
-        pos2(outer.right() - 10.0, outer.bottom() - 2.0),
+        pos2(outer.left() + LABEL_X - 10.0, outer.top() + 3.0),
+        pos2(outer.right() - 6.0, outer.bottom() - 3.0),
     );
     let painter = ui.painter();
     if resp.hovered() {
@@ -1441,7 +1564,7 @@ pub fn new_chat(ui: &mut egui::Ui, key: &str) -> Response {
         ),
     );
     painter.text(
-        pos2(rect.left() + 9.0, rect.center().y),
+        pos2(outer.left() + LABEL_X - 1.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         "+ New chat",
         FontId::proportional(12.0),

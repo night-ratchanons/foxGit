@@ -47,11 +47,6 @@ impl Group {
             Group::Tasks => "☑",
         }
     }
-
-    /// Open until the user closes it (AI and Git; the others start as one line).
-    pub fn default_open(self) -> bool {
-        matches!(self, Group::Ai | Group::Git)
-    }
 }
 
 /// A place in a project's menu (level 2) — what level 3 shows.
@@ -278,34 +273,18 @@ pub fn shell_keys_allowed(mac: bool, focused: bool) -> bool {
 pub struct ProjNav {
     /// The last place shown.
     pub last: Option<Item>,
-    /// Open groups (None = the defaults).
-    pub open: Option<Vec<Group>>,
+    /// The last place shown in each group (a click on a folded group goes back there).
+    pub recent: Vec<Item>,
 }
 
 impl ProjNav {
-    pub fn is_open(&self, g: Group) -> bool {
-        match &self.open {
-            Some(v) => v.contains(&g),
-            None => g.default_open(),
-        }
-    }
-
-    pub fn set_open(&mut self, g: Group, open: bool) {
-        let mut v: Vec<Group> = Group::ALL
-            .into_iter()
-            .filter(|x| self.is_open(*x))
-            .collect();
-        v.retain(|x| *x != g);
-        if open {
-            v.push(g);
-        }
-        v.sort();
-        self.open = Some(v);
-    }
-
-    pub fn toggle(&mut self, g: Group) {
-        let o = self.is_open(g);
-        self.set_open(g, !o);
+    /// Where a click on group `g` goes: its last place, else its first item.
+    pub fn place_in(&self, g: Group) -> Item {
+        self.recent
+            .iter()
+            .copied()
+            .find(|x| x.group() == g)
+            .unwrap_or_else(|| Item::first_of(g))
     }
 }
 
@@ -330,14 +309,13 @@ impl NavSaved {
         self.projects.entry(path.to_string()).or_default()
     }
 
-    /// Remember the place shown in a project (its group opens).
+    /// Remember the place shown in a project (and in its group).
     pub fn visit(&mut self, path: &str, item: Item) {
         let e = self.entry(path);
         if e.last != Some(item) {
             e.last = Some(item);
-            if !e.is_open(item.group()) {
-                e.set_open(item.group(), true);
-            }
+            e.recent.retain(|x| x.group() != item.group());
+            e.recent.push(item);
         }
     }
 }
@@ -685,29 +663,29 @@ mod tests {
     }
 
     #[test]
-    fn groups_remember_open_and_closed_per_project() {
+    fn a_group_goes_back_to_its_last_place_per_project() {
         let mut n = NavSaved::default();
+        // nothing shown yet: each group's first item
         let p = n.get("/r/shop");
-        assert!(p.is_open(Group::Ai) && p.is_open(Group::Git));
-        assert!(!p.is_open(Group::GitHub), "starts as one line");
-        n.entry("/r/shop").toggle(Group::Ai);
-        n.entry("/r/shop").toggle(Group::Code);
+        assert_eq!(p.place_in(Group::Ai), Item::Board);
+        assert_eq!(p.place_in(Group::GitHub), Item::Pulls);
+        n.visit("/r/shop", Item::Chat(7));
+        n.visit("/r/shop", Item::Issues);
+        n.visit("/r/shop", Item::History);
         let p = n.get("/r/shop");
-        assert!(!p.is_open(Group::Ai));
-        assert!(p.is_open(Group::Code));
-        assert!(p.is_open(Group::Git), "the others keep their state");
-        assert!(
-            n.get("/r/web").is_open(Group::Ai),
+        assert_eq!(p.last, Some(Item::History));
+        assert_eq!(p.place_in(Group::Ai), Item::Chat(7));
+        assert_eq!(p.place_in(Group::GitHub), Item::Issues);
+        assert_eq!(p.place_in(Group::Code), Item::Files);
+        // one place per group
+        n.visit("/r/shop", Item::Releases);
+        assert_eq!(n.get("/r/shop").recent.len(), 3);
+        assert_eq!(n.get("/r/shop").place_in(Group::GitHub), Item::Releases);
+        assert_eq!(
+            n.get("/r/web").place_in(Group::GitHub),
+            Item::Pulls,
             "another project has its own"
         );
-        // visiting a place opens its group and remembers it
-        n.visit("/r/shop", Item::Chat(7));
-        assert!(n.get("/r/shop").is_open(Group::Ai));
-        assert_eq!(n.get("/r/shop").last, Some(Item::Chat(7)));
-        // closing it again sticks while the place stays the same
-        n.entry("/r/shop").toggle(Group::Ai);
-        n.visit("/r/shop", Item::Chat(7));
-        assert!(!n.get("/r/shop").is_open(Group::Ai));
     }
 
     #[test]
@@ -720,6 +698,12 @@ mod tests {
         assert_eq!(back, n);
         let empty: NavSaved = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, NavSaved::default());
+        // older state with the open / folded groups still loads (they're ignored now)
+        let old: NavSaved = serde_json::from_str(
+            r#"{"projects": {"/r/shop": {"last": "Pulls", "open": ["Ai", "Git"]}}, "compact": false}"#,
+        )
+        .unwrap();
+        assert_eq!(old.get("/r/shop").last, Some(Item::Pulls));
     }
 
     #[test]
