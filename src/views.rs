@@ -865,47 +865,61 @@ pub fn history_view(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
     }
 
     // Commit details + diff (bottom)
+    // the FoxTrace look: the commit list and the details are cards on the page
+    let pl = pal(ui);
     egui::Panel::bottom("commit_details")
         .resizable(true)
-        .default_size(330.0)
-        .size_range(120.0..=900.0)
+        .show_separator_line(false)
+        .default_size(340.0)
+        .size_range(130.0..=900.0)
+        .frame(crate::look::page_frame(pl, 28, 28, 8, 16))
         .show(ui, |ui| {
-            commit_details(ui, tab, actions);
+            crate::look::card_frame(pl, 12).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_height(ui.available_height());
+                commit_details(ui, tab, actions);
+            });
         });
 
-    egui::CentralPanel::default().show(ui, |ui| {
-        crate::conflict::banner(ui, tab, actions);
-        crate::bisect::banner(ui, tab, actions);
-        crate::rewrite::prepare(ui.ctx(), tab);
-        crate::gitflow::paused_banner(ui, tab, actions);
-        ui.horizontal(|ui| {
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut tab.search)
-                    .hint_text("🔍  Search message, author or SHA…")
-                    .margin(vec2(10.0, 6.0))
-                    .desired_width(340.0),
-            );
-            if r.changed() {
-                tab.apply_filter();
-            }
-            if !tab.search.is_empty() && ui.small_button("×").clicked() {
-                tab.search.clear();
-                tab.apply_filter();
-            }
-            if let Some(f) = &tab.filtered {
-                ui.label(RichText::new(format!("{} match(es)", f.len())).weak());
-            }
-            if tab.is_loading() {
-                ui.add(egui::Spinner::new());
-                ui.label(RichText::new("Loading history…").weak());
-            }
-            crate::histfilter::toolbar(ui, tab);
+    egui::CentralPanel::default()
+        .frame(crate::look::page_frame(pl, 28, 28, 0, 0))
+        .show(ui, |ui| {
+            crate::look::card_frame(pl, 12).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_height(ui.available_height());
+                crate::conflict::banner(ui, tab, actions);
+                crate::bisect::banner(ui, tab, actions);
+                crate::rewrite::prepare(ui.ctx(), tab);
+                crate::gitflow::paused_banner(ui, tab, actions);
+                ui.horizontal(|ui| {
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut tab.search)
+                            .hint_text("🔍  Search message, author or SHA…")
+                            .margin(vec2(10.0, 6.0))
+                            .desired_width(340.0),
+                    );
+                    if r.changed() {
+                        tab.apply_filter();
+                    }
+                    if !tab.search.is_empty() && ui.small_button("×").clicked() {
+                        tab.search.clear();
+                        tab.apply_filter();
+                    }
+                    if let Some(f) = &tab.filtered {
+                        ui.label(RichText::new(format!("{} match(es)", f.len())).weak());
+                    }
+                    if tab.is_loading() {
+                        ui.add(egui::Spinner::new());
+                        ui.label(RichText::new("Loading history…").weak());
+                    }
+                    crate::histfilter::toolbar(ui, tab);
+                });
+                ui.add_space(6.0);
+                crate::compare::picked_bar(ui, tab, actions);
+                crate::histfilter::pills(ui, tab);
+                commit_list(ui, tab, actions);
+            });
         });
-        ui.add_space(6.0);
-        crate::compare::picked_bar(ui, tab, actions);
-        crate::histfilter::pills(ui, tab);
-        commit_list(ui, tab, actions);
-    });
 }
 
 fn commit_list(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
