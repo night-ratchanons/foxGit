@@ -42,6 +42,7 @@ mod lfs;
 mod linear;
 mod look;
 mod markdown;
+mod menubar;
 mod mergecheck;
 mod nav;
 mod palette;
@@ -125,8 +126,9 @@ fn main() -> eframe::Result {
     // Dev only: `FOXGIT_SHOT` runs (scripted screenshots) keep the window hidden and never take
     // focus — it's painted anyway (see `FoxGitApp::shot_logic`), so nothing pops up on screen.
     // `FOXGIT_SHOT_VISIBLE=1` shows it.
+    // `FOXGIT_START_HIDDEN=1` (dev): start in the menu bar only, the window hidden
     #[cfg(debug_assertions)]
-    if app::shot_hidden() {
+    if app::shot_hidden() || std::env::var_os("FOXGIT_START_HIDDEN").is_some() {
         viewport = viewport.with_visible(false).with_active(false);
     }
     let options = eframe::NativeOptions {

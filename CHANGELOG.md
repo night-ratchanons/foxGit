@@ -34,6 +34,12 @@ into the GitHub Release notes.
   another file over unsaved edits asks Save / Discard first, and a file changed on disk (by an
   agent, a checkout) is re-read — or, when you have edits, you choose. In a chat's Files tab it's
   read-only while the agent works.
+- **FoxLayers keeps running in the menu bar (macOS).** Closing the window no longer stops your
+  agents: FoxLayers stays in the menu bar, where a wolf shows how things are — asleep when
+  nothing's going on, running while an agent works, howling when one needs you, wagging its tail
+  when work is ready for review. Its menu lists the chats (click one to open it), brings the
+  window back and quits; opening FoxLayers again brings the window back too. Turn it off in
+  Settings → Menu bar (then closing the window quits, as before).
 
 ### Fixed
 - **Thai text: the cursor lands on the right letter.** After an "ำ" (ทำ, น้ำ, จำ …) the text

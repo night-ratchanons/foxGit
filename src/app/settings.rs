@@ -106,6 +106,20 @@ impl FoxGitApp {
                                  ⌘1…9 and Ctrl+Tab switch projects either way.",
                             );
                         ui.end_row();
+                        if cfg!(target_os = "macos") {
+                            ui.label("Menu bar");
+                            ui.checkbox(
+                                &mut self.keep_running,
+                                "Keep running in the menu bar when the window closes",
+                            )
+                            .on_hover_text(
+                                "Agents keep working with the window closed; the wolf in the \
+                                 menu bar shows how they're doing (asleep · running · howling \
+                                 when one needs you · wagging when work is ready) and brings the \
+                                 window back. Off: closing the window quits.",
+                            );
+                            ui.end_row();
+                        }
                         ui.label("Terminal font size");
                         let mut size = crate::terminal::font_size();
                         if ui

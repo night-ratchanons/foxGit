@@ -618,6 +618,9 @@ struct Saved {
     /// "Skip This Version" in the update window: not offered again by the daily check.
     #[serde(default)]
     skip_version: Option<String>,
+    /// Closing the window leaves FoxLayers running in the menu bar (macOS; None = on).
+    #[serde(default)]
+    menu_bar: Option<bool>,
     #[serde(default)]
     agent_tasks: Vec<agents::SavedTask>,
     #[serde(default)]
@@ -781,6 +784,13 @@ pub struct FoxGitApp {
     /// The update window (the Sparkle-style "a new version is available").
     update_offer: bool,
     skip_version: Option<String>,
+    /// The menu bar wolf; closing the window keeps FoxLayers running there (`keep_running`)
+    /// unless it's quitting for real (Quit in its menu, an update's restart).
+    menubar: crate::menubar::MenuBar,
+    keep_running: bool,
+    quitting: bool,
+    /// "Still running in the menu bar" was said once this session.
+    told_menubar: bool,
     publish: Option<PendingPublish>,
     next_tag: u64,
     agents: agents::Agents,
@@ -927,6 +937,10 @@ impl FoxGitApp {
             update_confirm: false,
             update_offer: false,
             skip_version: saved.skip_version.clone(),
+            menubar: Default::default(),
+            keep_running: saved.menu_bar.unwrap_or(true),
+            quitting: false,
+            told_menubar: false,
             publish: None,
             next_tag: 1,
             agents: agents::Agents::new(
@@ -1308,10 +1322,63 @@ impl FoxGitApp {
         }
     }
 
+    /// The menu bar wolf (macOS): its frame and menu, what was picked there, and the window's ✕
+    /// hiding FoxLayers into the menu bar instead of quitting (agents keep working).
+    fn menubar_logic(&mut self, ctx: &egui::Context) {
+        // screenshots (dev) never touch the menu bar or the close button
+        #[cfg(debug_assertions)]
+        if std::env::var_os("FOXGIT_SHOT").is_some() {
+            return;
+        }
+        let ws = self.agents.workspaces();
+        for e in self.menubar.tick(ctx, &ws, self.keep_running) {
+            match e {
+                crate::menubar::Event::Open => self.menubar.show_window(ctx),
+                crate::menubar::Event::OpenChat(repo, id) => {
+                    self.menubar.show_window(ctx);
+                    self.go_chat(&repo, id, ctx);
+                }
+                crate::menubar::Event::KeepRunning(on) => self.keep_running = on,
+                crate::menubar::Event::Quit => {
+                    self.quitting = true;
+                    self.menubar.show_window(ctx);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.keep_running
+            && !self.quitting
+            && self.menubar.available()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.menubar.hide_window(ctx);
+            if !self.told_menubar {
+                self.told_menubar = true;
+                let working = ws
+                    .iter()
+                    .filter(|w| w.group == crate::agents::overview::Group::Working)
+                    .count();
+                crate::desktop::notify(
+                    "FoxLayers is still running",
+                    &if working > 0 {
+                        format!("{working} agent(s) keep working — the wolf in the menu bar brings the window back or quits")
+                    } else {
+                        "In the menu bar — the wolf there brings the window back or quits"
+                            .to_string()
+                    },
+                );
+            }
+        }
+    }
+
     fn restart_to_update(&mut self, ctx: &egui::Context) {
         self.update_confirm = false;
         match self.updater.install_now(true) {
-            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Ok(()) => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             Err(e) => self.notify(format!("Couldn't start the update: {e}"), false),
         }
     }
@@ -4563,12 +4630,19 @@ impl eframe::App for FoxGitApp {
         self.shot_logic(ctx);
         // folders from a second launch, or dropped onto the window
         let mut open: Vec<PathBuf> = Vec::new();
+        let mut wake = false;
         if let Some(rx) = &self.incoming {
             while let Ok(paths) = rx.try_recv() {
                 open.extend(paths.into_iter().map(PathBuf::from));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                wake = true;
             }
         }
+        // a second launch while hidden in the menu bar: the window comes back
+        if wake && self.menubar.hidden {
+            self.menubar.show_window(ctx);
+        }
+        self.menubar_logic(ctx);
         ctx.input(|i| {
             for f in &i.raw.dropped_files {
                 let p = f.path();
@@ -4889,6 +4963,7 @@ impl eframe::App for FoxGitApp {
             agent_drafts: self.agents.drafts.clone(),
             auto_update: Some(self.auto_update),
             skip_version: self.skip_version.clone(),
+            menu_bar: Some(self.keep_running),
             wc: self.wc.saved.clone(),
             diff: crate::diffopts::get(),
             graph_prefs: crate::histfilter::saved(),
