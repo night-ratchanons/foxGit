@@ -53,6 +53,9 @@ impl Default for Watch {
 pub struct WatchList {
     pub id: String,
     pub name: String,
+    /// Its space (for the project it's linked to through its space; "" = not known).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub space: String,
     /// When it was added (Unix ms): tasks created before that aren't "new".
     pub since: i64,
     /// Its tasks were read once (the first read only learns them — no alerts).
@@ -114,15 +117,25 @@ impl Watch {
     }
 
     /// Watch / stop watching a List (`now` = Unix ms).
-    pub fn set(&mut self, id: &str, name: &str, on: bool, now: i64) {
+    pub fn set(&mut self, id: &str, name: &str, space: &str, on: bool, now: i64) {
         if on && !self.watches(id) {
             self.lists.push(WatchList {
                 id: id.into(),
                 name: name.into(),
+                space: space.into(),
                 since: now,
                 baseline: false,
             });
-        } else if !on {
+        } else if on {
+            // watched before its space was known
+            for l in self
+                .lists
+                .iter_mut()
+                .filter(|l| l.id == id && l.space.is_empty())
+            {
+                l.space = space.into();
+            }
+        } else {
             self.lists.retain(|l| l.id != id);
             self.alerts.retain(|a| a.list_id != id);
         }
@@ -353,7 +366,7 @@ mod tests {
 
     fn watching() -> Watch {
         let mut w = Watch::default();
-        w.set("l1", "Bugs", true, 1_000);
+        w.set("l1", "Bugs", "s1", true, 1_000);
         w
     }
 
@@ -452,7 +465,7 @@ mod tests {
                 .len(),
             1
         );
-        w.set("l1", "Bugs", false, 5_000);
+        w.set("l1", "Bugs", "", false, 5_000);
         assert!(w.alerts.is_empty() && w.lists.is_empty());
     }
 

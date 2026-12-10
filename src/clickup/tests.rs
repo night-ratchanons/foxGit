@@ -1709,3 +1709,62 @@ fn each_project_remembers_its_own_start_choices() {
         serde_json::from_str(r#"{"repo": "/w/x", "start": "develop", "pr": true}"#).unwrap();
     assert_eq!((old.agent, old.move_status, old.tick), (None, None, None));
 }
+
+/// Watched Lists belong to projects through their links: alerts are told per project, and a
+/// List watched before its space was known learns it.
+#[test]
+fn watch_alerts_are_told_per_project() {
+    let ctx = egui::Context::default();
+    let mut cfg = Config::default();
+    cfg.set_list_repo(ListRepo {
+        list_id: "l1".into(),
+        list: "Sprint 12".into(),
+        space_id: "s1".into(),
+        space: "Engineering".into(),
+        repo: "/w/askmepagev2".into(),
+    });
+    cfg.spaces.push(SpaceRepo {
+        space_id: "s2".into(),
+        space: "Mobile".into(),
+        repo: "/w/sportbook".into(),
+    });
+    let c = ClickUp::new(&ctx, cfg);
+    let a = |list: &str, space: &str| watch::Alert {
+        task: format!("t-{list}"),
+        list_id: list.into(),
+        space: space.into(),
+        ..Default::default()
+    };
+    let groups = c.by_project(vec![
+        a("l9", ""),
+        a("l1", "s1"),
+        a("l3", "s2"),
+        a("l1", "s1"),
+    ]);
+    let shape: Vec<(Option<String>, usize)> = groups
+        .iter()
+        .map(|(r, v)| (r.as_deref().map(folder_name), v.len()))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            (Some("askmepagev2".to_string()), 2),
+            (Some("sportbook".to_string()), 1),
+            (None, 1)
+        ],
+        "projects first, unlinked Lists last"
+    );
+    // the List's space is kept, so a space link finds its project
+    let mut w = watch::Watch::default();
+    w.set("l3", "Bugs", "", true, 1);
+    w.set("l3", "Bugs", "s2", true, 2);
+    assert_eq!(w.lists[0].space, "s2");
+    assert_eq!(w.lists[0].since, 1, "still watched since the first time");
+    assert_eq!(
+        c.watch_project(&w.lists[0]).map(|p| folder_name(p)),
+        Some("sportbook".into())
+    );
+    // saved before Lists had a space: loads
+    let old: watch::WatchList = serde_json::from_str(r#"{"id": "l1", "name": "Bugs"}"#).unwrap();
+    assert!(old.space.is_empty());
+}

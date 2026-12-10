@@ -1966,10 +1966,23 @@ impl ClickUp {
                     if let Ok(tasks) = r {
                         let me = self.me.done().map(|u| u.id);
                         let raised = self.cfg.watch.take(&tasks, me, started);
-                        if !raised.is_empty() {
-                            let line = watch::summary(&raised);
+                        // one line per project: "ClickUp · askmepagev2 — 2 new tasks in …"
+                        for (repo, alerts) in self.by_project(raised) {
+                            let line = watch::summary(&alerts);
+                            let (title, line) = match repo {
+                                Some(r) => {
+                                    let name = folder_name(&r);
+                                    let line = line.replacen(
+                                        "ClickUp — ",
+                                        &format!("ClickUp · {name} — "),
+                                        1,
+                                    );
+                                    (format!("ClickUp · {name}"), line)
+                                }
+                                None => ("ClickUp".to_string(), line),
+                            };
                             if self.cfg.watch.system {
-                                crate::desktop::notify("ClickUp", &line);
+                                crate::desktop::notify(&title, &line);
                             }
                             notes.push((line, true));
                         }
@@ -2036,10 +2049,30 @@ impl ClickUp {
     }
 
     /// Watch / stop watching a List (its tasks are learnt at the next read — no alerts for them).
-    pub fn set_watch(&mut self, list: &str, name: &str, on: bool) {
-        self.cfg.watch.set(list, name, on, now_ms());
+    pub fn set_watch(&mut self, list: &str, name: &str, space: &str, on: bool) {
+        self.cfg.watch.set(list, name, space, on, now_ms());
         // read soon: the new List's tasks are learnt right away
         self.watch_at = None;
+    }
+
+    /// Alerts grouped by the project their List is linked to (in the order first met; the
+    /// unlinked ones last).
+    fn by_project(&self, alerts: Vec<watch::Alert>) -> Vec<(Option<PathBuf>, Vec<watch::Alert>)> {
+        let mut out: Vec<(Option<PathBuf>, Vec<watch::Alert>)> = Vec::new();
+        for a in alerts {
+            let repo = self.cfg.repo_for(&a.list_id, &a.space).cloned();
+            match out.iter_mut().find(|(r, _)| *r == repo) {
+                Some((_, v)) => v.push(a),
+                None => out.push((repo, vec![a])),
+            }
+        }
+        out.sort_by_key(|(r, _)| r.is_none());
+        out
+    }
+
+    /// The project a watched List belongs to (its own link, else its space's).
+    pub fn watch_project(&self, list: &watch::WatchList) -> Option<&PathBuf> {
+        self.cfg.repo_for(&list.id, &list.space)
     }
 
     /// The unseen alert of a task.
@@ -2410,7 +2443,7 @@ impl ClickUp {
         let mut w = watch::Watch::default();
         for t in tasks {
             if !w.watches(&t.list.id) {
-                w.set(&t.list.id, &t.list.name, true, 0);
+                w.set(&t.list.id, &t.list.name, &t.space, true, 0);
             }
         }
         let kinds = [
@@ -2448,4 +2481,11 @@ mod tests;
 /// Now, in Unix milliseconds.
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+/// A project's folder name ("askmepagev2").
+pub(crate) fn folder_name(p: &std::path::Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| p.display().to_string())
 }

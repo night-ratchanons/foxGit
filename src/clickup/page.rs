@@ -410,7 +410,21 @@ impl ClickUp {
 
     /// 🔔 Watch: the Lists FoxLayers keeps an eye on (new / reopened / assigned tasks).
     fn watch_button(&mut self, ui: &mut egui::Ui) {
-        let n = self.cfg.watch.lists.len();
+        // on a project's Tasks page: that project's Lists
+        let scope = self.project.clone();
+        let n = match &scope {
+            Some(pr) => self
+                .cfg
+                .watch
+                .lists
+                .iter()
+                .filter(|l| {
+                    self.watch_project(l)
+                        .is_some_and(|r| crate::shell::model::same(r, pr))
+                })
+                .count(),
+            None => self.cfg.watch.lists.len(),
+        };
         let label = match n {
             0 => "Watch".to_string(),
             n => format!("Watching {n}"),
@@ -420,73 +434,179 @@ impl ClickUp {
         } else {
             crate::look::Kind::Secondary
         };
-        let r = crate::look::button(ui, "bell", &label, kind, true, true).on_hover_text(
-            "Watch Lists: a notification and an orange dot for new tasks, reopened ones and tasks assigned to you",
-        );
+        let r = crate::look::button(ui, "bell", &label, kind, true, true).on_hover_text(match &scope {
+            Some(pr) => format!(
+                "Watch {}'s Lists: a notification and an orange dot for new tasks, reopened ones and tasks assigned to you",
+                super::folder_name(pr)
+            ),
+            None => "Watch Lists: a notification and an orange dot for new tasks, reopened ones and tasks assigned to you".to_string(),
+        });
         egui::Popup::menu(&r)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| self.watch_menu(ui));
+            .show(|ui| self.watch_menu(ui, scope.as_deref()));
     }
 
-    /// The watched Lists as checkboxes (every List read so far, by space) and the options —
-    /// the 🔔 menu and Settings.
-    pub(super) fn watch_menu(&mut self, ui: &mut egui::Ui) {
+    /// The watched Lists as checkboxes and the options — the 🔔 menu and Settings. `scope` = a
+    /// project's Tasks page: only the Lists linked to it; otherwise every List read so far,
+    /// grouped by the project it's linked to.
+    pub(super) fn watch_menu(&mut self, ui: &mut egui::Ui, scope: Option<&std::path::Path>) {
         let p = pal(ui);
         ui.set_min_width(300.0);
-        ui.label(RichText::new("Watch Lists").strong().color(p.text_strong));
+        let title = match scope {
+            Some(pr) => format!("Watch {}'s Lists", super::folder_name(pr)),
+            None => "Watch Lists".to_string(),
+        };
+        ui.label(RichText::new(title).strong().color(p.text_strong));
         ui.label(
             RichText::new(format!(
-                "Checked every {} minutes while FoxLayers is open: new tasks, reopened ones and tasks assigned to you get a notification and an orange dot.",
+                "Checked every {} minutes while FoxLayers is open: new tasks, reopened ones and tasks assigned to you get a notification (with the project's name) and an orange dot.",
                 super::watch::EVERY_SECS / 60
             ))
             .small()
             .color(p.subtext),
         );
         ui.add_space(4.0);
-        // every List read so far, by space; watched ones first even when their space isn't read
-        let mut rows: Vec<(String, String, String)> = Vec::new();
-        for l in &self.cfg.watch.lists {
-            rows.push((String::new(), l.id.clone(), l.name.clone()));
+        // every List read so far; watched ones first even when their space isn't read
+        struct Row {
+            space_id: String,
+            space: String,
+            id: String,
+            name: String,
+            repo: Option<PathBuf>,
         }
-        let spaces: Vec<(String, String)> = match self.team().and_then(|t| self.spaces.get(&t.id)) {
-            Some(Load::Done(v)) => v.iter().map(|s| (s.id.clone(), s.name.clone())).collect(),
-            _ => Vec::new(),
+        let space_names: Vec<(String, String)> =
+            match self.team().and_then(|t| self.spaces.get(&t.id)) {
+                Some(Load::Done(v)) => v.iter().map(|s| (s.id.clone(), s.name.clone())).collect(),
+                _ => Vec::new(),
+            };
+        let space_name = |id: &str| {
+            space_names
+                .iter()
+                .find(|(s, _)| s == id)
+                .map(|(_, n)| n.clone())
+                .unwrap_or_default()
         };
-        for (sid, sname) in &spaces {
+        let mut rows: Vec<Row> = Vec::new();
+        for l in &self.cfg.watch.lists {
+            rows.push(Row {
+                space_id: l.space.clone(),
+                space: space_name(&l.space),
+                id: l.id.clone(),
+                name: l.name.clone(),
+                repo: self.watch_project(l).cloned(),
+            });
+        }
+        for (sid, sname) in &space_names {
             if let Some(Load::Done(ls)) = self.lists.get(sid) {
                 for l in ls {
-                    if !rows.iter().any(|r| r.1 == l.id) {
-                        rows.push((sname.clone(), l.id.clone(), l.name.clone()));
+                    if !rows.iter().any(|r| r.id == l.id) {
+                        rows.push(Row {
+                            space_id: sid.clone(),
+                            space: sname.clone(),
+                            id: l.id.clone(),
+                            name: l.name.clone(),
+                            repo: self.cfg.repo_for(&l.id, sid).cloned(),
+                        });
                     }
                 }
             }
         }
+        let same = |r: &Row, pr: &std::path::Path| {
+            r.repo
+                .as_deref()
+                .is_some_and(|x| crate::shell::model::same(x, pr))
+        };
+        let elsewhere = match scope {
+            Some(pr) => {
+                let others = self
+                    .cfg
+                    .watch
+                    .lists
+                    .iter()
+                    .filter(|l| !rows.iter().any(|r| r.id == l.id && same(r, pr)))
+                    .count();
+                rows.retain(|r| same(r, pr));
+                others
+            }
+            None => 0,
+        };
+        // by project (alphabetically), the Lists linked to none last; by space, then name
+        rows.sort_by(|a, b| {
+            let key = |r: &Row| {
+                (
+                    r.repo.is_none(),
+                    r.repo
+                        .as_deref()
+                        .map(super::folder_name)
+                        .unwrap_or_default(),
+                    r.space.clone(),
+                )
+            };
+            key(a).cmp(&key(b))
+        });
         if rows.is_empty() {
             ui.label(
-                RichText::new("Pick a space in the filters first — its Lists show up here.")
-                    .small()
-                    .color(p.faint),
+                RichText::new(match scope {
+                    Some(_) => "No ClickUp List is linked to this project yet — start a task of one (FoxLayers asks which project it's in), or link it in Settings → Integrations → ClickUp.",
+                    None => "Pick a space in the filters first — its Lists show up here.",
+                })
+                .small()
+                .color(p.faint),
             );
         }
-        let mut change: Option<(String, String, bool)> = None;
+        let mut change: Vec<(String, String, String, bool)> = Vec::new();
+        if scope.is_some() && rows.iter().any(|r| !self.cfg.watch.watches(&r.id)) {
+            let all = format!("Watch all {} of them", rows.len());
+            if crate::look::button(ui, "bell", &all, crate::look::Kind::Secondary, true, true)
+                .clicked()
+            {
+                for r in &rows {
+                    change.push((r.id.clone(), r.name.clone(), r.space_id.clone(), true));
+                }
+            }
+            ui.add_space(2.0);
+        }
         egui::ScrollArea::vertical()
-            .max_height(260.0)
+            .max_height(280.0)
             .show(ui, |ui| {
-                let mut last_space = None;
-                for (space, id, name) in &rows {
-                    if !space.is_empty() && last_space != Some(space) {
-                        ui.add_space(2.0);
-                        ui.label(RichText::new(space).small().color(p.faint));
-                        last_space = Some(space);
+                let mut last: Option<(Option<PathBuf>, String)> = None;
+                for r in &rows {
+                    let group = (r.repo.clone(), r.space.clone());
+                    if last.as_ref().map(|l| &l.0) != Some(&r.repo) && scope.is_none() {
+                        ui.add_space(4.0);
+                        let head = r
+                            .repo
+                            .as_deref()
+                            .map(super::folder_name)
+                            .unwrap_or_else(|| "Not linked to a project".into());
+                        ui.label(RichText::new(head).strong().color(if r.repo.is_some() {
+                            p.text
+                        } else {
+                            p.subtext
+                        }));
                     }
-                    let mut on = self.cfg.watch.watches(id);
-                    if ui.checkbox(&mut on, name).changed() {
-                        change = Some((id.clone(), name.clone(), on));
+                    if last.as_ref() != Some(&group) && !r.space.is_empty() {
+                        ui.label(RichText::new(&r.space).small().color(p.faint));
+                    }
+                    last = Some(group);
+                    let mut on = self.cfg.watch.watches(&r.id);
+                    if ui.checkbox(&mut on, &r.name).changed() {
+                        change.push((r.id.clone(), r.name.clone(), r.space_id.clone(), on));
                     }
                 }
             });
-        if let Some((id, name, on)) = change {
-            self.set_watch(&id, &name, on);
+        for (id, name, space, on) in change {
+            self.set_watch(&id, &name, &space, on);
+        }
+        if elsewhere > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "+ {elsewhere} watched List{} of other projects (Home → ClickUp → Watch)",
+                    if elsewhere == 1 { "" } else { "s" }
+                ))
+                .small()
+                .color(p.faint),
+            );
         }
         ui.separator();
         ui.checkbox(&mut self.cfg.watch.mine_only, "Only tasks assigned to me");

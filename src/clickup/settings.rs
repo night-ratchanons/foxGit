@@ -89,7 +89,7 @@ impl ClickUp {
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    self.watch_menu(ui);
+                    self.watch_menu(ui, None);
                 });
         });
         ui.add_space(6.0);

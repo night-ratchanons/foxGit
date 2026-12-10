@@ -26,6 +26,9 @@ into the GitHub Release notes.
 - **The project rail shows agents at work.** A project whose agent is working gets a spinner on
   its square (the project you're in too), and with names shown its second line says what's
   going on — "Claude working · 0:43", "Claude step 2/3", "2 chats working".
+- **ClickUp Watch per project.** On a project's Tasks page, 🔔 Watch is about that project's
+  Lists only (with "Watch all of them"); on Home the Lists are grouped by project. Notifications
+  name the project: "ClickUp · askmepagev2 — 2 new tasks in Sprint 12".
 
 ### Fixed
 - **Thai text: the cursor lands on the right letter.** After an "ำ" (ทำ, น้ำ, จำ …) the text
