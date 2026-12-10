@@ -1307,6 +1307,13 @@ impl Agents {
         }
     }
 
+    /// Start renaming a chat (its title becomes a text field in its header).
+    pub fn start_rename(&mut self, id: u64) {
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.renaming = Some(t.title.clone());
+        }
+    }
+
     /// Show a chat's PR & CI tab.
     pub fn show_pr(&mut self, id: u64) {
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {

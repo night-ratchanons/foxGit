@@ -5,6 +5,17 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-10
+
+### Changed
+- **Git, Tasks and Files are always at hand.** They sit at the right of the tab strip (Git with
+  the number of changed files), so they're one click away even after their tab was closed. The
+  project's own row in the sidebar now says "Git · <branch>".
+
+### New
+- **Right-click a chat in the sidebar:** Open, Rename…, Hide from the sidebar (it stays on the
+  board and in Inbox, and shows again when you open it) and Discard chat… (asks first).
+
 ## [0.6.1] - 2026-12-10
 
 ### New

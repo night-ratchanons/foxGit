@@ -329,9 +329,24 @@ impl ProjNav {
 pub struct NavSaved {
     /// Per project, keyed by its path.
     pub projects: BTreeMap<String, ProjNav>,
+    /// Chats hidden from the sidebar by hand (they stay on the Inbox and the board; opening one
+    /// shows it again).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<u64>,
 }
 
 impl NavSaved {
+    /// Hide a chat from the sidebar.
+    pub fn hide(&mut self, id: u64) {
+        if !self.hidden.contains(&id) {
+            self.hidden.push(id);
+        }
+    }
+
+    pub fn is_hidden(&self, id: u64) -> bool {
+        self.hidden.contains(&id)
+    }
+
     pub fn get(&self, path: &str) -> ProjNav {
         self.projects.get(path).cloned().unwrap_or_default()
     }
@@ -343,6 +358,10 @@ impl NavSaved {
     /// Remember the place shown in a project (and in its group); its tab opens when it isn't
     /// (a new tab goes right after the one it was opened from).
     pub fn visit(&mut self, path: &str, item: Item) {
+        // a hidden chat that's opened shows in the sidebar again
+        if let Item::Chat(id) = item {
+            self.hidden.retain(|h| *h != id);
+        }
         let e = self.entry(path);
         let tab = Tab::of(item);
         if !e.tabs.contains(&tab) {
@@ -604,6 +623,24 @@ mod tests {
         n.visit("/r/web", Item::NewChat);
         assert_eq!(n.get("/r/web").tabs, vec![Tab::NewChat]);
         assert_eq!(n.get("/r/web").item_of(Tab::NewChat), Item::NewChat);
+    }
+
+    #[test]
+    fn hidden_chats_show_again_when_opened() {
+        let mut n = NavSaved::default();
+        n.hide(7);
+        n.hide(7);
+        assert_eq!(n.hidden, vec![7]);
+        assert!(n.is_hidden(7) && !n.is_hidden(8));
+        n.visit("/r/shop", Item::Chat(8));
+        assert!(n.is_hidden(7), "another chat");
+        n.visit("/r/shop", Item::Chat(7));
+        assert!(!n.is_hidden(7));
+        // saved only when there's something hidden; older state loads
+        assert!(!serde_json::to_string(&n).unwrap().contains("hidden"));
+        n.hide(3);
+        let back: NavSaved = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
+        assert_eq!(back, n);
     }
 
     #[test]

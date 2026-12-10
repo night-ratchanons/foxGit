@@ -26,6 +26,10 @@ enum ShellEv {
     Main(PathBuf),
     CloseTab(usize, Tab),
     Project(usize, nav::RailMenu),
+    /// A chat's right-click menu.
+    Rename(usize, u64),
+    Hide(u64),
+    Discard(u64),
     /// A project dragged to another place in the list.
     Move {
         from: usize,
@@ -268,14 +272,22 @@ impl FoxGitApp {
         for i in 0..self.tabs.len() {
             let path = self.tabs[i].path.clone();
             let key = path.display().to_string();
+            // its live chats, without the ones hidden by hand
             let mut mine: Vec<&Ws> = ws
                 .iter()
-                .filter(|w| model::same(&w.repo, &path) && w.group != ChatGroup::Done)
+                .filter(|w| {
+                    model::same(&w.repo, &path)
+                        && w.group != ChatGroup::Done
+                        && !self.nav.is_hidden(w.id)
+                })
                 .collect();
             mine.sort_by_key(|w| chat_rank(w));
             let done = ws
                 .iter()
-                .filter(|w| model::same(&w.repo, &path) && w.group == ChatGroup::Done)
+                .filter(|w| {
+                    model::same(&w.repo, &path)
+                        && (w.group == ChatGroup::Done || self.nav.is_hidden(w.id))
+                })
                 .count();
             let item = shown.filter(|(a, _)| *a == i).map(|(_, it)| it);
             let active = item.is_some();
@@ -333,8 +345,8 @@ impl FoxGitApp {
                     let on = item.is_some_and(|x| Tab::of(x) == Tab::Git);
                     let r = nav::tree_row(
                         ui,
-                        Lead::Icon("home"),
-                        &branch,
+                        Lead::Icon("branch"),
+                        &format!("Git · {branch}"),
                         if changes > 0 {
                             Right::Color(&ch, p.yellow)
                         } else {
@@ -375,13 +387,15 @@ impl FoxGitApp {
                     if r.clicked() {
                         ev.push(ShellEv::Go(Place::Project(i, Item::Chat(w.id))));
                     }
+                    let id = w.id;
+                    r.context_menu(|ui| chat_menu(ui, i, id, ev));
                 }
                 if active {
                     if done > 0 {
                         let label = if done == 1 {
-                            "1 merged chat".to_string()
+                            "1 merged or hidden chat".to_string()
                         } else {
-                            format!("{done} merged chats")
+                            format!("{done} merged or hidden chats")
                         };
                         let on = item == Some(Item::Board);
                         if nav::tree_row(ui, Lead::Icon("board"), &label, Right::None, on)
@@ -556,6 +570,42 @@ impl FoxGitApp {
                         {
                             ev.push(ShellEv::NewChat(Some(path)));
                         }
+                        // the project's pages, always at hand on the right
+                        let t = &self.tabs[i];
+                        let changes = t.status.staged.len() + t.status.unstaged.len();
+                        let n = changes.to_string();
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            ui.add_space(8.0);
+                            let pages = [
+                                (Tab::Files, "folder", "Files", "The project's files"),
+                                (
+                                    Tab::Tasks,
+                                    "tasks",
+                                    "Tasks",
+                                    "ClickUp · GitHub · Linear tasks of this project",
+                                ),
+                                (
+                                    Tab::Git,
+                                    "branch",
+                                    "Git",
+                                    "Changes, history, branches, pull requests, CI",
+                                ),
+                            ];
+                            for (tab, icon, label, tip) in pages {
+                                let right = if tab == Tab::Git && changes > 0 {
+                                    Right::Badge(&n)
+                                } else {
+                                    Right::None
+                                };
+                                if nav::sub_tab(ui, icon, label, right, shown == tab)
+                                    .on_hover_text(tip)
+                                    .clicked()
+                                {
+                                    ev.push(ShellEv::Go(Place::Project(i, pn.item_of(tab))));
+                                }
+                            }
+                        });
                     });
                 }
                 Place::Home(h) => {
@@ -855,6 +905,31 @@ impl FoxGitApp {
                     nav::RailMenu::CopyPath => ctx.copy_text(path.display().to_string()),
                 }
             }
+            ShellEv::Rename(k, id) => {
+                self.agents.start_rename(id);
+                self.go(Place::Project(k, Item::Chat(id)), ctx);
+            }
+            ShellEv::Hide(id) => {
+                // the chat shown goes: the project's board instead
+                if let Place::Project(k, Item::Chat(c)) = self.place(ctx) {
+                    if c == id {
+                        self.go(Place::Project(k, Item::Board), ctx);
+                    }
+                }
+                self.nav.hide(id);
+                self.notify(
+                    "Chat hidden from the sidebar — it's still on the board and in Inbox".into(),
+                    true,
+                );
+            }
+            ShellEv::Discard(id) => {
+                if let Some(a) = self
+                    .agents
+                    .ws_action(id, crate::agents::overview::WsAct::Discard)
+                {
+                    self.apply_agent_actions(vec![a]);
+                }
+            }
             ShellEv::Move { from, to } => {
                 if from < self.tabs.len() && to < self.tabs.len() {
                     let keep = self.active_id();
@@ -929,6 +1004,36 @@ impl FoxGitApp {
             None => Item::Board,
         };
         self.go(Place::Project(i, item), ctx);
+    }
+}
+
+/// A chat's right-click menu in the tree.
+fn chat_menu(ui: &mut egui::Ui, i: usize, id: u64, ev: &mut Vec<ShellEv>) {
+    ui.set_min_width(200.0);
+    if ui.button("Open").clicked() {
+        ev.push(ShellEv::Go(Place::Project(i, Item::Chat(id))));
+        ui.close();
+    }
+    if ui.button("Rename…").clicked() {
+        ev.push(ShellEv::Rename(i, id));
+        ui.close();
+    }
+    if ui
+        .button("Hide from the sidebar")
+        .on_hover_text("It stays on the board and in Inbox; opening it shows it here again")
+        .clicked()
+    {
+        ev.push(ShellEv::Hide(id));
+        ui.close();
+    }
+    ui.separator();
+    if ui
+        .button(egui::RichText::new("Discard chat…").color(theme::pal(ui).red))
+        .on_hover_text("Delete the chat, its copy of the project and its branch (asks first)")
+        .clicked()
+    {
+        ev.push(ShellEv::Discard(id));
+        ui.close();
     }
 }
 
