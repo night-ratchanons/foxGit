@@ -10,7 +10,18 @@
 - Before deploying, check the feeds against the release files with the app's own verification code:
   `FEEDS=<website-updates dir> FILES=<release files dir> cargo test release_feeds_check -- --ignored --nocapture`
   (every feed signed with `packaging/update-ed.pub`'s key, every file the right size and signature).
-- After reviewing and publishing the draft release, deploy the `website-updates` artifact to the website's `dist/updates/foxlayers/` directory and update the download links.
+- **Installed copies update from GitHub through the website's address.** The release also carries the
+  signed feeds (`macos-arm64.xml`, `macos-x64.xml`, `windows-x64.xml`, `linux-x64.xml`, `latest.json`),
+  so `https://github.com/night-ratchanons/foxGit/releases/latest/download/<feed>` is always the newest
+  published version. foxtrova.com (behind Cloudflare) redirects there with one rule — Cloudflare →
+  foxtrova.com → Rules → Redirect Rules → *Wildcard pattern*: request URL
+  `https://foxtrova.com/updates/foxlayers/*` → target URL
+  `https://github.com/night-ratchanons/foxGit/releases/latest/download/${1}`, status 302. With it in
+  place, **publishing the GitHub release is what updates everyone** (drafts and pre-releases never
+  count as `latest`); the app still checks every feed and file against the Ed25519 key compiled into
+  it, so the redirect can't hand out anything unsigned. Check it with
+  `curl -sIL https://foxtrova.com/updates/foxlayers/macos-arm64.xml`.
+- Without that rule: after reviewing and publishing the draft release, deploy the `website-updates` artifact to the website's `dist/updates/foxlayers/` directory and update the download links.
 - Windows Setup, the portable ZIP, universal macOS DMG, Linux tarball and Debian package are release outputs. Without platform signing certificates, tell users the macOS and Windows downloads are not notarized / Authenticode-signed.
 
 ## ตั้งค่าครั้งแรก

@@ -196,4 +196,8 @@ jobs:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', needs.version.outputs.version) }}
           draft: true
           body_path: notes.md
-          files: artifacts/*
+          # the signed website feeds ride along: foxtrova.com/updates/foxlayers/* redirects to
+          # releases/latest/download/*, so publishing a release updates every installed copy
+          files: |
+            artifacts/*
+            updates/*
