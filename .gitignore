@@ -1,3 +1,26 @@
+# build output
 /target
 /dist
+
+# local tools' output — regenerated, never part of the app
+/graphify-out/
+# the Foxtrova website: a git repository of its own (deployed separately)
+/sites/
+
+# editors / OS
 .DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
+
+# leftovers of merges / patches
+*.orig
+*.rej
+
+# secrets and signing material must never be committed (release keys live outside the repo)
+.env
+*.key
+*.p12
+*.pem
