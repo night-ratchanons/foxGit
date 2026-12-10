@@ -784,6 +784,8 @@ pub struct FoxGitApp {
     update_confirm: bool,
     /// The update window (the Sparkle-style "a new version is available").
     update_offer: bool,
+    /// The update card's "What's new" is unfolded.
+    update_notes: bool,
     skip_version: Option<String>,
     /// The menu bar wolf; closing the window keeps FoxLayers running there (`keep_running`)
     /// unless it's quitting for real (Quit in its menu, an update's restart).
@@ -939,6 +941,7 @@ impl FoxGitApp {
             auto_update: saved.auto_update.unwrap_or(true),
             update_confirm: false,
             update_offer: false,
+            update_notes: false,
             skip_version: saved.skip_version.clone(),
             menubar: Default::default(),
             keep_running: saved.menu_bar.unwrap_or(true),
@@ -990,7 +993,8 @@ impl FoxGitApp {
         crate::filetree::set_tree_mode(saved.changes_tree);
         app.apply_theme(&cc.egui_ctx);
         app.start_git_check(&cc.egui_ctx);
-        if chrono::Utc::now().timestamp() - app.last_update_check > 24 * 3600 {
+        // a new version shows as soon as FoxLayers opens (unless it just looked)
+        if chrono::Utc::now().timestamp() - app.last_update_check > UPDATE_RECHECK_ON_START {
             app.start_update_check(&cc.egui_ctx, false);
         }
         // Started by the updater after installing (update.rs): come to the front and say so.
@@ -1080,8 +1084,17 @@ impl FoxGitApp {
                         );
                         if !(same && busy_or_ready) {
                             if self.auto_update && self.updater.install().automatic() && !manual {
-                                // the window comes up once it's downloaded and checked
+                                // downloads in the background; the card shows it at once
                                 self.updater.start(&rel, ctx);
+                                self.update_offer = true;
+                                os_notify(
+                                    ctx,
+                                    "FoxLayers update",
+                                    &format!(
+                                        "FoxLayers {} is downloading in the background — keep working",
+                                        rel.version()
+                                    ),
+                                );
                             } else {
                                 // the update window: release notes, Install / Skip / Later
                                 self.update_offer = true;
@@ -1159,9 +1172,11 @@ impl FoxGitApp {
         }
     }
 
-    /// The update window, like Sparkle's (FOXTRACE): what's new, then Install Update / Skip This
-    /// Version / Remind Me Later; a progress bar while it downloads; Install and Relaunch once
-    /// it's checked and ready.
+    /// The update card, top right over the window — never in the way: FoxLayers keeps working
+    /// while it's up and while the update downloads (on a thread). What's new folds open; then
+    /// Install Update / Skip This Version / Later, a progress bar while it downloads, Restart now
+    /// or Later (installs when you quit) once it's checked and ready. × hides it (the title bar's
+    /// pill brings it back).
     fn update_offer_ui(&mut self, ctx: &egui::Context) {
         if !self.update_offer {
             return;
@@ -1175,133 +1190,181 @@ impl FoxGitApp {
         let automatic = self.updater.install().automatic();
         let (mut install, mut skip, mut later, mut relaunch, mut page) =
             (false, false, false, false, false);
-        egui::Modal::new(egui::Id::unique("update_offer")).show(ctx, |ui| {
-            ui.set_width(520.0);
-            ui.horizontal_top(|ui| {
-                if let Some(id) = logo {
-                    ui.add(egui::Image::new((id, egui::vec2(64.0, 64.0))).corner_radius(14.0));
+        egui::Window::new("FoxLayers update")
+            .id(egui::Id::unique("update_card"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 64.0))
+            .fixed_size(egui::vec2(380.0, 0.0))
+            .frame(
+                egui::Frame::window(&ctx.global_style())
+                    .fill(p.base)
+                    .stroke(egui::Stroke::new(1.0, p.border_strong))
+                    .corner_radius(12.0)
+                    .inner_margin(egui::Margin::same(14)),
+            )
+            .show(ctx, |ui| {
+                let ready = matches!(self.updater.stage, update::Stage::Ready(_));
+                ui.horizontal_top(|ui| {
+                    if let Some(id) = logo {
+                        ui.add(egui::Image::new((id, egui::vec2(40.0, 40.0))).corner_radius(9.0));
+                        ui.add_space(4.0);
+                    }
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(theme::weighted_job(
+                                &format!(
+                                    "FoxLayers {} {}",
+                                    rel.version(),
+                                    if ready { "is ready" } else { "is out" }
+                                ),
+                                14.5,
+                                theme::BOLD,
+                                p.text_strong,
+                            ));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .add(egui::Button::new("×").frame(false))
+                                    .on_hover_text("Hide — the update button in the title bar brings it back")
+                                    .clicked()
+                                {
+                                    later = true;
+                                }
+                            });
+                        });
+                        ui.label(
+                            RichText::new(match &self.updater.stage {
+                                update::Stage::Ready(_) => format!(
+                                    "You have {}. It's downloaded and checked — restart when it suits you, or it installs when you quit.",
+                                    update::VERSION
+                                ),
+                                update::Stage::Downloading { .. } => format!(
+                                    "You have {}. It downloads in the background — keep working.",
+                                    update::VERSION
+                                ),
+                                _ => format!("You have {}.", update::VERSION),
+                            })
+                            .small()
+                            .color(p.subtext),
+                        );
+                    });
+                });
+                ui.add_space(6.0);
+                // what's new, folded
+                let caret = if self.update_notes { "▾" } else { "▸" };
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(format!("{caret} What's new")).color(p.text),
+                        )
+                        .frame(false),
+                    )
+                    .clicked()
+                {
+                    self.update_notes = !self.update_notes;
+                }
+                if self.update_notes {
+                    egui::Frame::new()
+                        .fill(p.stripe)
+                        .stroke(egui::Stroke::new(1.0, p.border))
+                        .corner_radius(8.0)
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            egui::ScrollArea::vertical()
+                                .max_height(220.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    if rel.notes.trim().is_empty() {
+                                        ui.label(
+                                            RichText::new("No notes for this version.")
+                                                .color(p.faint),
+                                        );
+                                        if !rel.page().is_empty()
+                                            && ui.link("Open the release page").clicked()
+                                        {
+                                            page = true;
+                                        }
+                                    } else {
+                                        crate::markdown::show(ui, &rel.notes);
+                                    }
+                                });
+                        });
                 }
                 ui.add_space(8.0);
-                ui.vertical(|ui| {
-                    let ready = matches!(self.updater.stage, update::Stage::Ready(_));
-                    ui.label(theme::weighted_job(
-                        if ready {
-                            "A new version of FoxLayers is ready to install"
+                match &self.updater.stage {
+                    update::Stage::Downloading { done, total } => {
+                        let f = if *total > 0 {
+                            *done as f32 / *total as f32
                         } else {
-                            "A new version of FoxLayers is available!"
-                        },
-                        16.0,
-                        theme::BOLD,
-                        p.text_strong,
-                    ));
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "FoxLayers {} is now available — you have {}.{}",
-                            rel.version(),
-                            update::VERSION,
-                            if ready {
-                                " It's downloaded and checked."
-                            } else {
-                                " Would you like to install it now?"
+                            0.0
+                        };
+                        ui.add(egui::ProgressBar::new(f).desired_width(ui.available_width()).text(
+                            format!(
+                                "Downloading… {:.1} / {:.1} MB",
+                                *done as f64 / 1e6,
+                                *total as f64 / 1e6
+                            ),
+                        ));
+                    }
+                    update::Stage::Ready(_) => {
+                        ui.horizontal(|ui| {
+                            if theme::primary_button(ui, "Restart now", true)
+                                .on_hover_text("Quit, install and open the new version (asks first while agents work)")
+                                .clicked()
+                            {
+                                relaunch = true;
                             }
-                        ))
-                        .color(p.subtext),
-                    );
-                });
-            });
-            ui.add_space(10.0);
-            ui.label(RichText::new("Release notes").strong().color(p.text_strong));
-            egui::Frame::new()
-                .fill(p.stripe)
-                .stroke(egui::Stroke::new(1.0, p.border))
-                .corner_radius(8.0)
-                .inner_margin(egui::Margin::same(10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    egui::ScrollArea::vertical()
-                        .max_height(220.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            if rel.notes.trim().is_empty() {
-                                ui.label(
-                                    RichText::new("No notes for this version.").color(p.faint),
-                                );
-                                if !rel.page().is_empty()
-                                    && ui.link("Open the release page").clicked()
-                                {
-                                    page = true;
-                                }
-                            } else {
-                                crate::markdown::show(ui, &rel.notes);
+                            if ui
+                                .button("Later")
+                                .on_hover_text("It installs by itself when you quit FoxLayers")
+                                .clicked()
+                            {
+                                later = true;
                             }
                         });
-                });
-            ui.add_space(8.0);
-            ui.checkbox(
-                &mut self.auto_update,
-                "Automatically download updates (you choose when to restart)",
-            );
-            ui.add_space(10.0);
-            ui.horizontal(|ui| match &self.updater.stage {
-                update::Stage::Downloading { done, total } => {
-                    let f = if *total > 0 {
-                        *done as f32 / *total as f32
-                    } else {
-                        0.0
-                    };
-                    ui.add(egui::ProgressBar::new(f).desired_width(320.0).text(format!(
-                        "Downloading… {:.1} / {:.1} MB",
-                        *done as f64 / 1e6,
-                        *total as f64 / 1e6
-                    )));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Hide").clicked() {
-                            later = true;
-                        }
-                    });
-                }
-                update::Stage::Ready(_) => {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::primary_button(ui, "Install and Relaunch", true).clicked() {
-                            relaunch = true;
-                        }
-                        if ui.button("Later (installs when you quit)").clicked() {
-                            later = true;
-                        }
-                    });
-                }
-                update::Stage::Failed(e) => {
-                    ui.label(RichText::new(format!("The update failed: {e}")).color(p.red));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Open the download page").clicked() {
-                            page = true;
-                        }
-                        if ui.button("Close").clicked() {
-                            later = true;
-                        }
-                    });
-                }
-                update::Stage::Idle | update::Stage::Installing => {
-                    if ui.button("Skip This Version").clicked() {
-                        skip = true;
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if automatic {
-                            "Install Update"
-                        } else {
-                            "Download"
-                        };
-                        if theme::primary_button(ui, label, true).clicked() {
-                            install = true;
-                        }
-                        if ui.button("Remind Me Later").clicked() {
-                            later = true;
-                        }
-                    });
+                    update::Stage::Failed(e) => {
+                        ui.label(RichText::new(format!("The update failed: {e}")).color(p.red));
+                        ui.horizontal(|ui| {
+                            if ui.button("Open the download page").clicked() {
+                                page = true;
+                            }
+                            if ui.button("Close").clicked() {
+                                later = true;
+                            }
+                        });
+                    }
+                    update::Stage::Idle | update::Stage::Installing => {
+                        ui.horizontal(|ui| {
+                            let label = if automatic { "Install Update" } else { "Download" };
+                            if theme::primary_button(ui, label, true)
+                                .on_hover_text(if automatic {
+                                    "Downloads in the background — keep working; you choose when to restart"
+                                } else {
+                                    "Open the download page"
+                                })
+                                .clicked()
+                            {
+                                install = true;
+                            }
+                            if ui.button("Later").clicked() {
+                                later = true;
+                            }
+                            if ui.button("Skip This Version").clicked() {
+                                skip = true;
+                            }
+                        });
+                    }
                 }
+                ui.add_space(4.0);
+                ui.checkbox(
+                    &mut self.auto_update,
+                    RichText::new("Download updates by myself (you choose when to restart)")
+                        .small(),
+                );
             });
-        });
         if install {
             if automatic {
                 self.updater.start(&rel, ctx);
@@ -1321,7 +1384,7 @@ impl FoxGitApp {
         if page {
             ctx.open_url(egui::OpenUrl::new_tab(rel.page()));
         }
-        if later || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if later {
             self.update_offer = false;
         }
     }
@@ -4715,8 +4778,8 @@ impl eframe::App for FoxGitApp {
         }
         self.poll_checks(ctx);
         self.poll_updater(ctx);
-        // FoxLayers can stay open for days: look again once a day.
-        if chrono::Utc::now().timestamp() - self.last_update_check > 24 * 3600 {
+        // FoxLayers can stay open for days (in the menu bar too): look again every hour.
+        if chrono::Utc::now().timestamp() - self.last_update_check > UPDATE_EVERY {
             self.start_update_check(ctx, false);
         }
         self.poll_publish();
@@ -5028,6 +5091,11 @@ impl eframe::App for FoxGitApp {
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
+
+/// Seconds between update checks while FoxLayers runs, and how recent a check may be for a start
+/// not to look again.
+const UPDATE_EVERY: i64 = 3600;
+const UPDATE_RECHECK_ON_START: i64 = 10 * 60;
 
 /// The title bar's update pill: (line icon, label, hover text, download progress 0…1). The new
 /// version shows in a chip of its own beside the label.
