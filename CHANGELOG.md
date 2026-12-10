@@ -19,6 +19,10 @@ into the GitHub Release notes.
   Git → Changes). Merge, Update from base and Restore don't apply to such a chat, Discard only
   removes it from the list, and FoxLayers refuses to delete, reset or merge a project's own folder
   as if it were an agent's copy, whatever asks.
+- **See what the agent made, in the chat.** When an agent creates or changes an image or an
+  HTML page, a picture of it shows under that step (a click opens it in the Files tab). HTML pages,
+  SVGs and PDFs open **Rendered** in the Files tab (macOS Quick Look draws them as they look), with
+  a switch to the Source and **Open in browser** for pages.
 
 ## [0.4.1] - 2026-12-10
 

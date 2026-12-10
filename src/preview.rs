@@ -142,6 +142,117 @@ pub fn show(ui: &mut egui::Ui, content: &Content, salt: impl std::hash::Hash + s
     }
 }
 
+/// A file that can be shown as a picture: an image, or (macOS) the rendered look of a page,
+/// an SVG or a PDF.
+pub fn pictured(path: &str) -> bool {
+    imagediff::is_image(path) || crate::quicklook::renders(path)
+}
+
+/// The picture of a file: an image as it is, a page / SVG / PDF as rendered (None = still
+/// rendering).
+fn picture_source(ctx: &egui::Context, abs: &Path) -> Option<Result<Source, String>> {
+    let path = abs.to_string_lossy();
+    if imagediff::is_image(&path) {
+        return Some(Source::file(abs).ok_or_else(|| "The file isn't there".to_string()));
+    }
+    match crate::quicklook::get(ctx, abs) {
+        crate::quicklook::Got::Busy => None,
+        crate::quicklook::Got::Ready(png) => {
+            Some(Source::file(&png).ok_or_else(|| "The render is gone".to_string()))
+        }
+        crate::quicklook::Got::Failed(e) => Some(Err(e)),
+    }
+}
+
+/// The rendered look of a page / SVG / PDF filling the space left (the Files tab's Rendered).
+pub fn rendered(ui: &mut egui::Ui, abs: &Path) {
+    let p = pal(ui);
+    match picture_source(ui.ctx(), abs) {
+        Some(Ok(src)) => picture(ui, &src),
+        Some(Err(e)) => {
+            ui.centered_and_justified(|ui| {
+                ui.label(RichText::new(e).color(p.red));
+            });
+        }
+        None => {
+            ui.centered_and_justified(|ui| {
+                ui.add(egui::Spinner::new().size(18.0));
+            });
+        }
+    }
+}
+
+/// A small clickable picture of a file in a box of `size` (an agent's images and pages in the
+/// chat); a spinner while it loads or renders.
+pub fn thumb(ui: &mut egui::Ui, abs: &Path, size: egui::Vec2) -> egui::Response {
+    let p = pal(ui);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let painter = ui.painter().clone();
+    painter.rect_filled(rect, 8.0, p.surface0);
+    let inner = rect.shrink(4.0);
+    match picture_source(ui.ctx(), abs) {
+        Some(Ok(src)) => {
+            let got = imagediff::images(ui.ctx())
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(ui.ctx(), &src);
+            match got {
+                Got::Ready(pic) => {
+                    let s = pic.size_vec();
+                    let scale = (inner.width() / s.x).min(inner.height() / s.y).min(4.0);
+                    let r = egui::Rect::from_center_size(inner.center(), s * scale);
+                    painter.image(
+                        pic.tex.id(),
+                        r,
+                        egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                Got::Loading => {
+                    ui.put(
+                        egui::Rect::from_center_size(rect.center(), vec2(18.0, 18.0)),
+                        egui::Spinner::new().size(14.0),
+                    );
+                }
+                Got::Failed(_) => {
+                    painter.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "no preview",
+                        FontId::proportional(11.0),
+                        p.faint,
+                    );
+                }
+            }
+        }
+        Some(Err(_)) => {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "no preview",
+                FontId::proportional(11.0),
+                p.faint,
+            );
+        }
+        None => {
+            ui.put(
+                egui::Rect::from_center_size(rect.center(), vec2(18.0, 18.0)),
+                egui::Spinner::new().size(14.0),
+            );
+        }
+    }
+    painter.rect_stroke(
+        rect,
+        8.0,
+        egui::Stroke::new(1.0, if resp.hovered() { p.accent } else { p.border }),
+        egui::StrokeKind::Inside,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// A picture fitted into the space left, with its size underneath.
 fn picture(ui: &mut egui::Ui, src: &Source) {
     let p = pal(ui);

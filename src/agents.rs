@@ -2413,6 +2413,32 @@ impl Agents {
         }
     }
 
+    /// Dev only (`FOXGIT_DEMO=…,chatpics`): the open chat made a page and an image (written into
+    /// its copy) — their pictures under the step, Rendered in the Files tab.
+    #[cfg(debug_assertions)]
+    pub fn demo_pictures(&mut self, id: u64) {
+        let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        let wt = t.worktree.clone();
+        let _ = std::fs::create_dir_all(wt.join("site"));
+        let _ = std::fs::write(
+            wt.join("site/checkout.html"),
+            "<!doctype html><meta charset=utf-8><style>body{font-family:-apple-system;background:#f6f8f6;margin:40px}h1{color:#1f6b4f}.card{background:#fff;border-radius:14px;padding:22px;box-shadow:0 4px 14px #0002;width:460px}button{background:#1f6b4f;color:#fff;border:0;border-radius:9px;padding:11px 18px;font-size:15px}</style><h1>ชำระเงิน · Checkout</h1><div class=card><p>3 items · ฿1,250</p><button>Pay now</button></div>",
+        );
+        let _ = std::fs::write(
+            wt.join("site/logo.png"),
+            include_bytes!("../assets/icon/foxlayers-256.png"),
+        );
+        t.push(Role::You, "Make a checkout page with our logo".into());
+        t.push(Role::Tool, "Write site/checkout.html".into());
+        t.push(Role::Tool, "Write site/logo.png".into());
+        t.push(
+            Role::Agent,
+            "Done — `site/checkout.html` with the cart card and the logo next to it.".into(),
+        );
+    }
+
     /// Dev only (`FOXGIT_DEMO=newchat:here`): New chat with "Right here" ticked.
     #[cfg(debug_assertions)]
     pub fn demo_here(&mut self) {

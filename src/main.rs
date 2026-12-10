@@ -50,6 +50,7 @@ mod partial;
 mod preview;
 mod prform;
 mod prompts;
+mod quicklook;
 mod radar;
 mod rebase;
 mod repotools;

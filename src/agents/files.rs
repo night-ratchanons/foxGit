@@ -53,6 +53,8 @@ pub struct Files {
     md_preview: bool,
     /// A file picked while the open one has unsaved edits (Save / Discard / Cancel first).
     pending: Option<String>,
+    /// A page / SVG / PDF shown as its source instead of rendered.
+    source: bool,
     was_running: bool,
     #[cfg(debug_assertions)]
     demo_done: bool,
@@ -545,66 +547,97 @@ impl Files {
                         if let Some(a) = file_actions(ui, dir, &path, false) {
                             out = Some(a);
                         }
-                        if editing {
-                            ui.add_space(6.0);
-                            if is_md {
-                                let mut k = usize::from(!self.md_preview);
-                                if crate::look::seg(
-                                    ui,
-                                    egui::Id::unique(("files_md_mode", &path)),
-                                    &["Preview", "Edit"],
-                                    &mut k,
-                                ) {
-                                    self.md_preview = k == 0;
-                                    if let (true, Some(st)) = (self.md_preview, &self.edit) {
-                                        self.preview = Some((
-                                            path.clone(),
-                                            Arc::new(Content::Markdown(st.text().to_string())),
-                                        ));
-                                    }
-                                }
-                            }
-                            if let Some(st) = self.edit.as_mut() {
-                                if dirty
-                                    && crate::look::button(
-                                        ui,
-                                        "",
-                                        "Revert",
-                                        crate::look::Kind::Secondary,
-                                        true,
-                                        true,
-                                    )
-                                    .on_hover_text("Drop the edits — back to the file on disk")
-                                    .clicked()
-                                {
-                                    st.revert();
-                                }
-                                let save = format!("Save  {}", theme::shortcut("S"));
-                                if crate::look::button(
-                                    ui,
-                                    "",
-                                    &save,
-                                    crate::look::Kind::Primary,
-                                    true,
-                                    dirty && !running,
-                                )
-                                .on_disabled_hover_text(if running {
-                                    "The agent is working in this copy — wait for it"
-                                } else {
-                                    "Nothing to save"
-                                })
-                                .clicked()
-                                {
-                                    out = Some(toast(match st.save() {
-                                        Ok(()) => (format!("Saved {}", st.path), true),
-                                        Err(e) => (e, false),
-                                    }));
-                                }
-                            }
-                        }
                     });
                 },
             );
+        // what this kind of file offers: Rendered | Source, Preview | Edit, Save / Revert, browser
+        let offers =
+            editing || crate::quicklook::renders(&path) || crate::quicklook::is_page(&path);
+        if offers {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                // a page: in the browser (scripts and links work there)
+                if crate::quicklook::is_page(&path)
+                    && ui
+                        .button("Open in browser")
+                        .on_hover_text("The page in your browser — scripts and links work there")
+                        .clicked()
+                {
+                    let url = format!("file://{}", dir.join(&path).display());
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+                // a page / SVG / PDF: as rendered, or its source
+                if crate::quicklook::renders(&path) {
+                    ui.add_space(6.0);
+                    let mut k = usize::from(self.source);
+                    if crate::look::seg(
+                        ui,
+                        egui::Id::unique(("files_rendered", &path)),
+                        &["Rendered", "Source"],
+                        &mut k,
+                    ) {
+                        self.source = k == 1;
+                    }
+                }
+                if editing && (self.source || !crate::quicklook::renders(&path)) {
+                    ui.add_space(6.0);
+                    if is_md {
+                        let mut k = usize::from(!self.md_preview);
+                        if crate::look::seg(
+                            ui,
+                            egui::Id::unique(("files_md_mode", &path)),
+                            &["Preview", "Edit"],
+                            &mut k,
+                        ) {
+                            self.md_preview = k == 0;
+                            if let (true, Some(st)) = (self.md_preview, &self.edit) {
+                                self.preview = Some((
+                                    path.clone(),
+                                    Arc::new(Content::Markdown(st.text().to_string())),
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(st) = self.edit.as_mut() {
+                        if dirty
+                            && crate::look::button(
+                                ui,
+                                "",
+                                "Revert",
+                                crate::look::Kind::Secondary,
+                                true,
+                                true,
+                            )
+                            .on_hover_text("Drop the edits — back to the file on disk")
+                            .clicked()
+                        {
+                            st.revert();
+                        }
+                        let save = format!("Save  {}", theme::shortcut("S"));
+                        if crate::look::button(
+                            ui,
+                            "",
+                            &save,
+                            crate::look::Kind::Primary,
+                            true,
+                            dirty && !running,
+                        )
+                        .on_disabled_hover_text(if running {
+                            "The agent is working in this copy — wait for it"
+                        } else {
+                            "Nothing to save"
+                        })
+                        .clicked()
+                        {
+                            out = Some(toast(match st.save() {
+                                Ok(()) => (format!("Saved {}", st.path), true),
+                                Err(e) => (e, false),
+                            }));
+                        }
+                    }
+                }
+            });
+        }
         ui.separator();
         // another file was picked over unsaved edits
         if let Some(next) = self.pending.clone() {
@@ -651,6 +684,11 @@ impl Files {
                 self.select(dir, &next, &ctx);
                 return out;
             }
+        }
+        // a page / SVG / PDF as it looks (Quick Look; edits re-render once saved)
+        if crate::quicklook::renders(&path) && !self.source {
+            preview::rendered(ui, &dir.join(&path));
+            return out;
         }
         if editing {
             if let Some(st) = self.edit.as_mut() {

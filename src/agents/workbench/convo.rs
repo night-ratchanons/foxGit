@@ -377,6 +377,36 @@ fn activity(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, a: &Activit
                 }
             }
         });
+    // the images / pages it made or changed, as pictures (a click opens it in the inspector)
+    let pics: Vec<(String, std::path::PathBuf)> = a
+        .edits
+        .iter()
+        .filter(|f| crate::preview::pictured(f))
+        .map(|f| {
+            let path = std::path::Path::new(f);
+            let abs = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                t.worktree.join(path)
+            };
+            (f.clone(), abs)
+        })
+        .filter(|(_, abs)| abs.is_file())
+        .take(4)
+        .collect();
+    if !pics.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for (f, abs) in &pics {
+                if crate::preview::thumb(ui, abs, vec2(168.0, 112.0))
+                    .on_hover_text(format!("{f}\nClick to open it in the inspector"))
+                    .clicked()
+                {
+                    cx.show_file = Some(f.clone());
+                }
+            }
+        });
+    }
     if toggle {
         let e = &mut t.x.wb.expanded;
         if !e.remove(&a.first) {

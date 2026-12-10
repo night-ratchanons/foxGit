@@ -601,6 +601,12 @@ impl FoxGitApp {
                     self.popover.demo = true;
                     self.popover.toggle(egui::pos2(900.0, 40.0), 0.0);
                 }
+                // the open chat made a page and an image (after `agentsfake`)
+                "chatpics" => {
+                    if let Some(id) = self.tabs[i].agent_chat {
+                        self.agents.demo_pictures(id);
+                    }
+                }
                 // an answer with a table and long list items in the open chat (after `agentsfake`)
                 "chatmd" => {
                     if let Some(id) = self.tabs[i].agent_chat {
