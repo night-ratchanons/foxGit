@@ -462,6 +462,22 @@ impl FoxGitApp {
                     self.apply_theme(ctx);
                 }
                 "railwide" => self.nav.rail_wide = true,
+                // the project menu with groups folded / unfolded by hand: Code open beside the
+                // page's group, `<group>` (git, ai …) folded
+                "navfold" => {
+                    use crate::nav::model::Group;
+                    self.nav.groups = vec![(Group::Code, true)];
+                    let fold = match arg {
+                        "ai" => Some(Group::Ai),
+                        "git" => Some(Group::Git),
+                        "github" => Some(Group::GitHub),
+                        "tasks" => Some(Group::Tasks),
+                        _ => None,
+                    };
+                    if let Some(g) = fold {
+                        self.nav.groups.push((g, false));
+                    }
+                }
                 "railhover" => {
                     let n: usize = arg.parse().unwrap_or(0);
                     ctx.data_mut(|m| m.insert_temp(egui::Id::unique("nav_rail_demo_hover"), n));

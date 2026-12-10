@@ -298,6 +298,10 @@ pub struct NavSaved {
     pub compact: bool,
     /// The project rail shows names next to the squares (» / «).
     pub rail_wide: bool,
+    /// Groups of the project menu opened or closed by hand (▾ / ▸) — only where that differs
+    /// from the default (the page's group open, the others closed).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<(Group, bool)>,
 }
 
 impl NavSaved {
@@ -307,6 +311,28 @@ impl NavSaved {
 
     pub fn entry(&mut self, path: &str) -> &mut ProjNav {
         self.projects.entry(path.to_string()).or_default()
+    }
+
+    /// Whether a group of the project menu shows its items (`current` = the page's group).
+    pub fn group_open(&self, g: Group, current: bool) -> bool {
+        self.groups
+            .iter()
+            .find(|(x, _)| *x == g)
+            .map_or(current, |(_, open)| *open)
+    }
+
+    /// ▾ / ▸ on a group: open or close it, whatever page is shown.
+    pub fn toggle_group(&mut self, g: Group, current: bool) {
+        let open = !self.group_open(g, current);
+        self.groups.retain(|(x, _)| *x != g);
+        if open != current {
+            self.groups.push((g, open));
+        }
+    }
+
+    /// Going to a place of a group shows it, even if it was closed by hand.
+    pub fn reveal(&mut self, g: Group) {
+        self.groups.retain(|(x, open)| *x != g || *open);
     }
 
     /// Remember the place shown in a project (and in its group).
@@ -712,6 +738,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.get("/r/shop").last, Some(Item::Pulls));
+    }
+
+    /// ▾ / ▸: the page's group is open and the others closed unless toggled by hand; going to
+    /// a place opens its group again, a group opened by hand stays open.
+    #[test]
+    fn groups_open_and_close_by_hand() {
+        let mut n = NavSaved::default();
+        assert!(n.group_open(Group::Git, true));
+        assert!(!n.group_open(Group::Code, false));
+        // close the page's group, open another one
+        n.toggle_group(Group::Git, true);
+        n.toggle_group(Group::Code, false);
+        assert!(!n.group_open(Group::Git, true));
+        assert!(n.group_open(Group::Code, false));
+        // on another page Code stays open; Git is closed either way
+        assert!(n.group_open(Group::Code, true) && !n.group_open(Group::Git, false));
+        // back to the default: nothing kept
+        n.toggle_group(Group::Git, true);
+        assert_eq!(n.groups, [(Group::Code, true)]);
+        // a group closed by hand opens again when one of its places is shown
+        n.toggle_group(Group::Code, false);
+        n.toggle_group(Group::GitHub, true);
+        n.reveal(Group::GitHub);
+        n.reveal(Group::Ai);
+        assert!(n.group_open(Group::GitHub, true));
+        assert!(n.groups.is_empty());
+        n.toggle_group(Group::Tasks, false);
+        n.reveal(Group::Tasks);
+        assert!(
+            n.group_open(Group::Tasks, false),
+            "opened by hand stays open"
+        );
+        let back: NavSaved = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
+        assert_eq!(back, n);
     }
 
     #[test]

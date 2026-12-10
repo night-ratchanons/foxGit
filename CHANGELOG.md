@@ -19,6 +19,10 @@ into the GitHub Release notes.
   with the remote first), or open a pull request as before. The merge happens where that
   branch is checked out, else in a throw-away copy; a conflict is undone and the chat says so.
   Remembered per project.
+- **A clearer project menu.** The open group is a card, so where it starts and ends is plain to
+  see; every group has a ▾ / ▸ to fold or unfold it right there (several can be open at once,
+  remembered), and Git's Branches / Stashes / Tags / Remotes are now its own small headings,
+  indented under it, instead of looking like groups of their own.
 
 ## [0.3.1] - 2026-12-09
 

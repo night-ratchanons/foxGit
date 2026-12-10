@@ -53,8 +53,9 @@ pub fn format_time(c: &CommitInfo) -> String {
 
 const SIDE_ROW_H: f32 = 24.0;
 const TREE_INDENT: f32 = 14.0;
-/// Rows under a section start this far in (the section's icon column).
-const SIDE_INDENT: f32 = 24.0;
+/// Rows under a section start this far in (their text under the section's title, right of the
+/// group's guide line).
+const SIDE_INDENT: f32 = 34.0;
 
 /// One row of the sidebar (nav item, folder, branch, tag, stash).
 pub(crate) struct SideRow<'a> {
@@ -181,7 +182,8 @@ pub(crate) fn side_row(ui: &mut egui::Ui, r: SideRow<'_>) -> egui::Response {
         } else if resp.hovered() {
             p.hover
         } else {
-            p.mantle
+            // the open group's card
+            p.base
         };
         let fade = Rect::from_min_max(
             pos2(clip.right() - 14.0, rect.top()),
@@ -199,29 +201,14 @@ pub(crate) fn side_row(ui: &mut egui::Ui, r: SideRow<'_>) -> egui::Response {
     resp
 }
 
-/// A collapsible section of the project menu's Git group ("⎇ Branches  7"), drawn like the
-/// menu's other rows; its rows follow, indented. Returns whether it is open (remembered).
-pub(crate) fn section(
-    ui: &mut egui::Ui,
-    icon: &str,
-    title: &str,
-    right: &str,
-    default_open: bool,
-) -> bool {
+/// A collapsible part of the project menu's Git group ("▾ BRANCHES  7", `nav::section_header`);
+/// its rows follow, indented. Returns whether it is open (remembered).
+pub(crate) fn section(ui: &mut egui::Ui, title: &str, right: &str, default_open: bool) -> bool {
     let id = egui::Id::unique(("sidebar_section", title));
     let mut open = ui
         .ctx()
         .data_mut(|d| *d.get_persisted_mut_or(id, default_open));
-    let resp = crate::nav::item(ui, icon, title, crate::nav::Right::Faint(right), false, 0.0);
-    if resp.hovered() {
-        let p = pal(ui);
-        theme::paint_caret(
-            ui.painter(),
-            pos2(resp.rect.left() + 11.0, resp.rect.center().y),
-            open,
-            p.faint,
-        );
-    }
+    let resp = crate::nav::section_header(ui, title, right, open);
     let resp = resp.on_hover_text(if open {
         format!("Hide {}", title.to_lowercase())
     } else {
@@ -285,13 +272,13 @@ pub(crate) fn plain_row(ui: &mut egui::Ui, r: PlainRow<'_>) -> egui::Response {
 }
 
 /// A collapsible section of the Git group for another module ("⧉ Worktrees  3").
-pub(crate) fn plain_section(ui: &mut egui::Ui, icon: &str, title: &str, count: usize) -> bool {
+pub(crate) fn plain_section(ui: &mut egui::Ui, title: &str, count: usize) -> bool {
     let right = if count > 0 {
         count.to_string()
     } else {
         String::new()
     };
-    section(ui, icon, title, &right, false)
+    section(ui, title, &right, false)
 }
 
 /// The git sections of a project's menu (its Git group, under Changes / History): branches
@@ -306,7 +293,7 @@ pub fn git_sections(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
     } else {
         locals.len().to_string()
     };
-    if section(ui, "branch", "Branches", &n, true) {
+    if section(ui, "Branches", &n, true) {
         crate::histfilter::show_all_row(ui, tab);
         if locals.is_empty() {
             empty_row(ui, "No branches yet");
@@ -334,7 +321,7 @@ pub fn git_sections(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
     } else {
         stashes.len().to_string()
     };
-    if section(ui, "stash", "Stashes", &n, false) {
+    if section(ui, "Stashes", &n, false) {
         if stashes.is_empty() {
             empty_row(ui, "No stashes");
         }
@@ -359,7 +346,7 @@ pub fn git_sections(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
     } else {
         tags.len().to_string()
     };
-    if section(ui, "tag", "Tags", &n, false) {
+    if section(ui, "Tags", &n, false) {
         if tags.is_empty() {
             empty_row(ui, "No tags");
         }
@@ -415,7 +402,7 @@ pub fn git_sections(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Acti
         1 => names[0].clone(),
         n => n.to_string(),
     };
-    if section(ui, "cloud", "Remotes", &right, false) {
+    if section(ui, "Remotes", &right, false) {
         let repo_key = tab.path.display().to_string();
         for remote in &names {
             let rbs: Vec<&RemoteBranch> = remotes.iter().filter(|r| &r.remote == remote).collect();

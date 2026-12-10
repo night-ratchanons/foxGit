@@ -788,7 +788,7 @@ pub fn sidebar_section(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<A
     use crate::views::{section, side_row, SideRow};
     let subs = tab.tools.snap.subs.clone();
     // none: Add submodule… lives in the ☰ Repository menu
-    if subs.is_empty() || !section(ui, "box", "Submodules", &subs.len().to_string(), false) {
+    if subs.is_empty() || !section(ui, "Submodules", &subs.len().to_string(), false) {
         return;
     }
     let p = pal(ui);

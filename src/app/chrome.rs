@@ -76,6 +76,8 @@ enum MenuEv {
     NewChat,
     /// A click on a folded group: go to its last place.
     OpenGroup(Group),
+    /// ▾ / ▸ on a group (`bool` = it's the page's group): fold / unfold it in place.
+    ToggleGroup(Group, bool),
     ToggleRun,
     RunTask(String, String),
     Focus(usize),
@@ -149,6 +151,8 @@ impl FoxGitApp {
                     return;
                 }
                 self.select_tab(i);
+                // a group folded by hand opens again when one of its places is shown
+                self.nav.reveal(item.group());
                 self.apply_item(i, item, Some(ctx));
             }
         }
@@ -963,6 +967,7 @@ impl FoxGitApp {
                     self.go(Place::Project(i, item), ctx);
                 }
             }
+            MenuEv::ToggleGroup(g, current) => self.nav.toggle_group(g, current),
             MenuEv::ToggleRun => {
                 let mut err = None;
                 if let Some(t) = self.tabs.get_mut(i) {
@@ -1109,11 +1114,12 @@ impl FoxGitApp {
     ) {
         let p = theme::pal(ui);
         let current = item.group() == g;
+        let open = self.nav.group_open(g, current);
         let path = self.tabs[i].path.clone();
         let mine: Vec<&Ws> = ws.iter().filter(|w| model::same(&w.repo, &path)).collect();
         let live: Vec<&&Ws> = mine.iter().filter(|w| w.group != ChatGroup::Done).collect();
         let summary = match g {
-            _ if current => Vec::new(),
+            _ if open => Vec::new(),
             Group::Ai => nm::ai_summary(
                 live.iter()
                     .filter(|w| w.group == ChatGroup::Working)
@@ -1148,20 +1154,33 @@ impl FoxGitApp {
             }
         };
         if g != Group::ALL[0] {
-            ui.add_space(2.0);
+            ui.add_space(if open { 6.0 } else { 2.0 });
         }
-        let r = nav::group_header(ui, g.icon(), g.label(), current, &summary);
-        if !current {
-            let tip = match g {
-                Group::Ai => "Agent chats of this project",
-                Group::Git => "Changes, history, branches",
-                Group::GitHub => "Pull requests, issues, Actions, releases",
-                Group::Code => "Files, search, run scripts, terminals",
-                Group::Tasks => "ClickUp / GitHub / Linear tasks to hand to an agent",
-            };
-            if r.on_hover_text(tip).clicked() {
-                ev.push(MenuEv::OpenGroup(g));
+        // an open group is a card: where it starts and ends is plain to see
+        let card = open.then(|| nav::card_start(ui));
+        let r = nav::group_header(ui, g.icon(), g.label(), current, open, &summary);
+        let tip = match g {
+            Group::Ai => "Agent chats of this project",
+            Group::Git => "Changes, history, branches",
+            Group::GitHub => "Pull requests, issues, Actions, releases",
+            Group::Code => "Files, search, run scripts, terminals",
+            Group::Tasks => "ClickUp / GitHub / Linear tasks to hand to an agent",
+        };
+        let fold_tip = if open {
+            "Fold"
+        } else {
+            "Unfold here — without leaving this page"
+        };
+        if r.caret.on_hover_text(fold_tip).clicked() {
+            ev.push(MenuEv::ToggleGroup(g, current));
+        } else if current {
+            if r.row.on_hover_text(fold_tip).clicked() {
+                ev.push(MenuEv::ToggleGroup(g, current));
             }
+        } else if r.row.on_hover_text(tip).clicked() {
+            ev.push(MenuEv::OpenGroup(g));
+        }
+        if !open {
             return;
         }
         let on = |x: Item| item == x;
@@ -1260,8 +1279,8 @@ impl FoxGitApp {
                 if r.on_hover_text("Commits and the branch graph").clicked() {
                     ev.push(MenuEv::Go(Place::Project(i, Item::History)));
                 }
-                nav::guide_end(ui, guide);
                 // the git sidebar: branches, stashes, tags, remotes, worktrees, submodules, LFS
+                // — parts of the group, on its guide line
                 ui.add_space(4.0);
                 let before = self.tabs[i].view;
                 crate::views::git_sections(ui, &mut self.tabs[i], actions);
@@ -1277,6 +1296,7 @@ impl FoxGitApp {
                         crate::repotools::status_pills(ui, t);
                     });
                 }
+                nav::guide_end(ui, guide);
             }
             Group::GitHub => {
                 let info = self.hub_info(i);
@@ -1529,7 +1549,10 @@ impl FoxGitApp {
                 nav::guide_end(ui, guide);
             }
         }
-        ui.add_space(4.0);
+        if let Some(card) = card {
+            nav::card_end(ui, card);
+        }
+        ui.add_space(2.0);
     }
 
     /// (ClickUp tasks in this project's Lists, GitHub issues / PRs assigned to you in it).

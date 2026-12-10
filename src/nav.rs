@@ -1246,33 +1246,50 @@ fn caps_job(text: &str, size: f32, color: Color32) -> egui::text::LayoutJob {
 pub const GUIDE_X: f32 = 22.0;
 pub const LABEL_X: f32 = 40.0;
 
-/// A group of the project menu: icon · name, its summary on the right. `current` = the group of
-/// the page shown — its items follow it; the others are one line each and a click opens them.
+/// A group header's parts: the row (a click goes to the group / folds the page's group) and
+/// its ▾ / ▸ (folds it without leaving the page).
+pub struct GroupResp {
+    pub row: Response,
+    pub caret: Response,
+}
+
+/// A group of the project menu: icon · name, its summary (when closed) and ▾ / ▸ on the right.
+/// `current` = the group of the page shown; `open` = its items follow.
 pub fn group_header(
     ui: &mut egui::Ui,
     icon: &str,
     label: &str,
     current: bool,
+    open: bool,
     right: &Summary,
-) -> Response {
+) -> GroupResp {
     let p = pal(ui);
-    let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let (outer, row) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let caret_rect = Rect::from_center_size(
+        pos2(outer.right() - 22.0, outer.center().y),
+        vec2(26.0, 26.0),
+    );
+    let caret = ui.interact(
+        caret_rect,
+        egui::Id::unique(("nav_group_caret", label)),
+        Sense::click(),
+    );
     if !ui.is_rect_visible(outer) {
-        return resp;
+        return GroupResp { row, caret };
     }
     let rect = Rect::from_min_max(
         pos2(outer.left() + 6.0, outer.top() + 2.0),
         pos2(outer.right() - 6.0, outer.bottom() - 2.0),
     );
     let painter = ui.painter();
-    let hover = resp.hovered() && !current;
+    let hover = (row.hovered() || caret.hovered()) && !open;
     if hover {
         painter.rect_filled(rect, 7.0, p.hover);
     }
     let cy = rect.center().y;
     let (icon_c, text_c) = if current {
         (p.accent_hover, p.text_strong)
-    } else if hover {
+    } else if open || hover {
         (p.text, p.text)
     } else {
         (p.subtext, label_color(p))
@@ -1284,21 +1301,101 @@ pub fn group_header(
         icon_c,
         14.0,
     );
+    // ▾ / ▸ — brighter under the pointer
+    if caret.hovered() {
+        painter.rect_filled(caret_rect.shrink(2.0), 6.0, p.surface1);
+    }
+    theme::paint_caret(
+        painter,
+        caret_rect.center(),
+        open,
+        if caret.hovered() || row.hovered() {
+            p.text
+        } else {
+            p.faint
+        },
+    );
     let x = outer.left() + LABEL_X;
-    let left = paint_summary(painter, ui, pos2(rect.right() - 10.0, cy), right);
-    let font = FontId::proportional(14.0);
-    let g = ellipsized(painter, label, font, text_c, left - 8.0 - x);
-    let gy = cy - g.size().y / 2.0;
-    if current {
-        // faux bold, like the project name
-        painter.galley(pos2(x + 0.45, gy), g.clone(), text_c);
-    }
-    painter.galley(pos2(x, gy), g, text_c);
-    if current {
-        resp
+    let summary_right = caret_rect.left() - 2.0;
+    let left = if open {
+        summary_right
     } else {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        paint_summary(painter, ui, pos2(summary_right, cy), right)
+    };
+    let weight = if current || open {
+        theme::SEMIBOLD
+    } else {
+        theme::MEDIUM
+    };
+    let mut job = theme::weighted_job(label, 14.0, weight, Color32::PLACEHOLDER);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((left - 8.0 - x).max(8.0));
+    let g = painter.layout_job(job);
+    painter.galley(pos2(x, cy - g.size().y / 2.0), g, text_c);
+    GroupResp {
+        row: row.on_hover_cursor(egui::CursorIcon::PointingHand),
+        caret: caret.on_hover_cursor(egui::CursorIcon::PointingHand),
     }
+}
+
+/// An open group's card: call [`card_start`] before its header and [`card_end`] after its
+/// last item; the card goes under them, so the group reads as one block.
+pub fn card_start(ui: &egui::Ui) -> (egui::layers::ShapeIdx, egui::Pos2) {
+    (ui.painter().add(egui::Shape::Noop), ui.cursor().min)
+}
+
+pub fn card_end(ui: &mut egui::Ui, start: (egui::layers::ShapeIdx, egui::Pos2)) {
+    ui.add_space(4.0);
+    let (idx, top) = start;
+    let bottom = ui.cursor().top();
+    let p = pal(ui);
+    let r = Rect::from_min_max(
+        pos2(top.x + 2.0, top.y),
+        pos2(top.x + ui.available_width() - 2.0, bottom),
+    );
+    ui.painter().set(
+        idx,
+        egui::Shape::Rect(egui::epaint::RectShape::new(
+            r,
+            10.0,
+            p.base,
+            Stroke::new(1.0, p.border),
+            egui::StrokeKind::Inside,
+        )),
+    );
+}
+
+/// A part of an open group ("▾ BRANCHES  15" in Git): caret, small caps title under the
+/// group's name, a count on the right; a click folds it.
+pub fn section_header(ui: &mut egui::Ui, title: &str, right: &str, open: bool) -> Response {
+    let p = pal(ui);
+    let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+    if !ui.is_rect_visible(outer) {
+        return resp;
+    }
+    let rect = Rect::from_min_max(
+        pos2(outer.left() + LABEL_X - 16.0, outer.top() + 2.0),
+        pos2(outer.right() - 6.0, outer.bottom() - 2.0),
+    );
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(rect, 7.0, p.hover);
+    }
+    let cy = rect.center().y;
+    let c = if resp.hovered() { p.text } else { p.subtext };
+    theme::paint_caret(painter, pos2(outer.left() + LABEL_X - 7.0, cy), open, c);
+    let mut limit = rect.right() - 10.0;
+    if !right.is_empty() {
+        let g = painter.layout_no_wrap(right.to_string(), FontId::proportional(11.0), p.faint);
+        limit -= g.size().x;
+        painter.galley(pos2(limit, cy - g.size().y / 2.0), g, p.faint);
+        limit -= 8.0;
+    }
+    let x = outer.left() + LABEL_X;
+    let mut job = caps_job(title, 10.5, Color32::PLACEHOLDER);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((limit - x).max(8.0));
+    let g = painter.layout_job(job);
+    painter.galley(pos2(x, cy - g.size().y / 2.0), g, c);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The open group's guide line: call [`guide_start`] before its items and [`guide_end`] after;
