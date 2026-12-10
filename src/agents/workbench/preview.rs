@@ -23,6 +23,12 @@ pub struct PreviewState {
     pub picking: bool,
     /// The page's console errors / warnings, newest last: (error, text).
     pub console: Vec<(bool, String)>,
+    /// A line over the page for a few seconds ("Reloaded — the agent changed 2 files").
+    pub note: Option<(String, std::time::Instant)>,
+    /// Dev only (`FOXGIT_PREVIEW_PNG=<path>`): a picture of the page once it loaded goes to
+    /// that file — 0 waiting for the page, 1 asked, 2 written.
+    #[cfg(debug_assertions)]
+    pub demo_png: u8,
 }
 
 /// Width of the page for a device (None = all there is).
@@ -32,6 +38,19 @@ fn device_width(device: usize) -> Option<f32> {
         2 => Some(390.0),
         _ => None,
     }
+}
+
+/// The part of the page a picked element's picture shows: the element and 12 px around it.
+pub fn pick_rect(origin: (f64, f64), size: (u32, u32)) -> [f64; 4] {
+    const PAD: f64 = 12.0;
+    let x = (origin.0 - PAD).max(0.0);
+    let y = (origin.1 - PAD).max(0.0);
+    [
+        x,
+        y,
+        size.0 as f64 + (origin.0 - x) + PAD,
+        size.1 as f64 + (origin.1 - y) + PAD,
+    ]
 }
 
 /// What Pick puts in the message box.
@@ -85,10 +104,22 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
             Event::Location(u) => {
                 st.input = u.clone();
                 st.url = u;
+                #[cfg(debug_assertions)]
+                if st.demo_png == 0 && std::env::var_os("FOXGIT_PREVIEW_PNG").is_some() {
+                    st.demo_png = 1;
+                    browser::command(
+                        key,
+                        Cmd::Snapshot {
+                            rect: None,
+                            what: "demo".into(),
+                        },
+                    );
+                }
             }
             Event::Picked {
                 selector,
                 text,
+                origin,
                 size,
             } => {
                 st.picking = false;
@@ -98,6 +129,37 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
                 }
                 t.input.push_str(&line);
                 t.x.wb.focus_input = true;
+                // and a picture of it (a little room around), attached
+                browser::command(
+                    key,
+                    Cmd::Snapshot {
+                        rect: Some(pick_rect(origin, size)),
+                        what: selector,
+                    },
+                );
+            }
+            #[cfg(debug_assertions)]
+            Event::Snapshot { png, what } if what == "demo" => {
+                if let Some(path) = std::env::var_os("FOXGIT_PREVIEW_PNG") {
+                    let _ = std::fs::write(path, &png);
+                }
+                st.demo_png = 2;
+            }
+            Event::Snapshot { png, what } => {
+                let stem = if what.is_empty() {
+                    "preview"
+                } else {
+                    "preview-pick"
+                };
+                match crate::agents::attach::stage_png(&png, stem) {
+                    Ok(m) => {
+                        if !t.x.wb.attached.contains(&m) {
+                            t.x.wb.attached.push(m);
+                        }
+                        t.x.wb.focus_input = true;
+                    }
+                    Err(e) => cx.notify(e),
+                }
             }
             Event::Console { error, text } => {
                 st.console.push((error, text));
@@ -136,7 +198,7 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
                     browser::command(key, Cmd::Reload);
                 }
                 ui.add_space(4.0);
-                let right = 5.0 * 28.0 + 14.0;
+                let right = 6.0 * 28.0 + 14.0;
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut st.input)
                         .hint_text("localhost:5173 — or any address")
@@ -174,6 +236,19 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
                 {
                     st.picking = !st.picking;
                     browser::command(key, Cmd::Pick(st.picking));
+                }
+                if crate::nav::icon_button(ui, "camera", 0, false, 26.0)
+                    .on_hover_text("A picture of the page — attached to the message")
+                    .clicked()
+                    && has
+                {
+                    browser::command(
+                        key,
+                        Cmd::Snapshot {
+                            rect: None,
+                            what: String::new(),
+                        },
+                    );
                 }
                 if crate::nav::icon_button(ui, "upright", 0, false, 26.0)
                     .on_hover_text("Open in your browser")
@@ -264,6 +339,32 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
                 return;
             }
             let w = device_width(st.device).map_or(area.width(), |d| d.min(area.width()));
+            // a note shows for a few seconds in a strip over the page (the page is a native
+            // view: nothing of egui's can sit on it)
+            let note = st
+                .note
+                .as_ref()
+                .filter(|(_, at)| at.elapsed().as_secs() < 4)
+                .map(|(n, _)| n.clone());
+            if note.is_none() {
+                st.note = None;
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(500));
+            }
+            let top = if note.is_some() { 24.0 } else { 0.0 };
+            if let Some(n) = &note {
+                let strip = egui::Rect::from_min_size(area.min, vec2(area.width(), top));
+                ui.painter().rect_filled(strip, 0.0, lk.run_fill);
+                ui.painter().text(
+                    strip.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("↻ {n}"),
+                    egui::FontId::proportional(12.0),
+                    p.accent_hover,
+                );
+            }
+            let area = egui::Rect::from_min_max(egui::pos2(area.left(), area.top() + top), area.max);
             let page = egui::Rect::from_center_size(area.center(), vec2(w, area.height()));
             ui.allocate_rect(area, egui::Sense::hover());
             if w < area.width() {
@@ -285,7 +386,6 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
         t.input.push_str(&text);
         t.x.wb.focus_input = true;
     }
-    let _ = cx;
 }
 
 #[cfg(test)]
@@ -309,6 +409,12 @@ mod tests {
         assert!(t.contains("error: line 18") && t.contains("warning: line 19"));
         assert!(!t.contains("line 7"), "only the last twelve");
         assert_eq!(device_width(0), None);
+        // a picked element's picture: 12 px around it, never past the page's top left
+        assert_eq!(
+            pick_rect((24.0, 310.0), (452, 46)),
+            [12.0, 298.0, 476.0, 70.0]
+        );
+        assert_eq!(pick_rect((4.0, 0.0), (100, 20)), [0.0, 0.0, 116.0, 32.0]);
         assert_eq!(device_width(2), Some(390.0));
     }
 }

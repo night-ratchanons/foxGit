@@ -780,6 +780,8 @@ pub enum Pane {
     Terminal,
     /// The inspector's Preview tab.
     Preview,
+    /// The inspector's PR & CI tab.
+    Pr,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -1303,6 +1305,21 @@ impl Agents {
                 t.x.wb.preview.url = u;
             }
         }
+    }
+
+    /// Show a chat's PR & CI tab.
+    pub fn show_pr(&mut self, id: u64) {
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.pane = Pane::Pr;
+        }
+    }
+
+    /// A chat's branch and whether it works right in the project's folder.
+    pub fn branch_of(&self, id: u64) -> Option<(String, bool)> {
+        self.tasks
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| (t.branch.clone(), t.worktree == t.repo))
     }
 
     /// A chat's title (None = no such chat).

@@ -264,6 +264,75 @@ impl FoxGitApp {
         Some((id, self.agents.title_of(id)?, t.path.clone()))
     }
 
+    /// A chat's branch on GitHub for its PR & CI tab: pushed (and the commit CI ran on, read
+    /// with libgit2 at most every few seconds), its open pull request, the checks.
+    pub(super) fn chat_git(
+        &mut self,
+        i: usize,
+        id: u64,
+    ) -> crate::agents::workbench::model::ChatGit {
+        use crate::agents::workbench::model::{ChatGit, CheckBrief, CheckLight, PrBrief};
+        use crate::github::CheckState;
+        let Some((branch, _here)) = self.agents.branch_of(id) else {
+            return ChatGit::default();
+        };
+        let info = self.hub_info(i);
+        let (Some(slug), Some(token)) = (info.slug.clone(), info.token.clone()) else {
+            return ChatGit::default();
+        };
+        let path = self.tabs[i].path.clone();
+        let fresh = self
+            .navui
+            .chat_git
+            .get(&id)
+            .filter(|(at, _, _)| at.elapsed() < std::time::Duration::from_secs(5))
+            .map(|(_, p, s)| (*p, s.clone()));
+        let (pushed, sha) = match fresh {
+            Some(x) => x,
+            None => {
+                let x = branch_on_remote(&path, &branch);
+                self.navui
+                    .chat_git
+                    .insert(id, (std::time::Instant::now(), x.0, x.1.clone()));
+                x
+            }
+        };
+        let pr = self.hub.branch_pr(&info, &branch).map(|p| PrBrief {
+            number: p.number,
+            title: p.title,
+            url: p.html_url,
+            draft: p.draft,
+        });
+        let checks = match (&sha, pushed) {
+            (Some(s), true) => match self.hub.commit_checks(&slug, &token, s) {
+                Some(Some(v)) => Some(
+                    v.into_iter()
+                        .map(|c| CheckBrief {
+                            name: c.name,
+                            light: match c.state {
+                                CheckState::Pending => CheckLight::Running,
+                                CheckState::Success => CheckLight::Passed,
+                                CheckState::Failure => CheckLight::Failed,
+                                CheckState::Neutral => CheckLight::Skipped,
+                            },
+                            url: c.url,
+                        })
+                        .collect(),
+                ),
+                Some(None) => None,
+                None => Some(Vec::new()),
+            },
+            _ => None,
+        };
+        ChatGit {
+            github: true,
+            pushed,
+            sha,
+            pr,
+            checks,
+        }
+    }
+
     /// What `#` in a chat's message box offers in project `i`: the ClickUp tasks of its Lists
     /// (they join the chat), GitHub issues / pull requests assigned to you in it (their text).
     pub(super) fn task_picks(
@@ -464,4 +533,29 @@ fn local_branch(repo: &std::path::Path, branch: &str) -> String {
         Some((_, rest)) if !local && remote => rest.to_string(),
         _ => branch.to_string(),
     }
+}
+
+/// Whether `branch` is on one of the project's remotes, and the commit CI ran on: the remote
+/// branch's tip, else the local one.
+fn branch_on_remote(repo: &std::path::Path, branch: &str) -> (bool, Option<String>) {
+    let Ok(r) = git2::Repository::open(repo) else {
+        return (false, None);
+    };
+    let remotes: Vec<String> = r
+        .remotes()
+        .map(|a| a.iter().flatten().flatten().map(String::from).collect())
+        .unwrap_or_default();
+    for name in remotes {
+        if let Ok(rf) = r.find_reference(&format!("refs/remotes/{name}/{branch}")) {
+            if let Some(o) = rf.target() {
+                return (true, Some(o.to_string()));
+            }
+        }
+    }
+    let local = r
+        .find_reference(&format!("refs/heads/{branch}"))
+        .ok()
+        .and_then(|rf| rf.target())
+        .map(|o| o.to_string());
+    (false, local)
 }

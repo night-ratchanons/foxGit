@@ -527,6 +527,94 @@ pub fn snippet_hits<'a>(
         .collect()
 }
 
+/// A ClickUp task handed to the chat (`clickup::work::task_prompt`): what its message shows
+/// folded — the task's key, name, facts line and link.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskCard {
+    pub key: String,
+    pub name: String,
+    /// "Status: In progress · Priority: High · List: Sprint 24" ("" = none).
+    pub facts: String,
+    pub url: String,
+}
+
+/// The task card of a message that hands the chat a ClickUp task (None = a plain message).
+pub fn task_card(text: &str) -> Option<TaskCard> {
+    let mut lines = text.lines();
+    let first = lines.next()?.strip_prefix("Work on ClickUp task ")?;
+    let (key, name) = first.split_once(": ")?;
+    let (mut url, mut facts) = (String::new(), String::new());
+    for l in lines.take(4) {
+        if let Some(u) = l.strip_prefix("Link: ") {
+            url = u.trim().to_string();
+        } else if ["Status: ", "Priority: ", "List: "]
+            .iter()
+            .any(|k| l.starts_with(k))
+        {
+            facts = l.trim().to_string();
+        }
+    }
+    Some(TaskCard {
+        key: key.trim().to_string(),
+        name: name.trim().to_string(),
+        facts,
+        url,
+    })
+}
+
+/// What a chat's PR & CI tab shows about its branch on GitHub (the app reads it,
+/// `workbench::set_chat_git`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChatGit {
+    /// The project has a GitHub remote and an account to read it with.
+    pub github: bool,
+    /// The chat's branch is on the remote.
+    pub pushed: bool,
+    /// The commit CI ran on (the remote branch's tip, else the local one).
+    pub sha: Option<String>,
+    pub pr: Option<PrBrief>,
+    /// None = not read yet (or not pushed).
+    pub checks: Option<Vec<CheckBrief>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PrBrief {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub draft: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckLight {
+    Running,
+    Passed,
+    Failed,
+    Skipped,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckBrief {
+    pub name: String,
+    pub light: CheckLight,
+    pub url: Option<String>,
+}
+
+/// What "Fix the failing checks" puts in the message box.
+pub fn fix_checks_text(branch: &str, failed: &[&CheckBrief]) -> String {
+    let names: Vec<String> = failed
+        .iter()
+        .map(|c| match &c.url {
+            Some(u) => format!("- {} ({u})", c.name),
+            None => format!("- {}", c.name),
+        })
+        .collect();
+    format!(
+        "CI failed on {branch}:\n{}\nRead the failing runs' logs (`gh run view <id> --log-failed`), find the cause and fix it. Run the same checks locally before you finish.",
+        names.join("\n")
+    )
+}
+
 /// A task `#` in the message box offers (the app hands them over every frame,
 /// `workbench::set_task_picks`).
 #[derive(Clone, Debug, PartialEq)]
@@ -583,6 +671,43 @@ pub fn file_hits<'a>(files: &'a [String], q: &str, max: usize) -> Vec<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_messages_fold_into_a_card() {
+        let text = "Work on ClickUp task CU-86a1: Show shipping fee on checkout\nClickUp task id: 86a1\nLink: https://app.clickup.com/t/86a1\nStatus: in progress · Priority: high · List: Sprint 24\n\n## Description\nFree over 1000.";
+        assert_eq!(
+            task_card(text),
+            Some(TaskCard {
+                key: "CU-86a1".into(),
+                name: "Show shipping fee on checkout".into(),
+                facts: "Status: in progress · Priority: high · List: Sprint 24".into(),
+                url: "https://app.clickup.com/t/86a1".into(),
+            })
+        );
+        assert_eq!(task_card("Fix the login loop"), None);
+        assert_eq!(
+            task_card("Work on ClickUp task #9: X").map(|c| (c.key, c.facts)),
+            Some(("#9".into(), String::new()))
+        );
+    }
+
+    #[test]
+    fn failing_checks_become_a_message() {
+        let c = |name: &str, url: Option<&str>| CheckBrief {
+            name: name.into(),
+            light: CheckLight::Failed,
+            url: url.map(String::from),
+        };
+        let (a, b) = (
+            c("test (ubuntu)", Some("https://gh/run/1")),
+            c("lint", None),
+        );
+        let t = fix_checks_text("agent/fix-cart", &[&a, &b]);
+        assert!(t.starts_with(
+            "CI failed on agent/fix-cart:\n- test (ubuntu) (https://gh/run/1)\n- lint\n"
+        ));
+        assert!(t.contains("--log-failed"));
+    }
 
     #[test]
     fn hash_finds_tasks_by_key_or_name() {

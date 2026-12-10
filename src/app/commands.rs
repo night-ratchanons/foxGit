@@ -599,6 +599,12 @@ impl FoxGitApp {
                     self.popover.toggle(egui::pos2(900.0, 40.0), 0.0);
                 }
                 // the open chat made a page and an image (after `agentsfake`)
+                // the open chat's PR & CI tab (after `agentsfake`)
+                "prci" => {
+                    if let Some(id) = self.tabs[i].agent_chat {
+                        self.agents.show_pr(id);
+                    }
+                }
                 // the open chat's Preview tab on <url> (after `agentsfake`)
                 "preview" => {
                     if let Some(id) = self.tabs[i].agent_chat {

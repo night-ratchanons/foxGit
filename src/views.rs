@@ -1649,6 +1649,16 @@ fn commit_details(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action
                                         ui.ctx().copy_text(c.oid.to_string());
                                     }
                                     crate::browse::button(ui, c.oid, actions);
+                                    if ui
+                                        .small_button("✨ Ask about it")
+                                        .on_hover_text("A new chat about this commit: what it changes, why, and what could go wrong")
+                                        .clicked()
+                                    {
+                                        actions.push(crate::app::Action::AskInNewChat(ask_about_commit(
+                                            &c.oid.to_string(),
+                                            &c.summary,
+                                        )));
+                                    }
                                 });
                                 ui.end_row();
                                 if !c.parents.is_empty() {
@@ -2364,4 +2374,13 @@ fn commit_box(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
             }
         });
     });
+}
+
+/// What ✨ Ask about it on a commit puts in the New chat box.
+fn ask_about_commit(sha: &str, summary: &str) -> String {
+    format!(
+        "Explain commit {} (“{}”): what it changes and why, which parts of the code it touches, and anything that could go wrong because of it. Don't change any file.",
+        &sha[..sha.len().min(10)],
+        summary.trim()
+    )
 }

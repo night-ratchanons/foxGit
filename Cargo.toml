@@ -1,6 +1,6 @@
 [package]
 name = "foxlayers"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 rust-version = "1.95"
 description = "FoxLayers — a workspace for AI agents with Git built in (Sourcetree-style), written in Rust"
@@ -46,9 +46,14 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 [target.'cfg(target_os = "macos")'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }
-# the agent chats' Preview tab (browser.rs): a WKWebView laid over the window
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSImage", "NSImageRep", "NSBitmapImageRep"] }
+# the agent chats' Preview tab (browser.rs): a WKWebView laid over the window, and pictures of it
+# (WKWebView's snapshot → NSImage → PNG); the objc2 crates are already in the tree through wry
 wry = { version = "0.58", default-features = false }
+block2 = "0.6"
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "WKWebView", "WKSnapshotConfiguration"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 
 [profile.release]
 opt-level = 3

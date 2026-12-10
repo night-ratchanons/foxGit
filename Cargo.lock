@@ -1410,9 +1410,10 @@ dependencies = [
 
 [[package]]
 name = "foxlayers"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64",
+ "block2 0.6.2",
  "chrono",
  "eframe",
  "egui",
@@ -1423,6 +1424,9 @@ dependencies = [
  "notify",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
  "png",
  "portable-pty",
  "regex",

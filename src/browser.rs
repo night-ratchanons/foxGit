@@ -24,6 +24,12 @@ pub enum Cmd {
     Forward,
     /// Pick element mode on / off.
     Pick(bool),
+    /// A picture of the page (a rect of it in CSS pixels, None = what's in view); `what` comes
+    /// back with it (the element's selector, "" = the page).
+    Snapshot {
+        rect: Option<[f64; 4]>,
+        what: String,
+    },
 }
 
 /// What a page reported.
@@ -32,12 +38,16 @@ pub enum Cmd {
 pub enum Event {
     /// Its address changed (a link, a redirect, history).
     Location(String),
-    /// Pick element: the element clicked — a CSS selector, its text, its size in CSS pixels.
+    /// Pick element: the element clicked — a CSS selector, its text, its place and size in
+    /// CSS pixels (from the top left of what's in view).
     Picked {
         selector: String,
         text: String,
+        origin: (f64, f64),
         size: (u32, u32),
     },
+    /// A picture asked for with `Cmd::Snapshot` (PNG bytes) and its `what`.
+    Snapshot { png: Vec<u8>, what: String },
     /// `console.error` / `console.warn`, an uncaught error or rejected promise.
     Console { error: bool, text: String },
 }
@@ -212,8 +222,57 @@ fn show(frame: &eframe::Frame, slot: &mut Slot, want: Option<egui::Rect>, zoom: 
             Cmd::Pick(on) => {
                 v.evaluate_script(&format!("window.__foxPick && window.__foxPick({on})"))
             }
+            Cmd::Snapshot { rect, what } => {
+                snapshot(v, rect, what, slot.tx.clone());
+                Ok(())
+            }
         };
     }
+}
+
+/// A picture of the page (or of `rect` of it) → `Event::Snapshot` with PNG bytes, when WebKit
+/// has made it (its completion handler runs on the main thread, later).
+#[cfg(target_os = "macos")]
+fn snapshot(view: &wry::WebView, rect: Option<[f64; 4]>, what: String, tx: Sender<Event>) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use objc2_foundation::{NSDictionary, NSError};
+    use objc2_web_kit::WKSnapshotConfiguration;
+    use wry::WebViewExtMacOS;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let wk = view.webview();
+    let conf = unsafe { WKSnapshotConfiguration::new(mtm) };
+    if let Some([x, y, w, h]) = rect {
+        unsafe {
+            conf.setRect(CGRect::new(CGPoint::new(x, y), CGSize::new(w, h)));
+        }
+    }
+    let block = block2::RcBlock::new(move |img: *mut NSImage, _err: *mut NSError| {
+        // SAFETY: WebKit hands a valid image (or null) for the call's duration
+        let png = unsafe { img.as_ref() }.and_then(|img| {
+            let tiff = img.TIFFRepresentation()?;
+            let rep = NSBitmapImageRep::imageRepWithData(&tiff)?;
+            let props = NSDictionary::new();
+            let data = unsafe {
+                rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props)
+            }?;
+            Some(data.to_vec())
+        });
+        let _ = tx.send(match png {
+            Some(png) => Event::Snapshot {
+                png,
+                what: what.clone(),
+            },
+            None => Event::Console {
+                error: true,
+                text: "FoxLayers couldn't take a picture of the page".into(),
+            },
+        });
+    });
+    unsafe { wk.takeSnapshotWithConfiguration_completionHandler(Some(&conf), &block) };
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -239,6 +298,10 @@ pub fn parse_message(body: &str) -> Option<Event> {
         "pick" => Some(Event::Picked {
             selector: text("selector"),
             text: text("text"),
+            origin: (
+                v.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                v.get("y").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            ),
             size: (num("w"), num("h")),
         }),
         "console" => Some(Event::Console {
@@ -339,7 +402,7 @@ const INIT_JS: &str = r#"(function () {
     if (!picking) return;
     e.preventDefault(); e.stopPropagation();
     var el = e.target, r = el.getBoundingClientRect();
-    post({ t: 'pick', selector: selector(el), text: (el.innerText || el.value || '').trim().slice(0, 200), w: Math.round(r.width), h: Math.round(r.height) });
+    post({ t: 'pick', selector: selector(el), text: (el.innerText || el.value || '').trim().slice(0, 200), x: r.left, y: r.top, w: Math.round(r.width), h: Math.round(r.height) });
     window.__foxPick(false);
   }, true);
   window.__foxPick = function (on) {
@@ -361,11 +424,12 @@ mod tests {
         );
         assert_eq!(
             parse_message(
-                r#"{"t":"pick","selector":"main > button.pay","text":"Pay ฿940","w":452.4,"h":46}"#
+                r#"{"t":"pick","selector":"main > button.pay","text":"Pay ฿940","x":24,"y":310.5,"w":452.4,"h":46}"#
             ),
             Some(Event::Picked {
                 selector: "main > button.pay".into(),
                 text: "Pay ฿940".into(),
+                origin: (24.0, 310.5),
                 size: (452, 46),
             })
         );

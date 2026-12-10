@@ -631,6 +631,33 @@ impl Hub {
         std::mem::take(&mut self.opened_prs)
     }
 
+    /// The open pull request of `branch` (a chat's PR & CI tab): from the open list, read again
+    /// when it's stale.
+    pub fn branch_pr(&mut self, info: &RepoInfo, branch: &str) -> Option<github::Pull> {
+        let (Some(slug), Some(token)) = (&info.slug, &info.token) else {
+            return None;
+        };
+        let rh = self.repos.entry(info.path.clone()).or_default();
+        if rh.closed {
+            return None;
+        }
+        if rh.pulls.stale() {
+            rh.pulls.loading = true;
+            let (slug, token, repo) = (slug.clone(), token.clone(), info.path.clone());
+            spawn(&self.tx, &self.ctx, move || Msg::Pulls {
+                result: github::list_pulls(&token, &slug, "open").map_err(err),
+                repo,
+                closed: false,
+            });
+        }
+        rh.pulls
+            .value
+            .as_ref()?
+            .iter()
+            .find(|p| p.head.ref_name == branch)
+            .cloned()
+    }
+
     fn load_list(&mut self, info: &RepoInfo) {
         let (Some(slug), Some(token)) = (&info.slug, &info.token) else {
             return;

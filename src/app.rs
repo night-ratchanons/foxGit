@@ -552,6 +552,8 @@ pub enum Action {
     /// Start a chat with an AI agent in the active repository.
     /// Open the New agent chat dialog, with an optional first message.
     NewAgentTask(String),
+    /// The New chat page with this in its box (✨ Ask about it on a commit).
+    AskInNewChat(String),
     /// Show a GitHub Actions run (and job) of the active repository in GitHub mode.
     OpenRun(u64, Option<u64>),
     /// Show a pull request of the active repository in GitHub mode.
@@ -2027,6 +2029,10 @@ impl FoxGitApp {
                         let path = tab.path.clone();
                         self.hub.open_run(&path, run, job);
                     }
+                }
+                Action::AskInNewChat(text) => {
+                    self.new_workspace(None);
+                    self.navui.new_chat.fill(&text);
                 }
                 Action::NewAgentTask(prompt) => {
                     if let Some(tab) = self.tabs.get(self.active) {
@@ -4636,6 +4642,9 @@ impl FoxGitApp {
                         Vec::new()
                     };
                     crate::agents::workbench::set_task_picks(ui.ctx(), picks);
+                    // its branch on GitHub (the PR & CI tab)
+                    let g = self.chat_git(active, id);
+                    crate::agents::workbench::set_chat_git(ui.ctx(), g);
                     let acts = self.agents.task_view(ui, id);
                     self.apply_agent_actions(acts);
                 }

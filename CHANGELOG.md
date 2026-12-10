@@ -5,6 +5,27 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-10
+
+### New
+- **PR & CI in the chat.** A new inspector tab shows the chat's branch on GitHub: whether it's
+  pushed, its pull request (or Push & open a pull request), and every check CI ran on it — with
+  ✨ Fix the failing checks, which puts the failing runs in the message box for the agent.
+- **Pictures from Preview (macOS).** Pick now attaches a picture of the element you clicked (with
+  a little room around it) next to its selector and text, and the 📷 button attaches a picture of
+  the whole page — the agent sees what you see.
+- **Preview reloads itself** when an agent's turn changed files ("Reloaded — the agent changed 2
+  files" over the page for a moment).
+- **Tasks in a chat read as cards.** A ClickUp task handed to a chat shows as a card — its key
+  (opens it in ClickUp), name, status and list — instead of the whole prompt; The whole task ▾
+  unfolds it.
+- **✨ Ask about it** on a commit in History opens New chat with a question about that commit
+  ready to send.
+
+### Changed
+- The chat's inspector is a little wider by default (Preview needs the room); its tabs are
+  Changes · Files · Preview · PR & CI · Steps · Info (⌘⌥1–6).
+
 ## [0.6.0] - 2026-12-10
 
 A new FoxLayers: you open it into your work — a project and its chats — and everything else

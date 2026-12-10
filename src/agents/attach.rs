@@ -178,6 +178,17 @@ pub fn stage_file(path: &Path) -> Result<String, String> {
     Ok(format!("{DIR}/{name}"))
 }
 
+/// A PNG made in FoxLayers (a picture of the Preview page) → the staging folder; returns its
+/// mention path.
+pub fn stage_png(bytes: &[u8], stem: &str) -> Result<String, String> {
+    let dir = staging_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let name = unique_name(stem, "png");
+    std::fs::write(dir.join(&name), bytes)
+        .map_err(|e| format!("Could not save the picture: {e}"))?;
+    Ok(format!("{DIR}/{name}"))
+}
+
 fn write_png(path: &Path, img: &eframe::egui::ColorImage) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let [w, h] = img.size;

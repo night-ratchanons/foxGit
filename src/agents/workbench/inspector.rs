@@ -31,6 +31,7 @@ pub(super) fn show(
             Tab::Changes => changes(ui, t, cx, lk, running),
             Tab::Files => files(ui, t, cx, running),
             Tab::Preview => super::preview::show(ui, t, cx, lk),
+            Tab::Pr => super::prci::show(ui, t, cx, lk),
             Tab::Steps => {
                 egui::ScrollArea::vertical()
                     .id_salt(("agent_wb_steps", t.id))
@@ -66,6 +67,7 @@ fn tab_strip(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, pr: &mut P
                 (Tab::Changes, "Changes", changes),
                 (Tab::Files, "Files", 0),
                 (Tab::Preview, "Preview", 0),
+                (Tab::Pr, "PR & CI", 0),
                 (Tab::Steps, "Steps", todo),
                 (Tab::Info, "Info", 0),
             ];
@@ -90,7 +92,7 @@ fn tab_strip(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, pr: &mut P
                         });
                         let bw = badge.as_ref().map_or(0.0, |b| b.size().x + 10.0 + 5.0);
                         let (rect, r) = ui.allocate_exact_size(
-                            vec2(g.size().x + 20.0 + bw, 27.0),
+                            vec2(g.size().x + 16.0 + bw, 27.0),
                             Sense::click(),
                         );
                         let painter = ui.painter();
@@ -135,7 +137,7 @@ fn tab_strip(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, pr: &mut P
                             painter.rect_filled(rect.shrink2(vec2(0.0, 2.0)), 6.0, lk.raised);
                         }
                         let c = if on { p.text_strong } else { p.subtext };
-                        let gx = rect.left() + 10.0;
+                        let gx = rect.left() + 8.0;
                         let gw = g.size().x;
                         painter.galley(pos2(gx, rect.center().y - g.size().y / 2.0), g, c);
                         if let Some(b) = badge {

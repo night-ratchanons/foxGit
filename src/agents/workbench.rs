@@ -19,6 +19,7 @@ mod convo;
 mod header;
 mod inspector;
 pub mod model;
+mod prci;
 pub mod preview;
 
 use super::{AgentKind, Agents, Line, Pane, Role, StartMode, Status, Task, TaskAction};
@@ -93,6 +94,8 @@ pub enum Tab {
     Files,
     /// The chat's dev server (or any address) in a browser inside the window.
     Preview,
+    /// Its branch on GitHub: pushed, the pull request, CI.
+    Pr,
     Steps,
     Info,
 }
@@ -249,6 +252,19 @@ fn task_picks_id() -> egui::Id {
     egui::Id::unique("agent_wb_task_picks")
 }
 
+fn chat_git_id() -> egui::Id {
+    egui::Id::unique("agent_wb_chat_git")
+}
+
+/// The app, before a chat page is drawn: its branch on GitHub (the PR & CI tab).
+pub fn set_chat_git(ctx: &egui::Context, g: model::ChatGit) {
+    ctx.data_mut(|d| d.insert_temp(chat_git_id(), g));
+}
+
+pub(super) fn chat_git(ctx: &egui::Context) -> model::ChatGit {
+    ctx.data(|d| d.get_temp(chat_git_id())).unwrap_or_default()
+}
+
 /// The app, before a chat page is drawn: the tasks `#` in its message box offers.
 pub fn set_task_picks(ctx: &egui::Context, picks: Vec<model::TaskPick>) {
     ctx.data_mut(|d| d.insert_temp(task_picks_id(), std::sync::Arc::new(picks)));
@@ -317,9 +333,13 @@ fn draw(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx) {
         Pane::Changes => cx.show(Tab::Changes),
         Pane::Files => cx.show(Tab::Files),
         Pane::Preview => cx.show(Tab::Preview),
+        Pane::Pr => cx.show(Tab::Pr),
         _ => {}
     }
-    if matches!(t.pane, Pane::Changes | Pane::Files | Pane::Preview) {
+    if matches!(
+        t.pane,
+        Pane::Changes | Pane::Files | Pane::Preview | Pane::Pr
+    ) {
         t.pane = main_terminal_default;
     }
     if std::mem::take(&mut t.x.wb.reveal_term) {
@@ -346,7 +366,7 @@ fn draw(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx) {
         let max = (full.width() - 360.0).max(300.0);
         egui::Panel::right("agent_wb_inspector")
             .resizable(true)
-            .default_size(380.0)
+            .default_size(430.0)
             .size_range(300.0..=max)
             .frame(egui::Frame::new().fill(lk.panel))
             .show(ui, |ui| {
@@ -515,16 +535,23 @@ fn main_terminal(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, runnin
     }
 }
 
-/// ⌘B inspector · ⌘L composer · ⌘⌥1–5 tabs · Esc stops a running turn.
+/// ⌘B inspector · ⌘L composer · ⌘⌥1–6 tabs · Esc stops a running turn.
 fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
     use egui::{Key, Modifiers as M};
     if cx.modal {
         return;
     }
     let (toggle, focus, tab) = ctx.input_mut(|i| {
-        let tab = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5]
-            .iter()
-            .position(|k| i.consume_key(M::COMMAND | M::ALT, *k));
+        let tab = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+        ]
+        .iter()
+        .position(|k| i.consume_key(M::COMMAND | M::ALT, *k));
         (
             i.consume_key(M::COMMAND, Key::B),
             i.consume_key(M::COMMAND, Key::L),
@@ -546,6 +573,7 @@ fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
                 Tab::Changes,
                 Tab::Files,
                 Tab::Preview,
+                Tab::Pr,
                 Tab::Steps,
                 Tab::Info,
             ][k],
@@ -639,6 +667,18 @@ impl Task {
             cost: (self.cost - self.x.wb.turn_cost0).max(0.0),
             tests: None,
         };
+        // the page in Preview shows what the turn changed (a dev server that hot-reloads
+        // already does; this catches the rest)
+        if stats.files > 0 && !self.x.wb.preview.url.is_empty() {
+            crate::browser::command(self.id, crate::browser::Cmd::Reload);
+            self.x.wb.preview.note = Some((
+                format!(
+                    "Reloaded — the agent changed {}",
+                    model::plural(stats.files, "file")
+                ),
+                Instant::now(),
+            ));
+        }
         let text = stats.text();
         self.push_meta(Role::Info, text, Meta::Turn(stats));
     }
@@ -1275,7 +1315,7 @@ mod tests {
     }
 
     /// Real frames with real key events: ⌘L, the `/` and `@` menus, Enter queues while the
-    /// agent works, Esc closes a menu before it stops anything, ⌘B / ⌘⌥4, Esc stops.
+    /// agent works, Esc closes a menu before it stops anything, ⌘B / ⌘⌥5, Esc stops.
     #[test]
     fn composer_menus_queue_and_shortcuts_drive_a_real_frame() {
         let ctx = egui::Context::default();
@@ -1336,7 +1376,7 @@ mod tests {
         assert_eq!(t.queue.len(), 1, "queued behind the running turn");
         assert!(t.input.is_empty());
         assert!(t.log.last().unwrap().text.contains("(queued"));
-        // ⌘B hides the inspector, ⌘⌥4 shows it on Steps
+        // ⌘B hides the inspector, ⌘⌥5 shows it on Steps
         assert!(prefs(&ctx).open);
         frame(
             &ctx,
@@ -1346,7 +1386,7 @@ mod tests {
         );
         assert!(!prefs(&ctx).open, "⌘B hides it");
         let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
-        frame(&ctx, &mut a, id, vec![key(egui::Key::Num4, cmd_alt)]);
+        frame(&ctx, &mut a, id, vec![key(egui::Key::Num5, cmd_alt)]);
         assert!(prefs(&ctx).open && prefs(&ctx).tab == Tab::Steps);
         // Esc with nothing focused stops the turn and drops the queue
         ctx.memory_mut(|m| m.surrender_focus(input_id(id)));

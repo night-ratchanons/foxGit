@@ -30,6 +30,8 @@ pub struct NavUi {
     branch_filter: String,
     /// The New chat page's message box.
     pub new_chat: crate::home::Composer,
+    /// Chats' branches on the remote (PR & CI tab): (read at, pushed, commit CI ran on).
+    pub chat_git: std::collections::HashMap<u64, (std::time::Instant, bool, Option<String>)>,
     /// Dev only: how demos show chats (working, asking, ready, merged) — nothing really runs.
     #[cfg(debug_assertions)]
     pub demo_chats: Vec<DemoChat>,

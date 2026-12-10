@@ -189,10 +189,17 @@ fn you(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runnin
         meta.push_str(&format!(" · {q}"));
     }
     let body = body.to_string();
+    // a ClickUp task handed to the chat: a card, its whole text on request
+    let card = model::task_card(&body);
+    let unfolded = t.x.wb.expanded.contains(&i);
     let avail = ui.available_width();
     let max = (avail * 0.8).max(160.0);
     let font = FontId::proportional(14.0);
-    let tg = ui.painter().layout(body.clone(), font, p.text_strong, max);
+    let measured = match (&card, unfolded) {
+        (Some(c), false) => format!("{}  {}", c.key, c.name),
+        _ => body.clone(),
+    };
+    let tg = ui.painter().layout(measured, font, p.text_strong, max);
     let mg = ui
         .painter()
         .layout_no_wrap(meta.clone(), FontId::proportional(10.5), p.faint);
@@ -204,6 +211,7 @@ fn you(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runnin
         .max(if images { 180.0 } else { 0.0 })
         .min(max)
         .ceil();
+    let mut fold = false;
     let r = ui
         .horizontal(|ui| {
             ui.add_space((avail - w - 26.0).max(0.0));
@@ -222,11 +230,35 @@ fn you(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runnin
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 3.0;
                         ui.label(RichText::new(&meta).size(10.5).color(p.faint));
-                        ui.add(
-                            egui::Label::new(RichText::new(&body).color(p.text_strong))
-                                .wrap()
-                                .selectable(true),
-                        );
+                        if let Some(c) = &card {
+                            task_card(ui, lk, c);
+                        }
+                        if card.is_none() || unfolded {
+                            ui.add(
+                                egui::Label::new(RichText::new(&body).color(p.text_strong))
+                                    .wrap()
+                                    .selectable(true),
+                            );
+                        }
+                        if card.is_some() {
+                            let label = if unfolded {
+                                "Hide the task's text ▴"
+                            } else {
+                                "The whole task ▾"
+                            };
+                            if ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new(label).size(11.5).color(p.accent_hover),
+                                    )
+                                    .sense(egui::Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                fold = true;
+                            }
+                        }
                         if images {
                             attach::thumbs(ui, &body);
                         }
@@ -235,6 +267,9 @@ fn you(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runnin
                 .response
         })
         .inner;
+    if fold && !t.x.wb.expanded.remove(&i) {
+        t.x.wb.expanded.insert(i);
+    }
     // ↶ restore the files to before this message
     if !running && ui.rect_contains_pointer(r.rect.expand2(vec2(190.0, 0.0))) {
         if let Some(k) = t.x.checkpoints.iter().position(|c| c.log_len == i) {
@@ -255,6 +290,45 @@ fn you(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runnin
             }
         }
     }
+}
+
+/// A ClickUp task in your message: its key and name, the facts line; the key opens it.
+fn task_card(ui: &mut egui::Ui, lk: &Look, c: &model::TaskCard) {
+    let p = lk.p;
+    egui::Frame::new()
+        .fill(lk.bg)
+        .stroke(Stroke::new(1.0, lk.line))
+        .corner_radius(8.0)
+        .inner_margin(Margin::symmetric(9, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (sq, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(sq, 4.0, egui::Color32::from_rgb(123, 104, 238));
+                let r = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new(&c.key)
+                                .monospace()
+                                .size(11.5)
+                                .color(p.subtext),
+                        )
+                        .sense(egui::Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Open the task in ClickUp");
+                if r.clicked() && !c.url.is_empty() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(c.url.clone()));
+                }
+                ui.add(
+                    egui::Label::new(RichText::new(&c.name).size(13.5).color(p.text_strong)).wrap(),
+                );
+            });
+            if !c.facts.is_empty() {
+                ui.label(RichText::new(&c.facts).size(11.5).color(p.faint));
+            }
+        });
 }
 
 /// Tool calls in a row as one line: "▸ 6 actions · Read a.rs b.rs · Edited a.rs +32 −4 · Ran …".
