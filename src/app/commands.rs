@@ -587,6 +587,12 @@ impl FoxGitApp {
                     }
                     self.tabs[i].agent_chat = id;
                 }
+                // an answer with a table and long list items in the open chat (after `agentsfake`)
+                "chatmd" => {
+                    if let Some(id) = self.tabs[i].agent_chat {
+                        self.agents.demo_markdown(id);
+                    }
+                }
                 // text in the open chat's message box (after `agentsfake`), cursor at its end
                 "chatinput" => {
                     ctx.all_styles_mut(|s| s.visuals.text_cursor.blink = false);

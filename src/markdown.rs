@@ -99,6 +99,20 @@ fn list_marker(line: &str) -> Option<(usize, Option<u32>, &str)> {
     None
 }
 
+/// A line right after a list item that's more of its text (not blank, not another item or
+/// block).
+fn continues_item(line: &str) -> bool {
+    let t = line.trim();
+    !t.is_empty()
+        && list_marker(line).is_none()
+        && !t.starts_with('#')
+        && !t.starts_with("```")
+        && !t.starts_with("~~~")
+        && !t.starts_with('>')
+        && !t.starts_with('|')
+        && !is_rule(t)
+}
+
 fn is_rule(t: &str) -> bool {
     let t: String = t.chars().filter(|c| !c.is_whitespace()).collect();
     t.len() >= 3
@@ -204,7 +218,14 @@ pub fn parse(text: &str) -> Vec<Block> {
             } else {
                 (None, rest)
             };
-            out.push(Block::Item(lvl, num, task, rest.trim().to_string()));
+            // its next lines, indented or not, until a blank line or another block
+            let mut text = rest.trim().to_string();
+            while i + 1 < lines.len() && continues_item(lines[i + 1]) {
+                i += 1;
+                text.push(' ');
+                text.push_str(lines[i].trim());
+            }
+            out.push(Block::Item(lvl, num, task, text));
         } else {
             para.push(line);
         }
@@ -301,12 +322,39 @@ pub fn inline(s: &str) -> Vec<Span> {
 
 /// One wrapped paragraph with clickable links.
 fn paragraph(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
+    let (job, links) = inline_job(ui, text, size, color, ui.available_width().max(60.0), false);
+    let galley = ui.painter().layout_job(job);
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
+    links_at(ui, &resp, rect, &galley, &links);
+    ui.painter().galley(rect.min, galley, color);
+}
+
+/// Char ranges of the links in a laid-out text, with their URLs.
+type Links = Vec<(usize, usize, String)>;
+
+/// A line of Markdown text as one job wrapping at `wrap` (`strong`: a table header).
+fn inline_job(
+    ui: &egui::Ui,
+    text: &str,
+    size: f32,
+    color: Color32,
+    wrap: f32,
+    strong: bool,
+) -> (LayoutJob, Links) {
     let p = pal(ui);
     let mut job = LayoutJob::default();
-    job.wrap.max_width = ui.available_width().max(60.0);
-    let mut links: Vec<(usize, usize, String)> = Vec::new(); // char ranges
+    job.wrap.max_width = wrap;
+    let mut links: Links = Vec::new();
     let mut chars = 0usize;
-    let base = TextFormat::simple(FontId::proportional(size), color);
+    let weight = |w: f32| egui::epaint::text::VariationCoords::new([(b"wght", w)]);
+    let base = TextFormat {
+        coords: if strong {
+            weight(theme::SEMIBOLD)
+        } else {
+            Default::default()
+        },
+        ..TextFormat::simple(FontId::proportional(size), color)
+    };
     for span in inline(text) {
         let (t, fmt, link) = match span {
             Span::Text(t) => (t, base.clone(), None),
@@ -314,6 +362,7 @@ fn paragraph(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
                 t,
                 TextFormat {
                     color: p.text_strong,
+                    coords: weight(theme::BOLD),
                     ..base.clone()
                 },
                 None,
@@ -339,6 +388,7 @@ fn paragraph(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
                 TextFormat {
                     font_id: FontId::monospace(size - 1.0),
                     background: theme::alpha(p.text, 0.10),
+                    coords: Default::default(),
                     ..base.clone()
                 },
                 None,
@@ -360,8 +410,20 @@ fn paragraph(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
         chars += n;
         job.append(&t, 0.0, fmt);
     }
-    let galley = ui.painter().layout_job(job);
-    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
+    (job, links)
+}
+
+/// Links in a galley drawn at `rect`: the hand pointer + URL on hover, opened on click.
+fn links_at(
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    rect: egui::Rect,
+    galley: &egui::Galley,
+    links: &Links,
+) {
+    if links.is_empty() {
+        return;
+    }
     let at = |pos: egui::Pos2| {
         let c = galley.cursor_from_pos(pos - rect.min).index.0;
         links
@@ -369,18 +431,144 @@ fn paragraph(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
             .find(|(a, b, _)| c >= *a && c < *b)
             .map(|l| l.2.clone())
     };
-    if let Some(pos) = resp.hover_pos() {
-        if let Some(url) = at(pos) {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            resp.clone().on_hover_text(&url);
-        }
+    if let Some(url) = resp.hover_pos().filter(|p| rect.contains(*p)).and_then(at) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        resp.clone().on_hover_text(&url);
     }
     if resp.clicked() {
-        if let Some(url) = resp.interact_pointer_pos().and_then(at) {
+        if let Some(url) = resp
+            .interact_pointer_pos()
+            .filter(|p| rect.contains(*p))
+            .and_then(at)
+        {
             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
         }
     }
-    ui.painter().galley(rect.min, galley, color);
+}
+
+/// Column widths of a table: as wide as their text when it all fits, else each gets at least
+/// its `min` (its longest word, capped) and the rest is shared by how much more each wants.
+/// `None` = even the minimums don't fit (the table scrolls sideways at those).
+pub fn col_widths(natural: &[f32], min: &[f32], avail: f32) -> (Vec<f32>, bool) {
+    let total: f32 = natural.iter().sum();
+    if total <= avail {
+        return (natural.to_vec(), true);
+    }
+    let mins: Vec<f32> = natural.iter().zip(min).map(|(n, m)| m.min(*n)).collect();
+    let min_total: f32 = mins.iter().sum();
+    if min_total >= avail {
+        return (mins, false);
+    }
+    let want: Vec<f32> = natural.iter().zip(&mins).map(|(n, m)| n - m).collect();
+    let want_total: f32 = want.iter().sum::<f32>().max(1.0);
+    let share = (avail - min_total) / want_total;
+    (
+        mins.iter().zip(&want).map(|(m, w)| m + w * share).collect(),
+        true,
+    )
+}
+
+const CELL_X: f32 = 10.0;
+const CELL_Y: f32 = 6.0;
+/// A column is never squeezed narrower than its longest word, up to this.
+const MIN_COL: f32 = 110.0;
+
+fn cell(row: &[String], c: usize) -> &str {
+    row.get(c).map(String::as_str).unwrap_or("")
+}
+
+/// A table: a header row, wrapped cells in columns that share the width by their text, rows
+/// with a rule between them, all in a rounded frame.
+fn table(ui: &mut egui::Ui, rows: &[Vec<String>]) {
+    let p = pal(ui);
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if cols == 0 {
+        return;
+    }
+    let size = 13.0;
+    let mut natural = vec![0.0f32; cols];
+    let mut min = vec![24.0f32; cols];
+    for (r, row) in rows.iter().enumerate() {
+        for (c, (n, m)) in natural.iter_mut().zip(min.iter_mut()).enumerate() {
+            let text = cell(row, c);
+            let (job, _) = inline_job(ui, text, size, p.text, f32::INFINITY, r == 0);
+            *n = n.max(ui.painter().layout_job(job).size().x + 1.0);
+            for word in text.split_whitespace() {
+                let (job, _) = inline_job(ui, word, size, p.text, f32::INFINITY, r == 0);
+                *m = m.max(ui.painter().layout_job(job).size().x.min(MIN_COL) + 1.0);
+            }
+        }
+    }
+    let avail = ui.available_width() - 2.0 * CELL_X * cols as f32 - 2.0;
+    let (widths, fits) = col_widths(&natural, &min, avail.max(40.0));
+    let table_w: f32 = widths.iter().sum::<f32>() + 2.0 * CELL_X * cols as f32;
+    let draw = |ui: &mut egui::Ui| {
+        let top = ui.cursor().min;
+        let frame = ui.painter().add(egui::Shape::Noop);
+        for (r, row) in rows.iter().enumerate() {
+            let cells: Vec<(std::sync::Arc<egui::Galley>, Links)> = (0..cols)
+                .map(|c| {
+                    let color = if r == 0 { p.text_strong } else { p.text };
+                    let (job, links) =
+                        inline_job(ui, cell(row, c), size, color, widths[c].max(8.0), r == 0);
+                    (ui.painter().layout_job(job), links)
+                })
+                .collect();
+            let h = cells.iter().map(|(g, _)| g.size().y).fold(0.0, f32::max) + 2.0 * CELL_Y;
+            let (rect, resp) = ui.allocate_exact_size(vec2(table_w, h), Sense::click());
+            if r == 0 {
+                ui.painter().rect_filled(
+                    rect,
+                    egui::CornerRadius {
+                        nw: 8,
+                        ne: 8,
+                        sw: 0,
+                        se: 0,
+                    },
+                    p.surface0,
+                );
+            } else if r % 2 == 0 {
+                ui.painter()
+                    .rect_filled(rect, 0.0, theme::alpha(p.surface0, 0.5));
+            }
+            if r + 1 < rows.len() {
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.bottom(),
+                    Stroke::new(1.0, if r == 0 { p.border_strong } else { p.border }),
+                );
+            }
+            let mut x = rect.left();
+            for (c, (g, links)) in cells.into_iter().enumerate() {
+                let at = egui::pos2(x + CELL_X, rect.top() + CELL_Y);
+                let crect = egui::Rect::from_min_size(at, g.size());
+                links_at(ui, &resp, crect, &g, &links);
+                ui.painter().galley(at, g, p.text);
+                x += widths[c] + 2.0 * CELL_X;
+            }
+        }
+        let bottom = ui.cursor().min.y;
+        let outer = egui::Rect::from_min_max(top, egui::pos2(top.x + table_w, bottom));
+        ui.painter().set(
+            frame,
+            egui::Shape::rect_stroke(
+                outer,
+                8.0,
+                Stroke::new(1.0, p.border),
+                egui::StrokeKind::Inside,
+            ),
+        );
+    };
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if fits {
+            draw(ui);
+        } else {
+            egui::ScrollArea::horizontal()
+                .id_salt(("md_table", rows.len(), cell(&rows[0], 0)))
+                .show(ui, |ui| draw(ui));
+        }
+    });
 }
 
 /// A code block's text with syntax colours by its fence language (cached per block; plain
@@ -535,29 +723,7 @@ pub fn show(ui: &mut egui::Ui, text: &str) {
                                 });
                         });
                 }
-                Block::Table(rows) => {
-                    egui::Grid::new((
-                        "md_table",
-                        rows.len(),
-                        rows.first().map(|r| r.join("|")).unwrap_or_default(),
-                    ))
-                    .striped(true)
-                    .spacing([14.0, 4.0])
-                    .show(ui, |ui| {
-                        for (r, row) in rows.iter().enumerate() {
-                            for cell in row {
-                                if r == 0 {
-                                    ui.label(
-                                        egui::RichText::new(cell).strong().color(p.text_strong),
-                                    );
-                                } else {
-                                    paragraph(ui, cell, 13.0, p.text);
-                                }
-                            }
-                            ui.end_row();
-                        }
-                    });
-                }
+                Block::Table(rows) => table(ui, rows),
                 Block::Rule => {
                     let w = ui.available_width();
                     let (r, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
@@ -592,6 +758,45 @@ mod tests {
                     vec!["1".into(), "2".into()]
                 ]),
                 Block::Rule,
+            ]
+        );
+    }
+
+    #[test]
+    fn table_columns_share_the_width() {
+        // fits: as wide as the text
+        assert_eq!(
+            col_widths(&[50.0, 80.0], &[30.0, 40.0], 300.0),
+            (vec![50.0, 80.0], true)
+        );
+        // too wide: every column keeps its minimum, the rest by how much more each wants
+        let (w, fits) = col_widths(&[100.0, 700.0], &[60.0, 100.0], 400.0);
+        assert!(fits);
+        assert!((w.iter().sum::<f32>() - 400.0).abs() < 0.01);
+        assert!(w[0] >= 60.0 && w[1] > w[0] * 2.0, "{w:?}");
+        // not even the minimums: those, scrolled sideways
+        assert_eq!(
+            col_widths(&[200.0, 200.0], &[150.0, 150.0], 200.0),
+            (vec![150.0, 150.0], false)
+        );
+    }
+
+    #[test]
+    fn list_items_keep_their_next_lines() {
+        let md = "1. **Bold** first line\n   more of it\nlazy too\n2. second\n\nAfter.\n- a\n# H";
+        assert_eq!(
+            parse(md),
+            [
+                Block::Item(
+                    0,
+                    Some(1),
+                    None,
+                    "**Bold** first line more of it lazy too".into()
+                ),
+                Block::Item(0, Some(2), None, "second".into()),
+                Block::Para("After.".into()),
+                Block::Item(0, None, None, "a".into()),
+                Block::Heading(1, "H".into()),
             ]
         );
     }

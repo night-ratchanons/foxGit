@@ -35,6 +35,10 @@ into the GitHub Release notes.
   cursor, selections and clicks in every text box were one letter off for each "ำ" before them —
   the cursor at the end of a message was drawn on top of the letter before the last one. egui's
   text layer (patched in `vendor/epaint`) now keeps the extra glyph of "ำ" with its letter.
+- **Answers render properly in agent chats** (and PR / issue text): tables share the width by
+  their content — no more columns squeezed to a few letters a line — with a header row and rules
+  between rows; a list item's next lines stay in the item instead of falling out as a paragraph;
+  **bold** is really bold.
 
 ## [0.3.1] - 2026-12-09
 

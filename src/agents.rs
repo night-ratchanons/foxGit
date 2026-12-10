@@ -2361,6 +2361,25 @@ impl Agents {
         }
     }
 
+    /// Dev only (`FOXGIT_DEMO=…,chatmd`): an answer with a Thai table, inline code and a list
+    /// whose items go on over several lines — for checking how answers render.
+    #[cfg(debug_assertions)]
+    pub fn demo_markdown(&mut self, id: u64) {
+        let text = "ผมไล่จากเอกสารแผนใน `docs/` แล้วเทียบกับโค้ดบน `main` ทีละข้อ\n\n\
+## 1. ทำได้เลย (backend มีครบแล้ว)\n\n\
+| เรื่อง | สถานะ |\n|---|---|\n\
+| คอลัมน์ close และ close rate ในรายงานดีลขายตรง (FE-12) | `GET /boapi/report/daily` ส่ง `closes` กับ `impressedCloses` มาแล้ว แต่ `ReportTab.vue` ยังไม่แสดง |\n\
+| แปลภาษา Pages Studio | หน้าแก้ไขเพจและ `packages/page-kit` ยังเป็นภาษาไทยอย่างเดียว ส่วนอื่นของเว็บแปลครบ 27 ภาษาแล้ว |\n\
+| **Round flag** | on the `codex/pages-builder-ui` branch — [PR #41](https://github.com/o/r/pull/41) |\n\n\
+## 2. รอ backend ตอบก่อน\n\n\
+1. **ลืมรหัสผ่าน** — ยังไม่มีเส้นสำหรับรีเซ็ต\n   ต้องให้ backend เพิ่ม `POST /auth/reset` ก่อน\n\
+2. **ผูกบัญชี Google ของ superadmin**: ต้องให้ backend ตอบเส้นนี้เป็น JSON ก่อน\n\
+- รายงานแยกตามรูปแบบโฆษณา (`group_by=format`): ยังไม่อยู่ใน Apidog\n";
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.log.push(Line::new(Role::Agent, text.to_string()));
+        }
+    }
+
     /// Dev only (`FOXGIT_DEMO=…,chatinput:<text>`): text typed in the open chat's message box,
     /// focused with the cursor at its end.
     #[cfg(debug_assertions)]
