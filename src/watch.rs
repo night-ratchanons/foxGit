@@ -150,7 +150,12 @@ mod tests {
         std::fs::create_dir(d.join("build")).unwrap();
         let ctx = egui::Context::default();
         let mut w = Watcher::new(d, &ctx).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        // events for what was made before the watcher started can still trickle in (FSEvents
+        // under load): let them pass first
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = w.poll();
+        }
         std::fs::write(d.join("build/out.o"), "x").unwrap();
         std::thread::sleep(Duration::from_millis(800));
         assert_eq!(w.poll(), None, "ignored files don't count");

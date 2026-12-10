@@ -359,6 +359,7 @@ mod tests {
             list: Place {
                 id: "l1".into(),
                 name: "Bugs".into(),
+                ..Default::default()
             },
             ..Default::default()
         }

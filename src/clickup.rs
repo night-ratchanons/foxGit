@@ -140,11 +140,26 @@ pub struct Tag {
     pub bg: String,
 }
 
-/// A space, folder or list: id + name.
+/// A space, folder or list: id + name. A space's lists (`ClickUp::lists`) also say their folder
+/// (`name` is then "Folder / List"; folderless lists have no folder).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Place {
     pub id: String,
     pub name: String,
+    pub folder_id: String,
+    pub folder: String,
+}
+
+impl Place {
+    /// A list's own name, without "Folder / ".
+    pub fn short_name(&self) -> &str {
+        if self.folder.is_empty() {
+            return &self.name;
+        }
+        self.name
+            .strip_prefix(&format!("{} / ", self.folder))
+            .unwrap_or(&self.name)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -576,6 +591,7 @@ fn place(v: &Value, key: &str) -> Place {
     Place {
         id: s(v, &format!("/{key}/id")),
         name: s(v, &format!("/{key}/name")),
+        ..Default::default()
     }
 }
 
@@ -869,6 +885,7 @@ pub fn parse_lists(folders: &Value, folderless: &Value) -> Vec<Place> {
         .flatten()
     {
         let fname = s(f, "/name");
+        let fid = s(f, "/id");
         for l in f
             .get("lists")
             .and_then(Value::as_array)
@@ -880,6 +897,8 @@ pub fn parse_lists(folders: &Value, folderless: &Value) -> Vec<Place> {
                 out.push(Place {
                     id,
                     name: format!("{fname} / {}", s(l, "/name")),
+                    folder_id: fid.clone(),
+                    folder: fname.clone(),
                 });
             }
         }
@@ -895,6 +914,7 @@ pub fn parse_lists(folders: &Value, folderless: &Value) -> Vec<Place> {
             out.push(Place {
                 id,
                 name: s(l, "/name"),
+                ..Default::default()
             });
         }
     }
@@ -926,6 +946,8 @@ pub struct Query {
     pub assignee: Option<u64>,
     pub space: Option<String>,
     pub list: Option<String>,
+    /// A folder picked without a list: its lists.
+    pub lists: Vec<String>,
     pub include_closed: bool,
 }
 
@@ -947,6 +969,10 @@ pub fn tasks_path(q: &Query, page: u32) -> String {
     }
     if let Some(l) = &q.list {
         p.push(format!("{}={}", enc("list_ids[]"), enc(l)));
+    } else {
+        for l in &q.lists {
+            p.push(format!("{}={}", enc("list_ids[]"), enc(l)));
+        }
     }
     format!("/team/{}/task?{}", enc(&q.team), p.join("&"))
 }
@@ -1073,6 +1099,8 @@ fn load_lists(token: &str, space: &str) -> Result<Vec<Place>, String> {
             out.extend(parse_lists(&Value::Null, &v).into_iter().map(|p| Place {
                 id: p.id,
                 name: format!("{name} / {}", p.name),
+                folder_id: id.clone(),
+                folder: name.clone(),
             }));
         }
     }
@@ -1477,6 +1505,8 @@ pub enum StatusFilter {
 pub struct Filter {
     pub mine: bool,
     pub space: Option<String>,
+    /// A folder of the space (its lists; `list` narrows further).
+    pub folder: Option<String>,
     pub list: Option<String>,
     pub status: StatusFilter,
     #[serde(skip)]
@@ -1488,6 +1518,7 @@ impl Default for Filter {
         Filter {
             mine: true,
             space: None,
+            folder: None,
             list: None,
             status: StatusFilter::Open,
             search: String::new(),
@@ -1746,8 +1777,28 @@ impl ClickUp {
             assignee: if self.filter.mine { me } else { None },
             space: self.filter.space.clone(),
             list: self.filter.list.clone(),
+            lists: match (&self.filter.list, &self.filter.folder) {
+                (None, Some(f)) => self.folder_lists(f).into_iter().map(|l| l.id).collect(),
+                _ => Vec::new(),
+            },
             include_closed: self.filter.status != StatusFilter::Open,
         })
+    }
+
+    /// The lists of a folder of the picked space (as read).
+    fn folder_lists(&self, folder: &str) -> Vec<Place> {
+        self.filter
+            .space
+            .as_ref()
+            .and_then(|s| self.lists.get(s))
+            .and_then(Load::done)
+            .map(|ls| {
+                ls.iter()
+                    .filter(|l| l.folder_id == folder)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn load_list(&mut self, q: Query) {

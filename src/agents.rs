@@ -970,6 +970,7 @@ fn one() -> usize {
 }
 
 /// What the board asks the app to do.
+#[allow(clippy::large_enum_variant)] // one a frame at most
 pub enum BoardAction {
     /// Open the New chat dialog (mode already set in `last_mode`).
     New,
@@ -3957,6 +3958,7 @@ fn path_hash(p: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::git::Op;
 
     #[test]

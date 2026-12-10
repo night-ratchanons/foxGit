@@ -502,6 +502,7 @@ mod tests {
         assert_eq!(current(&[], &[link("x")]), Some(0), "one task: always it");
     }
 
+    #[cfg(unix)]
     fn detail(
         id: &str,
         key: &str,
@@ -634,6 +635,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
     }
 
     /// The calls a plan would make, as "METHOD path body".
+    #[cfg(unix)]
     fn record(planned: Vec<crate::clickup::work::Planned>, calls: &mut Vec<String>) {
         crate::clickup::work::execute(planned, |c| {
             calls.push(format!(
@@ -646,6 +648,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
         });
     }
 
+    #[cfg(unix)]
     fn report(e: &ChatEvent) -> String {
         match e {
             ChatEvent::Started { link, .. } => format!("started {}", link.id),

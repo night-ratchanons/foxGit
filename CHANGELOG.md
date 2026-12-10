@@ -5,9 +5,15 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-10
+## [0.4.1] - 2026-12-10
+
+(0.4.0 was tagged but never released — everything below is new since 0.3.1.)
 
 ### New
+- **ClickUp: pick a folder, watch the List you're looking at.** The ClickUp page's filters now go
+  Space › **Folder** › List — a folder narrows the List picker (and the tasks) to its Lists, shown
+  by their own names. Right after the filters, **Watch this List** (or "Watch this folder's n
+  Lists") watches what's picked; watched Lists say so in the List picker.
 - **The update button says which version.** The title bar's update pill shows the new version
   in a chip of its own — "Update v0.4.0", "Downloading 42% v0.4.0" (with a fill that grows),
   "Restart to update v0.4.0" — and its hover says which version you have now.
@@ -47,6 +53,7 @@ into the GitHub Release notes.
   Settings → Menu bar (then closing the window quits, as before).
 
 ### Fixed
+- The Windows build's lint check passes again (test helpers that only run on Unix, a large enum).
 - **Thai text: the cursor lands on the right letter.** After an "ำ" (ทำ, น้ำ, จำ …) the text
   cursor, selections and clicks in every text box were one letter off for each "ำ" before them —
   the cursor at the end of a message was drawn on top of the letter before the last one. egui's

@@ -1255,6 +1255,7 @@ mod tests {
     }
 
     /// A local HTTP server for a few files (one request per connection).
+    #[cfg(unix)]
     fn serve(files: Vec<(String, Vec<u8>)>) -> String {
         use std::io::BufRead;
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1294,6 +1295,7 @@ mod tests {
         format!("http://{addr}")
     }
 
+    #[cfg(unix)]
     fn sha_hex(data: &[u8]) -> String {
         Sha256::digest(data)
             .iter()
@@ -1301,6 +1303,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
     fn release(base: &str, names: &[&str]) -> Release {
         Release {
             tag_name: "v9.9.9".into(),

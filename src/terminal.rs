@@ -62,7 +62,7 @@ fn default_shell() -> CommandBuilder {
 
 impl Terminal {
     /// Start the user's shell in `cwd`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn spawn(cwd: &Path, ctx: &egui::Context) -> Result<Self, String> {
         Self::spawn_with_env(cwd, ctx, &[])
     }

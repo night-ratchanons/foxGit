@@ -419,6 +419,53 @@ mod tests {
 
     /// Checks a real Sparkle feed (e.g. one written by `generate_appcast`) with its app's public
     /// key: `SPARKLE_FEED=https://… SPARKLE_KEY=<SUPublicEDKey> cargo test sparkle_live -- --ignored`.
+    /// Before a release goes on the website: every feed in `FEEDS` (the workflow's
+    /// `website-updates` artifact) is signed with the key compiled into the app, and every file
+    /// it offers is in `FILES` with the right size and signature — checked by the same code the
+    /// app runs. `FEEDS=dist/updates FILES=dist/release cargo test release_feeds_check -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn release_feeds_check() {
+        let Some(key) = option_env!("FOXLAYERS_ED_PUBKEY") else {
+            panic!("no packaging/update-ed.pub compiled in");
+        };
+        let feeds = std::path::PathBuf::from(std::env::var("FEEDS").expect("FEEDS"));
+        let files = std::path::PathBuf::from(std::env::var("FILES").expect("FILES"));
+        let mut checked = 0;
+        for e in std::fs::read_dir(&feeds).expect("FEEDS") {
+            let path = e.unwrap().path();
+            if path.extension().and_then(|x| x.to_str()) != Some("xml") {
+                continue;
+            }
+            let body = std::fs::read(&path).unwrap();
+            verify_feed(&body, key).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let items = parse(&String::from_utf8_lossy(&body)).expect("parse");
+            for it in &items {
+                for enc in &it.enclosures {
+                    let name = enc.url.rsplit('/').next().unwrap();
+                    let data =
+                        std::fs::read(files.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+                    assert_eq!(data.len() as u64, enc.length, "{name}: size");
+                    verify_file(&data, &enc.signature, key)
+                        .unwrap_or_else(|e| panic!("{name}: {e}"));
+                    println!(
+                        "ok  {} → {} {} ({} bytes)",
+                        path.file_name().unwrap().to_string_lossy(),
+                        it.shown_version(),
+                        name,
+                        data.len()
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(
+            checked > 0,
+            "no feed with a download in {}",
+            feeds.display()
+        );
+    }
+
     #[test]
     #[ignore]
     fn sparkle_live() {

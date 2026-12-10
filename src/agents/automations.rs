@@ -1794,6 +1794,7 @@ mod tests {
         a
     }
 
+    #[cfg(unix)]
     fn wait_runs(a: &mut Agents, find: &dyn Fn(AgentKind) -> Option<PathBuf>) {
         for _ in 0..800 {
             a.poll();

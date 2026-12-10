@@ -635,6 +635,14 @@ impl ClickUp {
             _ => Vec::new(),
         };
         ui.horizontal(|ui| {
+          // the filters wrap in what the right side (account · 🔔 · ⟳) leaves them
+          let right_w = 290.0f32.min(ui.available_width() * 0.4);
+          let left_w = (ui.available_width() - right_w).max(200.0);
+          ui.allocate_ui_with_layout(
+            vec2(left_w, 0.0),
+            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+            |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
             let mut idx = usize::from(!self.filter.mine);
             ui.push_id("cu_scope", |ui| {
                 if theme::segmented(ui, &["Assigned to me", "Everyone"], &mut idx) {
@@ -654,6 +662,7 @@ impl ClickUp {
                             if ui.selectable_label(on, &t.name).clicked() {
                                 self.cfg.team = Some(t.id.clone());
                                 self.filter.space = None;
+                                self.filter.folder = None;
                                 self.filter.list = None;
                             }
                         }
@@ -685,18 +694,20 @@ impl ClickUp {
                         .clicked()
                     {
                         self.filter.space = None;
+                        self.filter.folder = None;
                         self.filter.list = None;
                     }
                     for s in &spaces {
                         let on = self.filter.space.as_ref() == Some(&s.id);
                         if ui.selectable_label(on, &s.name).clicked() {
                             self.filter.space = Some(s.id.clone());
+                            self.filter.folder = None;
                             self.filter.list = None;
                         }
                     }
                 });
-            // list: the space's lists, else those of the loaded tasks
-            let mut lists: Vec<Place> = self
+            // folder: the picked space's folders (only when it has some)
+            let space_lists: Vec<Place> = self
                 .filter
                 .space
                 .as_ref()
@@ -704,6 +715,56 @@ impl ClickUp {
                 .and_then(Load::done)
                 .cloned()
                 .unwrap_or_default();
+            let mut folders: Vec<(String, String, usize)> = Vec::new();
+            for l in space_lists.iter().filter(|l| !l.folder_id.is_empty()) {
+                match folders.iter_mut().find(|f| f.0 == l.folder_id) {
+                    Some(f) => f.2 += 1,
+                    None => folders.push((l.folder_id.clone(), l.folder.clone(), 1)),
+                }
+            }
+            if !folders.is_empty() {
+                let cur = self
+                    .filter
+                    .folder
+                    .as_ref()
+                    .and_then(|id| folders.iter().find(|f| &f.0 == id))
+                    .map(|f| f.1.clone());
+                egui::ComboBox::from_id_salt("cu_folder")
+                    .selected_text(match &cur {
+                        Some(n) => format!("Folder: {n}"),
+                        None => "All folders".into(),
+                    })
+                    .width(130.0)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(self.filter.folder.is_none(), "All folders")
+                            .clicked()
+                        {
+                            self.filter.folder = None;
+                            self.filter.list = None;
+                        }
+                        for (id, name, n) in &folders {
+                            let on = self.filter.folder.as_ref() == Some(id);
+                            if ui
+                                .selectable_label(on, name)
+                                .on_hover_text(format!("{n} List{}", if *n == 1 { "" } else { "s" }))
+                                .clicked()
+                            {
+                                self.filter.folder = Some(id.clone());
+                                self.filter.list = None;
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("A folder of the space: its Lists only");
+            }
+            // list: the folder's / space's lists, else those of the loaded tasks
+            let in_folder = self.filter.folder.clone();
+            let mut lists: Vec<Place> = space_lists
+                .iter()
+                .filter(|l| in_folder.as_ref().is_none_or(|f| &l.folder_id == f))
+                .cloned()
+                .collect();
             if lists.is_empty() {
                 for t in &all {
                     if !t.list.id.is_empty() && !lists.iter().any(|l| l.id == t.list.id) {
@@ -711,11 +772,19 @@ impl ClickUp {
                     }
                 }
             }
+            // inside a folder its Lists go by their own names
+            let shown_name = |l: &Place| {
+                if in_folder.is_some() {
+                    l.short_name().to_string()
+                } else {
+                    l.name.clone()
+                }
+            };
             let list_name = |id: &str| {
                 lists
                     .iter()
                     .find(|l| l.id == id)
-                    .map(|l| l.name.clone())
+                    .map(shown_name)
                     .unwrap_or_else(|| format!("List {id}"))
             };
             egui::ComboBox::from_id_salt("cu_list")
@@ -733,7 +802,15 @@ impl ClickUp {
                     }
                     for l in &lists {
                         let on = self.filter.list.as_ref() == Some(&l.id);
-                        if ui.selectable_label(on, &l.name).clicked() {
+                        let mark = if self.cfg.watch.watches(&l.id) {
+                            "  · watched"
+                        } else {
+                            ""
+                        };
+                        if ui
+                            .selectable_label(on, format!("{}{mark}", shown_name(l)))
+                            .clicked()
+                        {
                             self.filter.list = Some(l.id.clone());
                         }
                     }
@@ -769,6 +846,47 @@ impl ClickUp {
                         ui.selectable_value(&mut self.filter.status, v, n);
                     }
                 });
+            // 🔔 Watch the List (or the folder's Lists) picked above
+            let space = self.filter.space.clone().unwrap_or_default();
+            let targets: Vec<Place> = match (&self.filter.list, &self.filter.folder) {
+                (Some(id), _) => lists.iter().filter(|l| &l.id == id).cloned().collect(),
+                (None, Some(_)) => lists.clone(),
+                _ => Vec::new(),
+            };
+            if !targets.is_empty() {
+                let watched = targets
+                    .iter()
+                    .filter(|l| self.cfg.watch.watches(&l.id))
+                    .count();
+                let all = watched == targets.len();
+                let one = self.filter.list.is_some();
+                let label = match (one, all) {
+                    (true, true) => "Watching this List".to_string(),
+                    (true, false) => "Watch this List".to_string(),
+                    (false, true) => "Watching this folder".to_string(),
+                    (false, false) => format!("Watch this folder's {} Lists", targets.len()),
+                };
+                ui.add_space(4.0);
+                let kind = if all {
+                    crate::look::Kind::Link
+                } else {
+                    crate::look::Kind::Secondary
+                };
+                if crate::look::button(ui, "bell", &label, kind, true, true)
+                    .on_hover_text(if all {
+                        "Watched: new tasks, reopened ones and tasks assigned to you get a notification and an orange dot — click to stop"
+                    } else {
+                        "A notification and an orange dot for new tasks, reopened ones and tasks assigned to you"
+                    })
+                    .clicked()
+                {
+                    for l in &targets {
+                        self.set_watch(&l.id, &l.name, &space, !all);
+                    }
+                }
+            }
+            },
+          );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("⟳").on_hover_text("Refresh").clicked() && !self.demo {
                     if let Some(q) = self.query() {
@@ -2342,6 +2460,34 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
             },
         ]),
     );
+    // Engineering's Lists: two in the "Shop" folder, one without a folder
+    let list = |id: &str, name: &str, folder: &str| Place {
+        id: id.into(),
+        name: if folder.is_empty() {
+            name.into()
+        } else {
+            format!("{folder} / {name}")
+        },
+        folder_id: if folder.is_empty() {
+            String::new()
+        } else {
+            "f1".into()
+        },
+        folder: folder.into(),
+    };
+    c.lists.insert(
+        "s1".into(),
+        Load::Done(vec![
+            list("l1", "Sprint 12", "Shop"),
+            list("l2", "Bugs", "Shop"),
+            list("l3", "Roadmap", ""),
+        ]),
+    );
+    if arg == "folders" {
+        c.filter.space = Some("s1".into());
+        c.filter.folder = Some("f1".into());
+        c.filter.list = Some("l1".into());
+    }
     let st = |name: &str, color: &str, kind: &str, order: i64| Status {
         name: name.into(),
         color: color.into(),
@@ -2412,10 +2558,12 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
         list: Place {
             id: list.0.into(),
             name: list.1.into(),
+            ..Default::default()
         },
         folder: Place {
             id: "f1".into(),
             name: "Shop".into(),
+            ..Default::default()
         },
         space: "s1".into(),
         team: "9001".into(),
@@ -2595,6 +2743,7 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
         assignee: Some(7),
         space: None,
         list: None,
+        lists: Vec::new(),
         include_closed: arg == "all",
     };
     let mut first = tasks[0].clone();

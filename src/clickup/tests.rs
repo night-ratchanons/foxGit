@@ -279,6 +279,7 @@ fn queries_and_rate_limits() {
         assignee: Some(7),
         space: Some("s 1".into()),
         list: Some("l1".into()),
+        lists: Vec::new(),
         include_closed: true,
     };
     assert_eq!(
@@ -901,6 +902,7 @@ fn lt(id: &str, name: &str, status: Status) -> Task {
         list: Place {
             id: "l1".into(),
             name: "Sprint".into(),
+            ..Default::default()
         },
         ..Default::default()
     }
@@ -969,6 +971,7 @@ fn groups_by_priority_list_assignee_and_none() {
     tasks[1].list = Place {
         id: "l0".into(),
         name: "Bugs".into(),
+        ..Default::default()
     };
     let gs = listview::group_tasks(&tasks, GroupBy::List, None);
     assert_eq!(labels(&gs), vec!["Bugs", "Sprint"]);
