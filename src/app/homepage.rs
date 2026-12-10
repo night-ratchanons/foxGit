@@ -427,7 +427,7 @@ impl FoxGitApp {
                     is_pr,
                 } => self.open_inbox_item(&repo, number, is_pr),
                 HomeEvent::Usage => self.usage.open = true,
-                HomeEvent::Settings => self.settings.open = true,
+                HomeEvent::Settings => self.settings.show(super::settings::Page::Agents),
                 HomeEvent::SignIn => self.github.open_signin(),
                 HomeEvent::Ask(pick) => self.ask_on_task(pick),
                 HomeEvent::Batch { one_by_one, picks } => self.start_picks(one_by_one, picks),

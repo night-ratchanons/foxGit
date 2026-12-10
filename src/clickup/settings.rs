@@ -9,7 +9,8 @@ impl ClickUp {
     pub fn settings_ui(&mut self, ui: &mut egui::Ui, repos: &[(PathBuf, String)]) {
         let p = pal(ui);
         ui.horizontal(|ui| {
-            let title = ui.label(RichText::new("ClickUp").strong());
+            // (Settings → Integrations names it; this only marks the top for the demo's scroll)
+            let title = ui.allocate_response(egui::vec2(0.0, 0.0), egui::Sense::hover());
             #[cfg(debug_assertions)]
             if std::mem::take(&mut self.demo_scroll) {
                 title.scroll_to_me(Some(egui::Align::TOP));

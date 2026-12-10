@@ -700,8 +700,8 @@ impl Linear {
     /// Settings → Integrations → Linear.
     pub fn settings_ui(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
+        // (Settings → Integrations names it)
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Linear").strong());
             if self.connected() {
                 let who = match &self.viewer {
                     Load::Done(v) => format!("connected as {} ({})", v.name, v.org),

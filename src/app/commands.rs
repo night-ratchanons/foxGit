@@ -533,7 +533,16 @@ impl FoxGitApp {
                         self.palette.demo_query(arg);
                     }
                 }
-                "settings" => self.settings.open = true,
+                // settings[:agents|git|diff|safety|integrations|cli|updates]
+                "settings" => {
+                    use super::settings::{matching, Page};
+                    let page = if arg.is_empty() {
+                        Page::General
+                    } else {
+                        matching(arg).first().copied().unwrap_or_default()
+                    };
+                    self.settings.show(page);
+                }
                 // update[:downloading|ready|failed] = toolbar button states, no network
                 "update" => {
                     self.update = Some(crate::update::Release {
@@ -626,7 +635,7 @@ impl FoxGitApp {
                     let repos = self.clickup_repos();
                     self.clickup.demo(arg, &repos);
                     if arg == "settings" {
-                        self.settings.open = true;
+                        self.settings.show(super::settings::Page::Integrations);
                     } else {
                         crate::clickup::show_in_inbox(ctx);
                         self.open_launcher();
@@ -679,7 +688,7 @@ impl FoxGitApp {
                 }
                 "customagent" => {
                     crate::agents::custom::demo(ctx);
-                    self.settings.open = true;
+                    self.settings.show(super::settings::Page::Agents);
                 }
                 "images" => {
                     let (p, n) = (self.tabs[i].path.clone(), self.tabs[i].name.clone());

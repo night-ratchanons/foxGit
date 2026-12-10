@@ -23,6 +23,9 @@ into the GitHub Release notes.
   HTML page, a picture of it shows under that step (a click opens it in the Files tab). HTML pages,
   SVGs and PDFs open **Rendered** in the Files tab (macOS Quick Look draws them as they look), with
   a switch to the Source and **Open in browser** for pages.
+- **Settings in clear categories.** General · Agents · Git & commits · Diff · Safety ·
+  Integrations · Command line · Updates down the left, the chosen one on the right with a line of
+  what it's about, and a search box ("clickup", "signing", "theme" …) that goes straight to it.
 
 ## [0.4.1] - 2026-12-10
 
