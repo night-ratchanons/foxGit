@@ -1,8 +1,11 @@
-//! Files tab of an agent chat (like an editor's file explorer): the files of the agent's copy
-//! as a tree (tracked + untracked, `.gitignore` respected), a filter box, and a preview of the
-//! picked file (preview.rs) with Open in editor, Reveal and Mention in prompt (`@path` into the
-//! chat box). The list is read on a thread with `git ls-files -z -co --exclude-standard` when
-//! the tab opens, when the agent finishes a turn, and on ↻.
+//! Files tab of an agent chat and Code → Files (like an editor's file explorer): the files of
+//! the copy as a tree (tracked + untracked, `.gitignore` respected), a filter box, and the picked
+//! file — text files in an editor (`editor::EditState`: line numbers, syntax colours, ⌘S;
+//! read-only while the agent works; Markdown has Preview | Edit), others previewed (preview.rs)
+//! — with Open in editor, Reveal and Mention in prompt (`@path` into the chat box). Another file
+//! picked over unsaved edits asks Save / Discard first. The list is read on a thread with
+//! `git ls-files -z -co --exclude-standard` when the tab opens, when the agent finishes a turn,
+//! and on ↻.
 
 use crate::filetree::{self, Row, ROW_H};
 use crate::preview::{self, Content};
@@ -19,7 +22,17 @@ pub enum FilesAction {
     /// Put `@path` into the message box (and show the Chat tab).
     Mention(String),
     Notify(String),
+    /// A file was saved (the toast's text).
+    Saved(String),
 }
+
+/// A file read for the Files tab: its preview, and its text for the editor when it's UTF-8 text
+/// small enough to edit (with its modification time then).
+type Loaded = (
+    String,
+    Content,
+    Option<(String, Option<std::time::SystemTime>)>,
+);
 
 #[derive(Default)]
 pub struct Files {
@@ -33,7 +46,13 @@ pub struct Files {
     selected: Option<String>,
     /// The picked file's preview (path, content) — kept while a newer one loads.
     preview: Option<(String, Arc<Content>)>,
-    preview_rx: Option<Receiver<(String, Content)>>,
+    preview_rx: Option<Receiver<Loaded>>,
+    /// The picked file in the editor (text files), its folder, and Markdown shown rendered.
+    edit: Option<crate::editor::EditState>,
+    edit_dir: Option<std::path::PathBuf>,
+    md_preview: bool,
+    /// A file picked while the open one has unsaved edits (Save / Discard / Cancel first).
+    pending: Option<String>,
     was_running: bool,
     #[cfg(debug_assertions)]
     demo_done: bool,
@@ -107,6 +126,20 @@ impl Files {
     }
 
     fn select(&mut self, dir: &Path, path: &str, ctx: &egui::Context) {
+        // unsaved edits in the open file: ask first
+        if self
+            .edit
+            .as_ref()
+            .is_some_and(|e| e.dirty() && e.path != path)
+        {
+            self.pending = Some(path.to_string());
+            return;
+        }
+        self.pending = None;
+        if self.selected.as_deref() != Some(path) {
+            self.edit = None;
+            self.md_preview = true;
+        }
         self.selected = Some(path.to_string());
         self.load_preview(dir, path, ctx);
     }
@@ -134,9 +167,20 @@ impl Files {
     fn load_preview(&mut self, dir: &Path, path: &str, ctx: &egui::Context) {
         let (tx, rx) = channel();
         let (abs, rel, ctx) = (dir.join(path), path.to_string(), ctx.clone());
+        self.edit_dir = Some(dir.to_path_buf());
         std::thread::spawn(move || {
             let c = preview::file(&abs, &rel);
-            let _ = tx.send((rel, c));
+            // text the editor can take: UTF-8, not too big
+            let text = matches!(c, Content::Text(_) | Content::Markdown(_))
+                .then(|| std::fs::metadata(&abs).ok())
+                .flatten()
+                .filter(|m| m.len() <= crate::editor::MAX_SIZE)
+                .and_then(|m| {
+                    let b = std::fs::read(&abs).ok()?;
+                    let t = String::from_utf8(b).ok()?;
+                    Some((t, m.modified().ok()))
+                });
+            let _ = tx.send((rel, c, text));
             ctx.request_repaint();
         });
         self.preview_rx = Some(rx);
@@ -156,8 +200,21 @@ impl Files {
             }
         }
         if let Some(rx) = &self.preview_rx {
-            if let Ok((path, c)) = rx.try_recv() {
+            if let Ok((path, c, text)) = rx.try_recv() {
                 self.preview_rx = None;
+                // unsaved edits of this file stay (its changes on disk are looked at by the editor)
+                let keep = self
+                    .edit
+                    .as_ref()
+                    .is_some_and(|e| e.path == path && e.dirty());
+                if !keep {
+                    self.edit = match (text, &self.edit_dir) {
+                        (Some((t, mtime)), Some(dir)) => Some(
+                            crate::editor::EditState::with_text(dir, &path, t, mtime).unfocused(),
+                        ),
+                        _ => None,
+                    };
+                }
                 self.preview = Some((path, Arc::new(c)));
             }
         }
@@ -237,7 +294,7 @@ impl Files {
                 bottom: 0,
             }))
             .show(ui, |ui| {
-                if let Some(a) = self.preview_pane(ui, dir) {
+                if let Some(a) = self.preview_pane(ui, dir, running) {
                     out = Some(a);
                 }
             });
@@ -419,8 +476,14 @@ impl Files {
         out
     }
 
-    fn preview_pane(&mut self, ui: &mut egui::Ui, dir: &Path) -> Option<FilesAction> {
+    fn preview_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        dir: &Path,
+        running: bool,
+    ) -> Option<FilesAction> {
         let p = pal(ui);
+        let ctx = ui.ctx().clone();
         let Some(path) = self.selected.clone() else {
             ui.centered_and_justified(|ui| {
                 ui.label(
@@ -431,6 +494,33 @@ impl Files {
             return None;
         };
         let mut out = None;
+        let toast = |n: (String, bool)| {
+            if n.1 {
+                FilesAction::Saved(n.0)
+            } else {
+                FilesAction::Notify(n.0)
+            }
+        };
+        let is_md = matches!(&self.preview, Some((pp, c)) if *pp == path && matches!(**c, Content::Markdown(_)));
+        // the editor for this file (not while another one loads)
+        let editing = self.edit.as_ref().is_some_and(|e| e.path == path);
+        if editing {
+            let now = ui.input(|i| i.time);
+            if let Some(st) = self.edit.as_mut() {
+                if st.poll_disk(now) == crate::editor::Disk::Reloaded && is_md {
+                    self.preview = Some((
+                        path.clone(),
+                        Arc::new(Content::Markdown(st.text().to_string())),
+                    ));
+                }
+                if !running {
+                    if let Some(n) = st.save_key(ui) {
+                        out = Some(toast(n));
+                    }
+                }
+            }
+        }
+        let dirty = editing && self.edit.as_ref().is_some_and(|e| e.dirty());
         egui::containers::Sides::new()
             .shrink_left()
             .truncate()
@@ -442,6 +532,10 @@ impl Files {
                         Some((d, n)) => (format!("{d}/"), n.to_string()),
                         None => (String::new(), path.clone()),
                     };
+                    if dirty {
+                        ui.label(RichText::new("● ").color(p.yellow))
+                            .on_hover_text("Unsaved edits");
+                    }
                     ui.label(RichText::new(d).monospace().color(p.faint));
                     ui.label(RichText::new(n).monospace().strong().color(p.text_strong))
                         .on_hover_text(&path);
@@ -451,10 +545,133 @@ impl Files {
                         if let Some(a) = file_actions(ui, dir, &path, false) {
                             out = Some(a);
                         }
+                        if editing {
+                            ui.add_space(6.0);
+                            if is_md {
+                                let mut k = usize::from(!self.md_preview);
+                                if crate::look::seg(
+                                    ui,
+                                    egui::Id::unique(("files_md_mode", &path)),
+                                    &["Preview", "Edit"],
+                                    &mut k,
+                                ) {
+                                    self.md_preview = k == 0;
+                                    if let (true, Some(st)) = (self.md_preview, &self.edit) {
+                                        self.preview = Some((
+                                            path.clone(),
+                                            Arc::new(Content::Markdown(st.text().to_string())),
+                                        ));
+                                    }
+                                }
+                            }
+                            if let Some(st) = self.edit.as_mut() {
+                                if dirty
+                                    && crate::look::button(
+                                        ui,
+                                        "",
+                                        "Revert",
+                                        crate::look::Kind::Secondary,
+                                        true,
+                                        true,
+                                    )
+                                    .on_hover_text("Drop the edits — back to the file on disk")
+                                    .clicked()
+                                {
+                                    st.revert();
+                                }
+                                let save = format!("Save  {}", theme::shortcut("S"));
+                                if crate::look::button(
+                                    ui,
+                                    "",
+                                    &save,
+                                    crate::look::Kind::Primary,
+                                    true,
+                                    dirty && !running,
+                                )
+                                .on_disabled_hover_text(if running {
+                                    "The agent is working in this copy — wait for it"
+                                } else {
+                                    "Nothing to save"
+                                })
+                                .clicked()
+                                {
+                                    out = Some(toast(match st.save() {
+                                        Ok(()) => (format!("Saved {}", st.path), true),
+                                        Err(e) => (e, false),
+                                    }));
+                                }
+                            }
+                        }
                     });
                 },
             );
         ui.separator();
+        // another file was picked over unsaved edits
+        if let Some(next) = self.pending.clone() {
+            let mut go = false;
+            egui::Frame::new()
+                .fill(theme::alpha(p.yellow, 0.12))
+                .stroke(egui::Stroke::new(1.0, theme::alpha(p.yellow, 0.4)))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Unsaved edits in {path} — save them before opening {next}?"
+                            ))
+                            .color(p.text),
+                        );
+                        if let Some(st) = self.edit.as_mut() {
+                            if ui
+                                .add_enabled(!running, egui::Button::new("Save"))
+                                .clicked()
+                            {
+                                match st.save() {
+                                    Ok(()) => {
+                                        out =
+                                            Some(FilesAction::Saved(format!("Saved {}", st.path)));
+                                        go = true;
+                                    }
+                                    Err(e) => out = Some(FilesAction::Notify(e)),
+                                }
+                            }
+                            if ui.button("Discard").clicked() {
+                                st.revert();
+                                go = true;
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.pending = None;
+                        }
+                    });
+                });
+            ui.add_space(4.0);
+            if go {
+                self.select(dir, &next, &ctx);
+                return out;
+            }
+        }
+        if editing {
+            if let Some(st) = self.edit.as_mut() {
+                if let Some(n) = st.disk_bar(ui) {
+                    out = Some(toast(n));
+                }
+            }
+        }
+        if editing && !(is_md && self.md_preview) {
+            if running {
+                ui.label(
+                    RichText::new("Read only while the agent works in this copy")
+                        .small()
+                        .color(p.faint),
+                );
+            }
+            if let Some(st) = self.edit.as_mut() {
+                st.editor(ui, running);
+            }
+            return out;
+        }
         match &self.preview {
             Some((p, c)) if *p == path => preview::show(ui, c, ("agent_file", &path)),
             _ => {

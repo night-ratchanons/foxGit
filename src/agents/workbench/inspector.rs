@@ -311,6 +311,11 @@ fn files(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, running: bool) {
                     t.pane = crate::agents::Pane::Chat;
                 }
                 Some(crate::agents::files::FilesAction::Notify(e)) => cx.notify(e),
+                Some(crate::agents::files::FilesAction::Saved(_)) => {
+                    // edited by hand: the Changes tab reads the copy again
+                    t.refresh_changes();
+                    t.review.invalidate();
+                }
                 None => {}
             }
         });

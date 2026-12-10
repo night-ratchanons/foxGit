@@ -2186,6 +2186,7 @@ impl FoxGitApp {
         let i = self.active;
         let mut mention = None;
         let mut note = None;
+        let mut saved = None;
         let (path, name) = (self.tabs[i].path.clone(), self.tabs[i].name.clone());
         let n = self.shell.files(&path).len();
         egui::Panel::top("files_header")
@@ -2196,7 +2197,7 @@ impl FoxGitApp {
                 let lead = if n == 0 {
                     "The project's files — pick one for a preview".to_string()
                 } else {
-                    format!("{n} files in git and new ones — pick one for a preview")
+                    format!("{n} files in git and new ones — pick one to edit it here")
                 };
                 crate::look::page_header(ui, &format!("Code · {name}"), "Files", &lead, |ui| {
                     if crate::look::button(
@@ -2227,11 +2228,16 @@ impl FoxGitApp {
                         mention = Some(path)
                     }
                     Some(crate::agents::overview::FilesAction::Notify(e)) => note = Some(e),
+                    Some(crate::agents::overview::FilesAction::Saved(msg)) => saved = Some(msg),
                     None => {}
                 }
             });
         if let Some(e) = note {
             self.notify(e, false);
+        }
+        if let Some(msg) = saved {
+            self.notify(msg, true);
+            self.tabs[i].reload_fast();
         }
         // "Mention in prompt" on a project's file: a new chat about it
         if let Some(path) = mention {

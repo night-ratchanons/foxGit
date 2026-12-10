@@ -29,6 +29,11 @@ into the GitHub Release notes.
 - **ClickUp Watch per project.** On a project's Tasks page, 🔔 Watch is about that project's
   Lists only (with "Watch all of them"); on Home the Lists are grouped by project. Notifications
   name the project: "ClickUp · askmepagev2 — 2 new tasks in Sprint 12".
+- **Code → Files is an editor.** Text files open in place with line numbers and syntax colours;
+  ⌘S saves, Revert drops the edits, a ● says what's unsaved. Markdown has Preview | Edit. Picking
+  another file over unsaved edits asks Save / Discard first, and a file changed on disk (by an
+  agent, a checkout) is re-read — or, when you have edits, you choose. In a chat's Files tab it's
+  read-only while the agent works.
 
 ### Fixed
 - **Thai text: the cursor lands on the right letter.** After an "ำ" (ทำ, น้ำ, จำ …) the text
