@@ -11,6 +11,14 @@ into the GitHub Release notes.
   your ticks stay right where they were; Esc, a click beside it or × closes it, and a subtask
   opens in the same window. Two Lists with the same name in "Link … here" now say which folder
   each is in.
+- **ClickUp: choose where the work goes, and what happens when it's done.** The start bar's
+  "When it starts" can now say **Work right on [branch]**: the agent still works in its own
+  copy, but when it's done its commits go straight onto that branch (a fast-forward when
+  nothing else moved it) — no `cu/…` branch left to merge. A new **Then:** row picks what
+  comes next: leave it for review, **Merge into [branch]** (optionally pushed — it catches up
+  with the remote first), or open a pull request as before. The merge happens where that
+  branch is checked out, else in a throw-away copy; a conflict is undone and the chat says so.
+  Remembered per project.
 
 ## [0.3.1] - 2026-12-09
 

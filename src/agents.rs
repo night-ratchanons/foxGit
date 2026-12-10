@@ -728,6 +728,14 @@ struct Extra {
     pr_base: Option<String>,
     /// Open it ready for review instead of as a draft.
     pr_ready: bool,
+    /// "Work right on [branch]" (the ClickUp start bar): when it's done, the agent's commits
+    /// go onto this branch (a fast-forward when it can).
+    land: Option<String>,
+    /// "Merge into [branch]" when it's done (`merge_push`: and push what changed).
+    merge_into: Option<String>,
+    merge_push: bool,
+    /// The finish (land / merge) was started — once.
+    finish_started: bool,
     /// A second agent reviewing this one's changes.
     reviewer: Option<Runner>,
     review_kind: Option<AgentKind>,
@@ -807,6 +815,15 @@ pub struct SavedTask {
     pr_base: Option<String>,
     #[serde(default)]
     pr_ready: bool,
+    /// The finish chosen in ClickUp's start bar (`Extra::land` / `merge_into` / `merge_push`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    land: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merge_into: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    merge_push: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    finish_started: bool,
     #[serde(default)]
     fork_from: Option<String>,
     #[serde(default)]
@@ -890,6 +907,21 @@ pub enum TaskAction {
         message: String,
         commit_first: bool,
         draft: bool,
+        /// "Work right on [branch]": the commits go onto it first; the pull request is opened
+        /// from it.
+        land: Option<String>,
+    },
+    /// The finish chosen in ClickUp's start bar: put the work on `land` and / or merge it
+    /// into `merge`, then push when `push` (`git::Op::AgentFinish`).
+    Finish {
+        task: u64,
+        repo: PathBuf,
+        worktree: PathBuf,
+        branch: String,
+        message: String,
+        land: Option<String>,
+        merge: Option<String>,
+        push: bool,
     },
     /// Put the agent's copy back to a checkpoint (`note` is told to the agent next time).
     Restore {
@@ -1110,6 +1142,10 @@ impl Agents {
                         pr_opened: t.pr_opened,
                         pr_base: t.pr_base,
                         pr_ready: t.pr_ready,
+                        land: t.land,
+                        merge_into: t.merge_into,
+                        merge_push: t.merge_push,
+                        finish_started: t.finish_started,
                         fork_from: t.fork_from,
                         push_to: t.push_to,
                         tokens: t.tokens,
@@ -1181,6 +1217,10 @@ impl Agents {
                 pr_opened: t.x.pr_opened,
                 pr_base: t.x.pr_base.clone(),
                 pr_ready: t.x.pr_ready,
+                land: t.x.land.clone(),
+                merge_into: t.x.merge_into.clone(),
+                merge_push: t.x.merge_push,
+                finish_started: t.x.finish_started,
                 fork_from: t.x.fork_from.clone(),
                 push_to: t.x.push_to.clone(),
                 tokens: t.x.tokens,
@@ -1709,6 +1749,34 @@ impl Agents {
             ));
             t.refresh_changes();
         }
+    }
+
+    /// The finish ran (`TaskAction::Finish`): `target` has the agent's commits now (`ok` =
+    /// everything went, else `text` says what didn't — e.g. the push).
+    pub fn mark_finished(&mut self, id: u64, target: Option<&str>, ok: bool, text: &str) {
+        let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        if let Some(target) = target {
+            t.status = Status::Merged;
+            t.log.push(Line::new(
+                Role::Info,
+                format!("✔ The work is on {target} now."),
+            ));
+        }
+        if !ok {
+            t.log.push(Line::new(
+                Role::Error,
+                if target.is_some() {
+                    text.to_string()
+                } else {
+                    format!(
+                        "{text}\nNothing was merged — bring it in yourself with Review & merge."
+                    )
+                },
+            ));
+        }
+        t.refresh_changes();
     }
 
     pub fn remove(&mut self, id: u64) {
@@ -2654,7 +2722,7 @@ impl Agents {
                             t.push(Role::Info, format!("✔ Tests pass (`{}`)", t.x.test_cmd));
                             t.x.auto_tries = 0;
                             tasklinks::finished(t, &mut self.link_events);
-                            if let Some(a) = t.auto_pr_action() {
+                            if let Some(a) = t.finish_action() {
                                 self.pending.push(a);
                             }
                         }
@@ -2781,7 +2849,7 @@ impl Agents {
                         t.x.testing = Some(rx);
                         continue;
                     }
-                    if let Some(a) = t.auto_pr_action() {
+                    if let Some(a) = t.finish_action() {
                         self.pending.push(a);
                     }
                 }
@@ -3275,6 +3343,7 @@ impl Task {
                 message,
                 commit_first: self.uncommitted() > 0,
                 draft,
+                land: self.x.land.clone(),
             });
         }
         let first = self
@@ -3306,6 +3375,50 @@ impl Task {
             message,
             commit_first: self.uncommitted() > 0,
             draft,
+            land: self.x.land.clone(),
+        })
+    }
+
+    /// Auto PR, else the finish chosen in ClickUp's start bar ("work right on [branch]" /
+    /// "merge into [branch]") — once, when no step is still waiting.
+    fn finish_action(&mut self) -> Option<TaskAction> {
+        if self.x.auto_pr {
+            return self.auto_pr_action();
+        }
+        if self.x.finish_started || !self.x.steps.todo.is_empty() {
+            return None;
+        }
+        let land = self.x.land.clone().filter(|b| !b.trim().is_empty());
+        let merge = self
+            .x
+            .merge_into
+            .clone()
+            .filter(|b| !b.trim().is_empty() && Some(b) != land.as_ref());
+        let what = match (&land, &merge) {
+            (Some(l), Some(m)) => format!("Putting the work on {l}, then merging {l} into {m}"),
+            (Some(l), None) => format!("Putting the work on {l}"),
+            (None, Some(m)) => format!("Merging {} into {m}", self.branch),
+            (None, None) => return None,
+        };
+        self.x.finish_started = true;
+        let push = self.x.merge_push;
+        self.push(
+            Role::Info,
+            format!("{what}{}…", if push { " and pushing" } else { "" }),
+        );
+        Some(TaskAction::Finish {
+            task: self.id,
+            repo: self.repo.clone(),
+            worktree: self.worktree.clone(),
+            branch: self.branch.clone(),
+            message: format!(
+                "{}\n\nDone with {} in FoxLayers.\n",
+                self.title,
+                self.kind.name()
+            ),
+            land,
+            merge,
+            push,
         })
     }
 
@@ -4006,6 +4119,8 @@ mod tests {
         // before the ClickUp start bar's pull request: a draft into the chat's base
         assert_eq!(t.pr_base, None);
         assert!(!t.pr_ready);
+        // before "Work right on" / "Merge into"
+        assert!(t.land.is_none() && t.merge_into.is_none() && !t.merge_push && !t.finish_started);
         // a ClickUp link saved by a newer version, with fields missing, loads too
         let newer = serde_json::json!({
             "id": 8, "kind": "Codex", "title": "t", "repo": "/r", "worktree": "/w",

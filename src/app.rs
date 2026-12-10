@@ -410,6 +410,14 @@ struct Job {
 #[derive(Clone)]
 enum AfterJob {
     AgentMerged(u64),
+    /// A chat's finish ran (`Op::AgentFinish`): mark it merged if `target` (the last branch
+    /// it went onto) has the agent's branch now — also when only the push failed.
+    AgentFinished {
+        task: u64,
+        repo: PathBuf,
+        branch: String,
+        target: Option<String>,
+    },
     AgentDiscarded(u64),
     OpenUrl(String),
     /// The branch is pushed: now create its pull request.
@@ -1590,6 +1598,17 @@ impl FoxGitApp {
             }
             match done.after {
                 Some(AfterJob::AgentMerged(id)) if done.ok => self.agents.mark_merged(id),
+                Some(AfterJob::AgentFinished {
+                    task,
+                    repo,
+                    branch,
+                    target,
+                }) => {
+                    let on = target
+                        .as_deref()
+                        .filter(|t| crate::git::branch_contains(&repo, t, &branch));
+                    self.agents.mark_finished(task, on, done.ok, &done.text);
+                }
                 Some(AfterJob::OpenUrl(url)) if done.ok => {
                     ctx.open_url(egui::OpenUrl::new_tab(url));
                 }
@@ -1967,6 +1986,7 @@ impl FoxGitApp {
                     message,
                     commit_first,
                     draft,
+                    land,
                 } => {
                     let Some(i) = self.tabs.iter().position(|t| t.path == repo) else {
                         self.notify(
@@ -1985,7 +2005,7 @@ impl FoxGitApp {
                         );
                         continue;
                     };
-                    let pr = hub::NewPr {
+                    let mut pr = hub::NewPr {
                         repo: repo.clone(),
                         slug,
                         token,
@@ -2000,10 +2020,20 @@ impl FoxGitApp {
                         milestone: None,
                     };
                     let tab_id = Some(self.tabs[i].id);
-                    self.enqueue_then(
-                        tab_id,
-                        repo,
-                        Op::AgentPush {
+                    let op = match land {
+                        // "work right on [branch]": onto it, pushed, the PR from it
+                        Some(l) => {
+                            pr.head = l.clone();
+                            Op::AgentFinish {
+                                worktree: worktree.display().to_string(),
+                                branch,
+                                message,
+                                land: Some(l),
+                                merge: None,
+                                push: true,
+                            }
+                        }
+                        None => Op::AgentPush {
                             worktree: worktree.display().to_string(),
                             branch,
                             remote,
@@ -2011,7 +2041,38 @@ impl FoxGitApp {
                             commit_first,
                             dest: None,
                         },
-                        AfterJob::CreatePr(Box::new(pr)),
+                    };
+                    self.enqueue_then(tab_id, repo, op, AfterJob::CreatePr(Box::new(pr)));
+                }
+                agents::TaskAction::Finish {
+                    task,
+                    repo,
+                    worktree,
+                    branch,
+                    message,
+                    land,
+                    merge,
+                    push,
+                } => {
+                    let tab_id = self.tabs.iter().find(|t| t.path == repo).map(|t| t.id);
+                    let target = merge.clone().or_else(|| land.clone());
+                    self.enqueue_then(
+                        tab_id,
+                        repo.clone(),
+                        Op::AgentFinish {
+                            worktree: worktree.display().to_string(),
+                            branch: branch.clone(),
+                            message,
+                            land,
+                            merge,
+                            push,
+                        },
+                        AfterJob::AgentFinished {
+                            task,
+                            repo,
+                            branch,
+                            target,
+                        },
                     );
                 }
                 agents::TaskAction::Restore {

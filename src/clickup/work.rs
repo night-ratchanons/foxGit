@@ -77,6 +77,13 @@ pub struct PrChoice {
     pub draft: bool,
 }
 
+/// "Merge into [branch]" from the start bar (`push`: and push it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeChoice {
+    pub into: String,
+    pub push: bool,
+}
+
 // ---------------------------------------------------------------------------
 // Prompt
 // ---------------------------------------------------------------------------

@@ -150,6 +150,8 @@ impl FoxGitApp {
                     one_by_one,
                     tasks,
                     pr,
+                    direct,
+                    merge,
                 } => {
                     let Some(i) = self.tab_for_repo(&repo) else {
                         continue;
@@ -166,6 +168,8 @@ impl FoxGitApp {
                     } else {
                         base
                     };
+                    // "work right on [base]": the commits go onto its local branch when done
+                    let land = direct.then(|| local_branch(&self.tabs[i].path, &base));
                     let ids = self.agents.start_linked(crate::agents::LinkedStart {
                         repo: self.tabs[i].path.clone(),
                         repo_name: self.tabs[i].name.clone(),
@@ -176,6 +180,8 @@ impl FoxGitApp {
                         one_by_one,
                         tasks,
                         pr,
+                        land,
+                        merge,
                     });
                     self.tabs[i].view = View::Agents;
                     self.tabs[i].agent_chat = if ids.len() == 1 {
@@ -361,5 +367,19 @@ impl FoxGitApp {
                 Ok(v)
             }
         }
+    }
+}
+
+/// `origin/x` → `x` when `origin/x` is a remote-tracking branch and no local branch has that
+/// name (libgit2; the branch is made when the work goes onto it).
+fn local_branch(repo: &std::path::Path, branch: &str) -> String {
+    let Ok(r) = git2::Repository::open(repo) else {
+        return branch.to_string();
+    };
+    let local = r.find_reference(&format!("refs/heads/{branch}")).is_ok();
+    let remote = r.find_reference(&format!("refs/remotes/{branch}")).is_ok();
+    match branch.split_once('/') {
+        Some((_, rest)) if !local && remote => rest.to_string(),
+        _ => branch.to_string(),
     }
 }

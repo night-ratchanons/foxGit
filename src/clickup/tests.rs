@@ -1552,6 +1552,16 @@ fn start_bar_choices_are_remembered_per_list_and_project() {
         pr_base: "main".into(),
         ..c.prefs(repo)
     });
+    // "Work right on develop", "Merge into release" + Push
+    c.set_prefs(ProjectPrefs {
+        direct: true,
+        merge: true,
+        merge_into: "release".into(),
+        merge_push: true,
+        ..c.prefs(repo)
+    });
+    let p = c.prefs(repo);
+    assert!(p.direct && p.merge && p.merge_push && p.merge_into == "release");
     assert_eq!(c.projects.len(), 1);
     assert_eq!(
         (c.prefs(repo).pr_base.as_str(), c.prefs(repo).pr),
@@ -1564,6 +1574,7 @@ fn start_bar_choices_are_remembered_per_list_and_project() {
         serde_json::from_str(r#"{"account": "Mali", "projects": [{"repo": "/w/x"}]}"#).unwrap();
     assert!(old.done_statuses.is_empty());
     assert!(!old.projects[0].pr && old.projects[0].pr_base.is_empty());
+    assert!(!old.projects[0].direct && !old.projects[0].merge && !old.projects[0].merge_push);
     // a Link saved before (no done status / PR fields) loads too
     let l: Link = serde_json::from_str(r#"{"id": "a", "key": "DEV-1", "comment": true}"#).unwrap();
     assert!(l.done_to.is_empty() && !l.pr && !l.done_moved);

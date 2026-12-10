@@ -1282,7 +1282,7 @@ impl ClickUp {
                 }
                 let several = used.len() > 1;
                 // the row names in one column, so "When it's done:"'s second line lines up
-                let head_w = ["When it starts:", "When it's done:"]
+                let head_w = ["When it starts:", "When it's done:", "Then:"]
                     .iter()
                     .map(|t| {
                         ui.painter()
@@ -1308,11 +1308,33 @@ impl ClickUp {
                 ui.horizontal_wrapped(|ui| {
                     head(ui, "When it starts:");
                     if !used.is_empty() {
-                        ui.label(RichText::new("start from").color(p.text));
+                        let direct = used.iter().all(|r| self.cfg.prefs(r).direct);
+                        let mut pick = direct;
+                        let labels = ["New branch from", "Work right on"];
+                        egui::ComboBox::from_id_salt("cu_work_on")
+                            .selected_text(labels[usize::from(direct)])
+                            .width(combo_w(ui, labels[usize::from(direct)]))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut pick, false, labels[0]).on_hover_text(
+                                    "The agent works on a new branch (cu/…) made from the branch you pick; you merge it, or Then: does",
+                                );
+                                ui.selectable_value(&mut pick, true, labels[1]).on_hover_text(
+                                    "The agent still works in its own copy, but when it's done its commits go right onto the branch you pick — as if made there (no cu/… branch to merge)",
+                                );
+                            })
+                            .response
+                            .on_hover_text("Where the agent's commits end up (remembered for this project)");
+                        if pick != direct {
+                            for r in &used {
+                                let mut x = self.cfg.prefs(r);
+                                x.direct = pick;
+                                self.cfg.set_prefs(x);
+                            }
+                        }
                     }
                     for r in &used {
                         let prefix = several.then(|| repo_name(r));
-                        self.branch_picker(ui, r, false, prefix);
+                        self.branch_picker(ui, r, Pick::Start, prefix);
                     }
                     if !used.is_empty() {
                         ui.add_space(6.0);
@@ -1360,43 +1382,102 @@ impl ClickUp {
                 if !used.is_empty() {
                     ui.add_space(2.0);
                     ui.horizontal_wrapped(|ui| {
-                        head(ui, "");
-                        let mut prefs: Vec<ProjectPrefs> =
+                        head(ui, "Then:");
+                        let prefs: Vec<ProjectPrefs> =
                             used.iter().map(|r| self.cfg.prefs(r)).collect();
-                        let mut on = prefs.iter().all(|x| x.pr);
+                        let then = if prefs.iter().all(|x| x.pr) {
+                            Then::Pr
+                        } else if prefs.iter().all(|x| x.merge && !x.pr) {
+                            Then::Merge
+                        } else {
+                            Then::Leave
+                        };
+                        let direct = prefs.iter().all(|x| x.direct);
                         let one_by_one = ticked.len() > 1;
-                        if ui
-                            .checkbox(&mut on, "Open a pull request into")
-                            .on_hover_text(if one_by_one {
-                                "One by one: one pull request after the last task went well · side by side: one per chat. The done status and the comment wait for it."
-                            } else {
-                                "When the agent is done: commit, push and open a pull request. The done status and the comment wait for it."
+                        let mut pick = then;
+                        egui::ComboBox::from_id_salt("cu_then")
+                            .selected_text(then.label())
+                            .width(combo_w(ui, then.label()))
+                            .show_ui(ui, |ui| {
+                                for t in [Then::Leave, Then::Merge, Then::Pr] {
+                                    ui.selectable_value(&mut pick, t, t.label())
+                                        .on_hover_text(t.help(one_by_one));
+                                }
                             })
-                            .changed()
-                        {
-                            for x in &mut prefs {
-                                x.pr = on;
-                                self.cfg.set_prefs(x.clone());
+                            .response
+                            .on_hover_text("What happens once the agent is done (remembered for this project)");
+                        if pick != then {
+                            for r in &used {
+                                let mut x = self.cfg.prefs(r);
+                                x.pr = pick == Then::Pr;
+                                x.merge = pick == Then::Merge;
+                                self.cfg.set_prefs(x);
                             }
                         }
-                        ui.add_enabled_ui(on, |ui| {
-                            for r in &used {
-                                let prefix = several.then(|| repo_name(r));
-                                self.branch_picker(ui, r, true, prefix);
+                        match pick {
+                            Then::Leave => {
+                                let starts: Vec<String> = used
+                                    .iter()
+                                    .map(|r| self.local_name(r, &self.shown_branches(r).0))
+                                    .collect();
+                                let note = if direct {
+                                    format!(
+                                        "its commits go onto {} — nothing is pushed",
+                                        starts.join(", ")
+                                    )
+                                } else {
+                                    "it stays on its cu/… branch — Review & merge it from the chat".into()
+                                };
+                                ui.label(RichText::new(note).small().color(p.faint));
                             }
-                            let mut draft = prefs.iter().all(|x| x.draft);
-                            if ui
-                                .checkbox(&mut draft, "Draft")
-                                .on_hover_text("Off: the pull request is ready for review (for testers)")
-                                .changed()
-                            {
+                            Then::Merge => {
                                 for r in &used {
-                                    let mut x = self.cfg.prefs(r);
-                                    x.draft = draft;
-                                    self.cfg.set_prefs(x);
+                                    let prefix = several.then(|| repo_name(r));
+                                    self.branch_picker(ui, r, Pick::Merge, prefix);
+                                }
+                                let mut push = prefs.iter().all(|x| x.merge_push);
+                                if ui
+                                    .checkbox(&mut push, "Push")
+                                    .on_hover_text("Push the branch after the merge (it's brought up to date with its remote first)")
+                                    .changed()
+                                {
+                                    for r in &used {
+                                        let mut x = self.cfg.prefs(r);
+                                        x.merge_push = push;
+                                        self.cfg.set_prefs(x);
+                                    }
                                 }
                             }
-                        });
+                            Then::Pr => {
+                                for r in &used {
+                                    let prefix = several.then(|| repo_name(r));
+                                    self.branch_picker(ui, r, Pick::Pr, prefix);
+                                }
+                                let mut draft = prefs.iter().all(|x| x.draft);
+                                if ui
+                                    .checkbox(&mut draft, "Draft")
+                                    .on_hover_text("Off: the pull request is ready for review (for testers)")
+                                    .changed()
+                                {
+                                    for r in &used {
+                                        let mut x = self.cfg.prefs(r);
+                                        x.draft = draft;
+                                        self.cfg.set_prefs(x);
+                                    }
+                                }
+                                let same = used.iter().any(|r| {
+                                    let (start, base, _) = self.shown_branches(r);
+                                    self.cfg.prefs(r).direct && self.local_name(r, &start) == base
+                                });
+                                if same {
+                                    ui.label(
+                                        RichText::new("pick another branch for the pull request than the one it works on")
+                                            .small()
+                                            .color(p.orange),
+                                    );
+                                }
+                            }
+                        }
                     });
                 }
                 ui.add_space(6.0);
@@ -1555,18 +1636,24 @@ impl ClickUp {
         });
     }
 
-    /// "[develop ▾]": the branch chats start from (`pr` = false) or the pull request goes into,
-    /// for one project (remembered per project; `prefix` = its name when several are ticked).
+    /// "[develop ▾]": the branch chats start from (or work right on), the one the pull request
+    /// goes into or the one the work is merged into, for one project (remembered per project;
+    /// `prefix` = its name when several are ticked).
     fn branch_picker(
         &mut self,
         ui: &mut egui::Ui,
         repo: &std::path::Path,
-        pr: bool,
+        which: Pick,
         prefix: Option<String>,
     ) {
         let p = pal(ui);
-        let (start, base) = self.shown_branches(repo);
-        let current = if pr { base } else { start };
+        let (start, base, into) = self.shown_branches(repo);
+        let pr = which != Pick::Start;
+        let current = match which {
+            Pick::Start => start,
+            Pick::Pr => base,
+            Pick::Merge => into,
+        };
         let loaded = self.branches.get(repo).and_then(|(_, l)| l.done()).cloned();
         let choices: Vec<String> = match &loaded {
             Some(b) if pr => b.pr_choices(),
@@ -1582,7 +1669,7 @@ impl ClickUp {
             (true, _) if pr => "the chat's branch".into(),
             (true, _) => "current branch".into(),
         };
-        let salt = ("cu_branch", pr, repo.display().to_string());
+        let salt = ("cu_branch", which, repo.display().to_string());
         let mut picked: Option<String> = None;
         egui::ComboBox::from_id_salt(salt)
             .selected_text(text)
@@ -1603,17 +1690,17 @@ impl ClickUp {
                 }
             })
             .response
-            .on_hover_text(if pr {
-                "The branch the pull request goes into (remembered for this project)"
-            } else {
-                "The branch the agent's copy starts from (remembered for this project)"
+            .on_hover_text(match which {
+                Pick::Start => "The branch the agent's copy starts from (remembered for this project)",
+                Pick::Pr => "The branch the pull request goes into (remembered for this project)",
+                Pick::Merge => "The branch the work is merged into when it's done (remembered for this project)",
             });
         if let Some(c) = picked {
             let mut x = self.cfg.prefs(repo);
-            if pr {
-                x.pr_base = c;
-            } else {
-                x.start = c;
+            match which {
+                Pick::Start => x.start = c,
+                Pick::Pr => x.pr_base = c,
+                Pick::Merge => x.merge_into = c,
             }
             self.cfg.set_prefs(x);
         }
@@ -2497,7 +2584,7 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
                 c.selected = Some(first.id.clone());
             }
         }
-        "start" => {
+        "start" | "startmerge" => {
             c.ticked = vec!["86c1a2b3e".into(), "86c1a2b3d".into(), "86c1a2b3f".into()];
             // Sprint 12 → the first project; Bugs isn't mapped yet: FoxLayers asks
             if let Some((path, _)) = repos.first() {
@@ -2508,10 +2595,20 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
                     space: "Engineering".into(),
                     repo: path.clone(),
                 });
-                // a pull request into develop when it's done, ready for the testers
+                // a pull request into develop when it's done, ready for the testers — or
+                // (`startmerge`) right on feature/core, merged into develop and pushed
+                let merge = arg == "startmerge";
                 c.cfg.set_prefs(ProjectPrefs {
                     repo: path.clone(),
-                    pr: true,
+                    pr: !merge,
+                    direct: merge,
+                    start: if merge {
+                        "feature/core".into()
+                    } else {
+                        String::new()
+                    },
+                    merge,
+                    merge_push: merge,
                     ..Default::default()
                 });
             }
@@ -2550,4 +2647,53 @@ pub(super) fn demo(c: &mut ClickUp, arg: &str, repos: &[(PathBuf, String)]) {
             }
         }
     }
+}
+
+/// Which branch a start-bar picker sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Pick {
+    Start,
+    Pr,
+    Merge,
+}
+
+/// The start bar's "Then:" — what happens once the agent is done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Then {
+    Leave,
+    Merge,
+    Pr,
+}
+
+impl Then {
+    fn label(self) -> &'static str {
+        match self {
+            Then::Leave => "Leave it for review",
+            Then::Merge => "Merge into",
+            Then::Pr => "Open a pull request into",
+        }
+    }
+
+    fn help(self, one_by_one: bool) -> &'static str {
+        match self {
+            Then::Leave => "Nothing more: you review it and merge it (with Work right on, its commits are already on that branch)",
+            Then::Merge if one_by_one => "After the last task went well: merge the work into the branch you pick — where it's checked out, else in a throw-away copy; a conflict is undone and you're told",
+            Then::Merge => "When the agent is done: merge its work into the branch you pick — where it's checked out, else in a throw-away copy; a conflict is undone and you're told",
+            Then::Pr if one_by_one => "One by one: one pull request after the last task went well · side by side: one per chat. The done status and the comment wait for it.",
+            Then::Pr => "When the agent is done: commit, push and open a pull request. The done status and the comment wait for it.",
+        }
+    }
+}
+
+/// A combo box wide enough for its text.
+fn combo_w(ui: &egui::Ui, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_string(),
+            egui::FontId::proportional(13.0),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size()
+        .x
+        + 30.0
 }

@@ -931,6 +931,268 @@ pub fn run_git_ext(
     }
 }
 
+fn git_at(dir: &Path, args: &[&str], stdin: Option<&[u8]>) -> CmdOutput {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    run_git(dir, &args, stdin)
+}
+
+/// `Op::AgentFinish`: see there.
+fn agent_finish(
+    dir: &Path,
+    worktree: &str,
+    branch: &str,
+    message: &str,
+    land: Option<&str>,
+    merge: Option<&str>,
+    push: bool,
+) -> CmdOutput {
+    let mut log: Vec<String> = Vec::new();
+    let fail = |mut log: Vec<String>, e: String| {
+        log.push(e);
+        CmdOutput {
+            ok: false,
+            text: log.join("\n"),
+        }
+    };
+    // what the agent left uncommitted
+    if !worktree.is_empty() {
+        let wt = Path::new(worktree);
+        let st = git_at(wt, &["status", "--porcelain"], None);
+        if st.ok && !st.text.trim().is_empty() {
+            let add = git_at(wt, &["add", "-A"], None);
+            if !add.ok {
+                return fail(log, add.text);
+            }
+            let c = git_at(wt, &["commit", "-q", "-F", "-"], Some(message.as_bytes()));
+            if !c.ok {
+                return fail(log, c.text);
+            }
+            log.push("Committed the agent's last changes.".into());
+        }
+    }
+    let mut src = branch.to_string();
+    let mut moved = false;
+    for (target, ff) in [(land, true), (merge, false)] {
+        let Some(target) = target.map(str::trim).filter(|t| !t.is_empty() && *t != src) else {
+            continue;
+        };
+        match merge_into(dir, &src, target, ff, push) {
+            Ok(line) => log.push(line),
+            Err(e) => return fail(log, e),
+        }
+        if push {
+            match push_branch(dir, target) {
+                Ok(line) => log.push(line),
+                Err(e) => return fail(log, e),
+            }
+        }
+        src = target.to_string();
+        moved = true;
+    }
+    if push && !moved {
+        match push_branch(dir, &src) {
+            Ok(line) => log.push(line),
+            Err(e) => return fail(log, e),
+        }
+    }
+    CmdOutput {
+        ok: true,
+        text: log.join("\n"),
+    }
+}
+
+/// Whether the local branch `target` has every commit of the local branch `branch` (libgit2).
+pub fn branch_contains(repo: &Path, target: &str, branch: &str) -> bool {
+    let Ok(r) = git2::Repository::open(repo) else {
+        return false;
+    };
+    let id = |name: &str| r.refname_to_id(&format!("refs/heads/{name}")).ok();
+    match (id(target), id(branch)) {
+        (Some(t), Some(b)) => t == b || r.graph_descendant_of(t, b).unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// Where a local branch is checked out (main folder or a linked worktree), if anywhere.
+fn checked_out_at(dir: &Path, branch: &str) -> Option<PathBuf> {
+    let out = git_at(dir, &["worktree", "list", "--porcelain"], None);
+    if !out.ok {
+        return None;
+    }
+    let want = format!("branch refs/heads/{branch}");
+    let mut path = None;
+    for line in out.text.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            path = Some(PathBuf::from(p));
+        } else if line == want {
+            return path;
+        }
+    }
+    None
+}
+
+/// Merge `src` into the local branch `target` (made from `<remote>/<target>` when there's
+/// only that). `ff`: a fast-forward when `target` hasn't moved since (the commits look made
+/// right on it). `sync`: fetch first and catch `target` up with its upstream when it's only
+/// behind (so the push after is a fast-forward). A failed merge is undone.
+fn merge_into(dir: &Path, src: &str, target: &str, ff: bool, sync: bool) -> Result<String> {
+    let local = format!("refs/heads/{target}");
+    if !git_at(dir, &["rev-parse", "--verify", "-q", &local], None).ok {
+        let pattern = format!("refs/remotes/*/{target}");
+        let r = git_at(
+            dir,
+            &["for-each-ref", "--format=%(refname:short)", &pattern],
+            None,
+        );
+        let Some(remote_ref) = r.text.lines().next().filter(|l| r.ok && !l.is_empty()) else {
+            return Err(format!("There's no branch {target} to merge into."));
+        };
+        let b = git_at(dir, &["branch", "-q", "--track", target, remote_ref], None);
+        if !b.ok {
+            return Err(b.text);
+        }
+    }
+    let (place, temp) = match checked_out_at(dir, target) {
+        Some(p) => (p, None),
+        None => {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0);
+            let tmp =
+                std::env::temp_dir().join(format!("foxgit-merge-{}-{nanos}", std::process::id()));
+            let tmp_s = tmp.display().to_string();
+            // LFS files stay pointers in the throw-away copy (nothing is downloaded)
+            let lfs = !git_at(dir, &["config", "--get", "filter.lfs.process"], None)
+                .text
+                .trim()
+                .is_empty();
+            let mut args = Vec::new();
+            if lfs {
+                args.extend([
+                    "-c",
+                    "filter.lfs.smudge=git-lfs smudge --skip -- %f",
+                    "-c",
+                    "filter.lfs.process=git-lfs filter-process --skip",
+                ]);
+            }
+            args.extend(["worktree", "add", "-q", &tmp_s, target]);
+            let add = git_at(dir, &args, None);
+            if !add.ok {
+                return Err(add.text);
+            }
+            (tmp.clone(), Some(tmp))
+        }
+    };
+    let result = (|| {
+        if sync {
+            let up = git_at(&place, &["rev-parse", "--abbrev-ref", "@{upstream}"], None);
+            if up.ok {
+                let remote = git_at(
+                    &place,
+                    &["config", "--get", &format!("branch.{target}.remote")],
+                    None,
+                );
+                let remote = remote.text.trim();
+                if !remote.is_empty() && remote != "." {
+                    let f = git_at(&place, &["fetch", "-q", remote], None);
+                    if !f.ok {
+                        return Err(format!("Couldn't fetch {remote}:\n{}", f.text));
+                    }
+                }
+                let lr = git_at(
+                    &place,
+                    &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+                    None,
+                );
+                let mut it = lr.text.split_whitespace().map(|n| n.parse::<u64>().ok());
+                if let (Some(Some(0)), Some(Some(behind))) = (it.next(), it.next()) {
+                    if behind > 0 {
+                        let m = git_at(&place, &["merge", "-q", "--ff-only", "@{upstream}"], None);
+                        if !m.ok {
+                            return Err(format!(
+                                "Couldn't bring {target} up to date with {}:\n{}",
+                                up.text.trim(),
+                                m.text
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let fast = ff && git_at(&place, &["merge-base", "--is-ancestor", "HEAD", src], None).ok;
+        let m = if fast {
+            git_at(&place, &["merge", "-q", "--ff-only", src], None)
+        } else {
+            let msg = format!("Merge {src} into {target}");
+            git_at(&place, &["merge", "-q", "--no-ff", "-m", &msg, src], None)
+        };
+        if !m.ok {
+            // undo only a merge that started (a refused one changed nothing)
+            if git_at(&place, &["rev-parse", "-q", "--verify", "MERGE_HEAD"], None).ok {
+                let _ = git_at(&place, &["merge", "--abort"], None);
+            }
+            return Err(format!(
+                "Couldn't merge {src} into {target} — the merge was undone:\n{}",
+                m.text
+            ));
+        }
+        Ok(if fast {
+            format!("Put {src}'s commits on {target}.")
+        } else {
+            format!("Merged {src} into {target}.")
+        })
+    })();
+    if let Some(tmp) = temp {
+        let tmp_s = tmp.display().to_string();
+        let _ = git_at(dir, &["worktree", "remove", "--force", &tmp_s], None);
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = git_at(dir, &["worktree", "prune"], None);
+    }
+    result
+}
+
+/// Push a local branch to its upstream, else (no upstream yet) to `origin` / the only remote
+/// with `-u`.
+fn push_branch(dir: &Path, branch: &str) -> Result<String> {
+    let cfg = |key: &str| {
+        git_at(
+            dir,
+            &["config", "--get", &format!("branch.{branch}.{key}")],
+            None,
+        )
+        .text
+        .trim()
+        .to_string()
+    };
+    let (remote, merge) = (cfg("remote"), cfg("merge"));
+    let (out, remote) = if !remote.is_empty() && remote != "." && !merge.is_empty() {
+        let spec = format!("refs/heads/{branch}:{merge}");
+        (git_at(dir, &["push", "-q", &remote, &spec], None), remote)
+    } else {
+        let list = git_at(dir, &["remote"], None).text;
+        let names: Vec<&str> = list
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        let Some(r) = names
+            .iter()
+            .find(|n| **n == "origin")
+            .or(names.first())
+            .map(|r| r.to_string())
+        else {
+            return Err(format!("There's no remote to push {branch} to."));
+        };
+        (git_at(dir, &["push", "-q", "-u", &r, branch], None), r)
+    };
+    if out.ok {
+        Ok(format!("Pushed {branch} to {remote}."))
+    } else {
+        Err(format!("Couldn't push {branch} to {remote}:\n{}", out.text))
+    }
+}
+
 /// A write operation, executed on a background thread.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
@@ -1026,6 +1288,19 @@ pub enum Op {
         message: String,
         commit_first: bool,
         squash: bool,
+    },
+    /// The finish a chat was started with (ClickUp's start bar): commit what's uncommitted in
+    /// the agent's worktree, put its branch onto `land` ("work right on [branch]" —
+    /// fast-forward when it can) and / or merge it (or `land`) into `merge`, each wherever
+    /// that branch is checked out, else in a throw-away worktree; push what changed when
+    /// `push`. A conflict undoes that merge and stops — nothing is left half-merged.
+    AgentFinish {
+        worktree: String,
+        branch: String,
+        message: String,
+        land: Option<String>,
+        merge: Option<String>,
+        push: bool,
     },
     /// Commit what's uncommitted in an agent's worktree, then push its branch with upstream.
     AgentPush {
@@ -1246,6 +1521,17 @@ impl Op {
             Op::AgentMerge { branch, squash, .. } => {
                 format!("{} {branch}", if *squash { "Squash" } else { "Merge" })
             }
+            Op::AgentFinish {
+                branch,
+                land,
+                merge,
+                ..
+            } => match (land, merge) {
+                (Some(l), Some(m)) if l != m => format!("Put {branch} on {l}, merge into {m}"),
+                (Some(l), _) => format!("Put {branch} on {l}"),
+                (None, Some(m)) => format!("Merge {branch} into {m}"),
+                (None, None) => format!("Push {branch}"),
+            },
             Op::AgentCleanup { branch, .. } => format!("Discard {branch}"),
             Op::AgentPush {
                 branch,
@@ -1326,6 +1612,24 @@ impl Op {
 
         let steps: Vec<(Vec<String>, Option<Vec<u8>>)> = match self {
             Op::Wc(w) => return w.run(dir),
+            Op::AgentFinish {
+                worktree,
+                branch,
+                message,
+                land,
+                merge,
+                push,
+            } => {
+                return agent_finish(
+                    dir,
+                    worktree,
+                    branch,
+                    message,
+                    land.as_deref(),
+                    merge.as_deref(),
+                    *push,
+                )
+            }
             Op::Stage(paths) => vec![(with_paths(&["add", "-A"], paths), None)],
             Op::StageAll => vec![(s(&["add", "-A"]), None)],
             Op::Unstage { paths, unborn } => {
@@ -2541,6 +2845,187 @@ mod tests {
         assert!(git_out(d, &["branch", "--list", "agent/task"])
             .trim()
             .is_empty());
+    }
+
+    /// The agent's worktree on `agent/x` from `start`, with one uncommitted file.
+    fn agent_copy(d: &Path, start: &str, file: &str, text: &str) -> (tempfile::TempDir, String) {
+        let wt_dir = tempfile::tempdir().unwrap();
+        let wt = wt_dir.path().join("task").display().to_string();
+        git(d, &["worktree", "add", "-q", "-b", "agent/x", &wt, start]);
+        fs::write(Path::new(&wt).join(file), text).unwrap();
+        (wt_dir, wt)
+    }
+
+    fn worktree_count(d: &Path) -> usize {
+        git_out(d, &["worktree", "list", "--porcelain"])
+            .lines()
+            .filter(|l| l.starts_with("worktree "))
+            .count()
+    }
+
+    #[test]
+    fn agent_finish_lands_on_a_branch_then_merges_it_on() {
+        let t = setup();
+        let d = t.path();
+        git(d, &["branch", "develop"]);
+        git(d, &["branch", "release"]);
+        let (_keep, wt) = agent_copy(d, "develop", "agent.txt", "from the agent\n");
+        let op = Op::AgentFinish {
+            worktree: wt.clone(),
+            branch: "agent/x".into(),
+            message: "Agent work\n".into(),
+            land: Some("develop".into()),
+            merge: Some("release".into()),
+            push: false,
+        };
+        assert_eq!(op.title(), "Put agent/x on develop, merge into release");
+        let out = op.run(d);
+        assert!(out.ok, "{}", out.text);
+        // develop got the agent's commit as is (a fast-forward, no merge commit) …
+        assert_eq!(
+            git_out(d, &["rev-parse", "develop"]),
+            git_out(d, &["rev-parse", "agent/x"])
+        );
+        assert_eq!(
+            git_out(d, &["log", "-1", "--format=%s", "develop"]),
+            "Agent work"
+        );
+        // … and release a merge of develop
+        assert_eq!(
+            git_out(d, &["log", "-1", "--format=%s", "release"]),
+            "Merge develop into release"
+        );
+        assert_eq!(git_out(d, &["show", "release:agent.txt"]), "from the agent");
+        // neither is checked out: merged in a throw-away worktree that's gone again, and the
+        // main folder didn't move
+        assert_eq!(worktree_count(d), 2);
+        assert!(branch_contains(d, "release", "agent/x"));
+        assert!(!branch_contains(d, "main", "agent/x"));
+        assert_eq!(git_out(d, &["branch", "--show-current"]), "main");
+        assert!(!d.join("agent.txt").exists());
+    }
+
+    #[test]
+    fn agent_finish_merges_where_the_branch_is_checked_out() {
+        let t = setup();
+        let d = t.path();
+        let (_keep, wt) = agent_copy(d, "main", "agent.txt", "work\n");
+        // main moved on meanwhile: no fast-forward, a merge commit
+        fs::write(d.join("c.txt"), "mine\n").unwrap();
+        git(d, &["add", "c.txt"]);
+        git(d, &["commit", "-q", "-m", "mine"]);
+        // the user's uncommitted edit of another file stays
+        fs::write(d.join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+        let out = Op::AgentFinish {
+            worktree: wt,
+            branch: "agent/x".into(),
+            message: "Agent work\n".into(),
+            land: Some("main".into()),
+            merge: None,
+            push: false,
+        }
+        .run(d);
+        assert!(out.ok, "{}", out.text);
+        assert_eq!(fs::read_to_string(d.join("agent.txt")).unwrap(), "work\n");
+        assert_eq!(
+            git_out(d, &["log", "-1", "--format=%s"]),
+            "Merge agent/x into main"
+        );
+        assert!(fs::read_to_string(d.join("a.txt"))
+            .unwrap()
+            .ends_with("four\n"));
+        assert_eq!(worktree_count(d), 2);
+    }
+
+    #[test]
+    fn agent_finish_undoes_a_conflicting_merge() {
+        let t = setup();
+        let d = t.path();
+        git(d, &["branch", "develop"]);
+        let (_keep, wt) = agent_copy(d, "develop", "a.txt", "agent\n");
+        // develop changes the same line elsewhere
+        let other = tempfile::tempdir().unwrap();
+        let o = other.path().join("o").display().to_string();
+        git(d, &["worktree", "add", "-q", &o, "develop"]);
+        fs::write(Path::new(&o).join("a.txt"), "someone else\n").unwrap();
+        git(Path::new(&o), &["commit", "-q", "-am", "theirs"]);
+        let before = git_out(d, &["rev-parse", "develop"]);
+        let out = Op::AgentFinish {
+            worktree: wt,
+            branch: "agent/x".into(),
+            message: "Agent work\n".into(),
+            land: None,
+            merge: Some("develop".into()),
+            push: false,
+        }
+        .run(d);
+        assert!(!out.ok);
+        assert!(out.text.contains("the merge was undone"), "{}", out.text);
+        assert_eq!(git_out(d, &["rev-parse", "develop"]), before);
+        // the worktree where develop is checked out is clean again
+        assert!(git_out(Path::new(&o), &["status", "--porcelain"]).is_empty());
+        assert!(!Path::new(&o).join(".git").join("MERGE_HEAD").exists());
+        // a branch that doesn't exist
+        let out = Op::AgentFinish {
+            worktree: String::new(),
+            branch: "agent/x".into(),
+            message: String::new(),
+            land: Some("nope".into()),
+            merge: None,
+            push: false,
+        }
+        .run(d);
+        assert!(
+            !out.ok && out.text.contains("no branch nope"),
+            "{}",
+            out.text
+        );
+    }
+
+    #[test]
+    fn agent_finish_pushes_and_catches_up_with_the_remote() {
+        let t = setup();
+        let d = t.path();
+        let bare = tempfile::tempdir().unwrap();
+        git(bare.path(), &["init", "-q", "--bare"]);
+        let url = bare.path().display().to_string();
+        git(d, &["remote", "add", "origin", &url]);
+        git(d, &["branch", "develop"]);
+        git(d, &["push", "-q", "-u", "origin", "develop"]);
+        // someone else pushes to develop; our develop is behind
+        let them = tempfile::tempdir().unwrap();
+        let th = them.path().join("c");
+        git(them.path(), &["clone", "-q", "-b", "develop", &url, "c"]);
+        git(&th, &["config", "user.name", "Them"]);
+        git(&th, &["config", "user.email", "them@example.com"]);
+        fs::write(th.join("theirs.txt"), "x\n").unwrap();
+        git(&th, &["add", "."]);
+        git(&th, &["commit", "-q", "-m", "theirs"]);
+        git(&th, &["push", "-q"]);
+        git(d, &["branch", "-D", "develop"]);
+        // only origin/develop is left locally: the branch is made from it
+        let (_keep, wt) = agent_copy(d, "origin/develop", "agent.txt", "work\n");
+        let out = Op::AgentFinish {
+            worktree: wt,
+            branch: "agent/x".into(),
+            message: "Agent work\n".into(),
+            land: None,
+            merge: Some("develop".into()),
+            push: true,
+        }
+        .run(d);
+        assert!(out.ok, "{}", out.text);
+        assert!(
+            out.text.contains("Pushed develop to origin"),
+            "{}",
+            out.text
+        );
+        let remote_log = git_out(bare.path(), &["log", "--format=%s", "develop"]);
+        assert!(
+            remote_log.starts_with("Merge agent/x into develop"),
+            "{remote_log}"
+        );
+        assert!(remote_log.contains("theirs"), "{remote_log}");
     }
 
     #[test]

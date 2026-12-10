@@ -319,11 +319,19 @@ pub struct ProjectPrefs {
     pub repo: PathBuf,
     /// The branch chats start from ("" = `Branches::start_default`).
     pub start: String,
+    /// "Work right on [start]" instead of a new `cu/…` branch: the agent still works in its
+    /// own copy, and its commits go onto `start` when it's done.
+    pub direct: bool,
     /// Open a pull request when the chat is done.
     pub pr: bool,
     /// Its base ("" = `Branches::pr_default`).
     pub pr_base: String,
     pub draft: bool,
+    /// Merge into a branch when the chat is done (not with `pr`): which one ("" =
+    /// `Branches::pr_default`), and push it after.
+    pub merge: bool,
+    pub merge_into: String,
+    pub merge_push: bool,
     /// The agent and model this project's chats start with (None = the last one used).
     pub agent: Option<AgentKind>,
     pub model: Option<String>,
@@ -1366,7 +1374,19 @@ pub enum Event {
         tasks: Vec<Prepared>,
         /// Open a pull request when done (one by one: after the last step; else per chat).
         pr: Option<work::PrChoice>,
+        /// "Work right on [base]": the commits go onto `base` when done.
+        direct: bool,
+        /// Merge into a branch when done (never with `pr`).
+        merge: Option<work::MergeChoice>,
     },
+}
+
+/// What the start bar says for a project's chats (`ClickUp::branch_choices`).
+struct Finish {
+    start: String,
+    direct: bool,
+    pr: Option<work::PrChoice>,
+    merge: Option<work::MergeChoice>,
 }
 
 /// An agent chat that has a task (`Agents::clickup_activity`): what the task's row shows.
@@ -2205,19 +2225,45 @@ impl ClickUp {
 
     /// A project's start-from branch and pull request as the start bar shows them: the
     /// remembered choices while those branches still exist, else the defaults (develop …).
-    fn branch_choices(&self, repo: &std::path::Path) -> (String, Option<work::PrChoice>) {
+    fn branch_choices(&self, repo: &std::path::Path) -> Finish {
         let prefs = self.cfg.prefs(repo);
-        let (start, base) = self.shown_branches(repo);
-        let pr = prefs.pr.then_some(work::PrChoice {
+        let (start, base, into) = self.shown_branches(repo);
+        // a pull request from the branch it works on into that same branch makes no sense
+        let same = prefs.direct && self.local_name(repo, &start) == base;
+        let pr = (prefs.pr && !same).then_some(work::PrChoice {
             base,
             draft: prefs.draft,
         });
-        (start, pr)
+        let merge = (prefs.merge && !prefs.pr).then_some(work::MergeChoice {
+            into,
+            push: prefs.merge_push,
+        });
+        Finish {
+            start,
+            direct: prefs.direct,
+            pr,
+            merge,
+        }
+    }
+
+    /// A branch as the local one: `origin/x` → `x` when there's no local `origin/x`.
+    fn local_name(&self, repo: &std::path::Path, branch: &str) -> String {
+        match self.branches.get(repo).and_then(|(_, l)| l.done()) {
+            Some(b)
+                if !b.local.iter().any(|l| l == branch) && b.remote.iter().any(|r| r == branch) =>
+            {
+                branch
+                    .split_once('/')
+                    .map_or(branch, |(_, rest)| rest)
+                    .to_string()
+            }
+            _ => branch.to_string(),
+        }
     }
 
     /// (start from, pull request into) for a project — "" while its branches aren't read and
     /// nothing is remembered.
-    fn shown_branches(&self, repo: &std::path::Path) -> (String, String) {
+    fn shown_branches(&self, repo: &std::path::Path) -> (String, String, String) {
         let prefs = self.cfg.prefs(repo);
         let b = self.branches.get(repo).and_then(|(_, l)| l.done());
         let start = work::chosen(
@@ -2230,7 +2276,12 @@ impl ClickUp {
             b.map(|b| b.pr_choices()).as_deref(),
             b.and_then(|b| b.pr_default()),
         );
-        (start, base)
+        let into = work::chosen(
+            &prefs.merge_into,
+            b.map(|b| b.pr_choices()).as_deref(),
+            b.and_then(|b| b.pr_default()),
+        );
+        (start, base, into)
     }
 
     /// Everything is read: build the prompts / links and hand them to the app.
@@ -2274,15 +2325,17 @@ impl ClickUp {
             )];
         }
         for (repo, tasks) in by_repo {
-            let (base, pr_choice) = self.branch_choices(&repo);
+            let f = self.branch_choices(&repo);
             self.events.push(Event::Start {
                 repo,
-                base,
+                base: f.start,
                 kind: pr.kind,
                 model: pr.model.clone(),
                 one_by_one: pr.one_by_one,
                 tasks,
-                pr: pr_choice,
+                pr: f.pr,
+                direct: f.direct,
+                merge: f.merge,
             });
         }
         self.ticked.clear();

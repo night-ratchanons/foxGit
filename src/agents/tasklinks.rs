@@ -11,8 +11,8 @@
 //! workbench (`workbench/header.rs`).
 
 use super::{AgentKind, Agents, Line, NewTask, Role, StartMode, Task};
-use crate::clickup::work::PrChoice;
 use crate::clickup::work::{self, LinkState};
+use crate::clickup::work::{MergeChoice, PrChoice};
 use crate::clickup::{ChatEvent, ChatState, InChat, Link, Prepared};
 use std::path::{Path, PathBuf};
 
@@ -30,6 +30,11 @@ pub struct LinkedStart {
     /// Open a pull request when done: one by one after the last step went well, side by side
     /// per chat (Auto PR with this base / draft flag).
     pub pr: Option<PrChoice>,
+    /// "Work right on [branch]": the chats start from it and their commits go onto it when
+    /// they're done (a pull request is then opened from it).
+    pub land: Option<String>,
+    /// "Merge into [branch]" when done (not with `pr`).
+    pub merge: Option<MergeChoice>,
 }
 
 impl Agents {
@@ -72,7 +77,7 @@ impl Agents {
             );
             let id = self.create(new(&first.prompt), s.exe.clone());
             if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
-                set_pr(t, s.pr.as_ref());
+                set_finish(t, &s);
                 t.title = work::batch_title(&refs);
                 if s.tasks.len() > 1 {
                     let st = &mut t.x.steps;
@@ -91,7 +96,7 @@ impl Agents {
                 );
                 let id = self.create(new(&p.prompt), s.exe.clone());
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
-                    set_pr(t, s.pr.as_ref());
+                    set_finish(t, &s);
                     t.title = work::batch_title(&[&p.link]);
                 }
                 ids.push(id);
@@ -122,7 +127,7 @@ impl Agents {
         for t in self
             .tasks
             .iter_mut()
-            .filter(|t| t.repo == repo && t.branch == head)
+            .filter(|t| t.repo == repo && (t.branch == head || t.x.land.as_deref() == Some(head)))
         {
             t.x.pr_opened = true;
             pr_opened(t, url, &mut out);
@@ -136,13 +141,18 @@ impl Agents {
     }
 }
 
-/// Auto PR for a chat started from the ClickUp start bar: into the picked branch ("" = the
-/// chat's base), draft or ready for review.
-fn set_pr(t: &mut Task, pr: Option<&PrChoice>) {
-    if let Some(pr) = pr {
+/// What a chat started from the ClickUp start bar does when it's done: work right on a
+/// branch (`land`), then Auto PR into the picked branch ("" = the chat's base; draft or ready
+/// for review) or a merge into one (pushed or not).
+fn set_finish(t: &mut Task, s: &LinkedStart) {
+    t.x.land = s.land.clone().filter(|b| !b.trim().is_empty());
+    if let Some(pr) = &s.pr {
         t.x.auto_pr = true;
         t.x.pr_base = Some(pr.base.trim().to_string()).filter(|b| !b.is_empty());
         t.x.pr_ready = !pr.draft;
+    } else if let Some(m) = &s.merge {
+        t.x.merge_into = Some(m.into.trim().to_string()).filter(|b| !b.is_empty());
+        t.x.merge_push = m.push;
     }
 }
 
@@ -692,6 +702,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
             one_by_one: true,
             tasks,
             pr: None,
+            land: None,
+            merge: None,
         });
         assert_eq!(ids.len(), 1, "one chat");
         let id = ids[0];
@@ -846,6 +858,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
                 base: "develop".into(),
                 draft: false,
             }),
+            land: None,
+            merge: None,
         });
         let id = ids[0];
         // what happened, in order: the chat's reports and what it asked the app to do
@@ -963,6 +977,121 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
         .run(&r);
     }
 
+    /// "Work right on main", "Merge into release" + Push: one finish after the last step,
+    /// which puts the commits on main (a fast-forward) and merges main into release; the chat
+    /// is then merged, and its choice survives a restart.
+    #[test]
+    #[cfg(unix)]
+    fn one_by_one_on_a_branch_lands_then_merges_once() {
+        use crate::clickup::work::{prepare, WriteOpts};
+        let mut f = fake();
+        let r = f.repo.path().to_path_buf();
+        let opts = WriteOpts {
+            move_status: false,
+            tick: true,
+            comment: true,
+            pr: false,
+        };
+        let tasks = vec![
+            prepare(&detail("t1", "DEV-1", "One", "c1", &[]), None, None, opts),
+            prepare(&detail("t2", "DEV-2", "Two", "c2", &[]), None, None, opts),
+        ];
+        let run = |args: &[&str]| {
+            let a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            crate::git::run_git(&r, &a, None)
+        };
+        assert!(run(&["branch", "release"]).ok);
+        let ids = f.agents.start_linked(LinkedStart {
+            repo: r.clone(),
+            repo_name: "demo".into(),
+            base: "main".into(),
+            kind: AgentKind::Claude,
+            exe: f.exe.clone(),
+            model: String::new(),
+            one_by_one: true,
+            tasks,
+            pr: None,
+            land: Some("main".into()),
+            merge: Some(MergeChoice {
+                into: "release".into(),
+                push: false,
+            }),
+        });
+        let id = ids[0];
+        let mut actions = Vec::new();
+        let mut seq = Vec::new();
+        run_steps(&mut f.agents, id, |a| {
+            for e in a.take_link_events() {
+                seq.push(report(&e));
+            }
+            for act in a.take_actions() {
+                seq.push("finish".into());
+                actions.push(act);
+            }
+        });
+        assert_eq!(
+            seq,
+            [
+                "started t1",
+                "finished t1",
+                "started t2",
+                "finished t2",
+                "finish"
+            ]
+        );
+        let [super::super::TaskAction::Finish {
+            task,
+            worktree,
+            branch,
+            message,
+            land,
+            merge,
+            push,
+            ..
+        }] = actions.as_slice()
+        else {
+            panic!("one finish: {}", actions.len());
+        };
+        assert_eq!(*task, id);
+        assert_eq!(land.as_deref(), Some("main"));
+        assert_eq!(merge.as_deref(), Some("release"));
+        assert!(!push);
+        // what the app runs for it
+        let out = crate::git::Op::AgentFinish {
+            worktree: worktree.display().to_string(),
+            branch: branch.clone(),
+            message: message.clone(),
+            land: land.clone(),
+            merge: merge.clone(),
+            push: *push,
+        }
+        .run(&r);
+        assert!(out.ok, "{}", out.text);
+        assert_eq!(
+            run(&["rev-parse", "main"]).text,
+            run(&["rev-parse", branch]).text,
+            "main has the agent's commits as they are"
+        );
+        assert!(crate::git::branch_contains(&r, "release", branch));
+        f.agents.mark_finished(id, Some("release"), true, &out.text);
+        let t = f.agents.tasks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(t.status, super::super::Status::Merged);
+        // saved and loaded again: done once, never again
+        let saved = f.agents.saved();
+        let back: Vec<super::super::SavedTask> =
+            serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+        assert_eq!(back[0].land.as_deref(), Some("main"));
+        assert_eq!(back[0].merge_into.as_deref(), Some("release"));
+        assert!(back[0].finish_started);
+        let wt = worktree.display().to_string();
+        let _ = crate::git::Op::AgentCleanup {
+            worktree: wt,
+            branch: branch.clone(),
+            delete_branch: true,
+        }
+        .run(&r);
+    }
+
     /// A step that fails pauses the rest: its task never moves to the done status, and no pull
     /// request is opened (one by one opens it only after the last step went well).
     #[test]
@@ -1003,6 +1132,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
                 base: "develop".into(),
                 draft: true,
             }),
+            land: None,
+            merge: None,
         });
         let id = ids[0];
         let mut seq: Vec<String> = Vec::new();
