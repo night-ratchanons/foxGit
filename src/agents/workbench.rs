@@ -29,6 +29,29 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
+/// The chat's reading column: the conversation and the message box are at most this wide,
+/// centred (long lines across a wide window are hard to read).
+pub(super) const COLUMN: f32 = 860.0;
+
+/// Draw `add` in the reading column, centred in what's left.
+pub(super) fn column<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let avail = ui.available_width();
+    let w = avail.min(COLUMN);
+    let pad = ((avail - w) / 2.0).max(0.0).floor();
+    let spacing = ui.spacing().item_spacing;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(pad);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = spacing;
+            ui.set_width(w);
+            add(ui)
+        })
+        .inner
+    })
+    .inner
+}
+
 /// Below this width the inspector hides by itself (a button in the header brings it back).
 const NARROW: f32 = 760.0;
 

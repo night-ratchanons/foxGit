@@ -30,8 +30,9 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
                 .auto_shrink(false)
                 .show_viewport(ui, |ui, viewport| {
                     ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 10.0;
-                    log_rows(ui, t, cx, lk, viewport);
+                    ui.spacing_mut().item_spacing.y = 14.0;
+                    // a reading column, centred however wide the window is
+                    super::column(ui, |ui| log_rows(ui, t, cx, lk, viewport));
                 });
         });
 }
@@ -122,11 +123,11 @@ fn line(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runni
         Role::You => you(ui, t, cx, lk, i, running),
         Role::Agent => {
             let text = l.text.clone();
-            let max = ui.available_width() * 0.94;
+            let max = ui.available_width();
             let r = ui
                 .scope(|ui| {
                     ui.set_max_width(max);
-                    crate::markdown::show(ui, &text);
+                    crate::markdown::show_with(ui, &text, crate::markdown::Style::CHAT);
                 })
                 .response;
             if ui.rect_contains_pointer(r.rect.expand(4.0)) {
@@ -190,7 +191,7 @@ fn you(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runnin
     let body = body.to_string();
     let avail = ui.available_width();
     let max = (avail * 0.8).max(160.0);
-    let font = FontId::proportional(13.0);
+    let font = FontId::proportional(14.0);
     let tg = ui.painter().layout(body.clone(), font, p.text_strong, max);
     let mg = ui
         .painter()

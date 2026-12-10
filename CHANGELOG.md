@@ -10,6 +10,9 @@ into the GitHub Release notes.
   what your agents are doing (needs you · working · ready for review), each chat with its button
   — Answer, Open, Review —, your plan's usage as bars, and New chat / Open / Settings / Quit. It
   closes when you click elsewhere or press Esc. Right-click the wolf for the menu as before.
+- **Agent chats are easier to read.** The conversation and the message box sit in a centred
+  column (at most ~860 pt) however wide the window is; answers are larger (15 pt) with more line
+  height and more room between paragraphs, headings and lists — Thai reads more comfortably too.
 
 ## [0.4.1] - 2026-12-10
 

@@ -320,9 +320,43 @@ pub fn inline(s: &str) -> Vec<Span> {
     out
 }
 
+/// Type size and spacing of rendered Markdown.
+#[derive(Clone, Copy, Debug)]
+pub struct Style {
+    /// Body text size (headings scale from it).
+    pub body: f32,
+    /// Space between blocks.
+    pub gap: f32,
+    /// Line height, as a multiple of the text size.
+    pub line: f32,
+}
+
+impl Style {
+    /// PR / issue text, previews.
+    pub const DEFAULT: Style = Style {
+        body: 13.5,
+        gap: 6.0,
+        line: 1.35,
+    };
+    /// An agent's answer in a chat: bigger and airier, for reading at length.
+    pub const CHAT: Style = Style {
+        body: 15.0,
+        gap: 11.0,
+        line: 1.55,
+    };
+}
+
 /// One wrapped paragraph with clickable links.
-fn paragraph(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
-    let (job, links) = inline_job(ui, text, size, color, ui.available_width().max(60.0), false);
+fn paragraph(ui: &mut egui::Ui, text: &str, size: f32, color: Color32, line: f32) {
+    let (job, links) = inline_job(
+        ui,
+        text,
+        size,
+        color,
+        ui.available_width().max(60.0),
+        false,
+        line,
+    );
     let galley = ui.painter().layout_job(job);
     let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
     links_at(ui, &resp, rect, &galley, &links);
@@ -332,7 +366,8 @@ fn paragraph(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
 /// Char ranges of the links in a laid-out text, with their URLs.
 type Links = Vec<(usize, usize, String)>;
 
-/// A line of Markdown text as one job wrapping at `wrap` (`strong`: a table header).
+/// A line of Markdown text as one job wrapping at `wrap` (`strong`: a table header; `line` =
+/// line height as a multiple of `size`, 0 = the font's own).
 fn inline_job(
     ui: &egui::Ui,
     text: &str,
@@ -340,6 +375,7 @@ fn inline_job(
     color: Color32,
     wrap: f32,
     strong: bool,
+    line: f32,
 ) -> (LayoutJob, Links) {
     let p = pal(ui);
     let mut job = LayoutJob::default();
@@ -353,6 +389,7 @@ fn inline_job(
         } else {
             Default::default()
         },
+        line_height: (line > 0.0).then_some((size * line).round()),
         ..TextFormat::simple(FontId::proportional(size), color)
     };
     for span in inline(text) {
@@ -491,10 +528,10 @@ fn table(ui: &mut egui::Ui, rows: &[Vec<String>]) {
     for (r, row) in rows.iter().enumerate() {
         for (c, (n, m)) in natural.iter_mut().zip(min.iter_mut()).enumerate() {
             let text = cell(row, c);
-            let (job, _) = inline_job(ui, text, size, p.text, f32::INFINITY, r == 0);
+            let (job, _) = inline_job(ui, text, size, p.text, f32::INFINITY, r == 0, 0.0);
             *n = n.max(ui.painter().layout_job(job).size().x + 1.0);
             for word in text.split_whitespace() {
-                let (job, _) = inline_job(ui, word, size, p.text, f32::INFINITY, r == 0);
+                let (job, _) = inline_job(ui, word, size, p.text, f32::INFINITY, r == 0, 0.0);
                 *m = m.max(ui.painter().layout_job(job).size().x.min(MIN_COL) + 1.0);
             }
         }
@@ -509,8 +546,15 @@ fn table(ui: &mut egui::Ui, rows: &[Vec<String>]) {
             let cells: Vec<(std::sync::Arc<egui::Galley>, Links)> = (0..cols)
                 .map(|c| {
                     let color = if r == 0 { p.text_strong } else { p.text };
-                    let (job, links) =
-                        inline_job(ui, cell(row, c), size, color, widths[c].max(8.0), r == 0);
+                    let (job, links) = inline_job(
+                        ui,
+                        cell(row, c),
+                        size,
+                        color,
+                        widths[c].max(8.0),
+                        r == 0,
+                        1.3,
+                    );
                     (ui.painter().layout_job(job), links)
                 })
                 .collect();
@@ -637,32 +681,58 @@ fn code_job(ui: &egui::Ui, code: &str, lang: &str, p: &theme::Palette) -> Layout
 
 /// Render Markdown into the remaining width.
 pub fn show(ui: &mut egui::Ui, text: &str) {
+    show_with(ui, text, Style::DEFAULT);
+}
+
+/// Render Markdown with this type size and spacing (`Style::CHAT` in agent chats).
+pub fn show_with(ui: &mut egui::Ui, text: &str, st: Style) {
     let p = pal(ui);
     let blocks = parse(text);
     if blocks.is_empty() {
         return;
     }
+    let body = st.body;
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 6.0;
-        for b in &blocks {
+        ui.spacing_mut().item_spacing.y = st.gap;
+        for (k, b) in blocks.iter().enumerate() {
             match b {
                 Block::Heading(level, t) => {
                     let size = match level {
-                        1 => 20.0,
-                        2 => 17.5,
-                        3 => 15.5,
-                        _ => 14.0,
+                        1 => body * 1.45,
+                        2 => body * 1.28,
+                        3 => body * 1.13,
+                        _ => body * 1.03,
                     };
-                    ui.add_space(2.0);
-                    paragraph(ui, t, size, p.text_strong);
+                    // a heading starts a new part: more room above than below
+                    if k > 0 {
+                        ui.add_space(st.gap * 0.6);
+                    }
+                    // semibold, `code` and links still work in it
+                    let (job, links) = inline_job(
+                        ui,
+                        t,
+                        size,
+                        p.text_strong,
+                        ui.available_width().max(60.0),
+                        true,
+                        1.25,
+                    );
+                    let g = ui.painter().layout_job(job);
+                    let (r, resp) = ui.allocate_exact_size(g.size(), Sense::click());
+                    links_at(ui, &resp, r, &g, &links);
+                    ui.painter().galley(r.min, g, p.text_strong);
                     if *level <= 2 {
                         let w = ui.available_width();
                         let (r, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
                         ui.painter().rect_filled(r, 0.0, p.border);
                     }
                 }
-                Block::Para(t) => paragraph(ui, t, 13.5, p.text),
+                Block::Para(t) => paragraph(ui, t, body, p.text, st.line),
                 Block::Item(level, num, task, t) => {
+                    // the items of one list sit closer than paragraphs
+                    if matches!(blocks.get(k.wrapping_sub(1)), Some(Block::Item(..))) {
+                        ui.add_space(-st.gap * 0.45);
+                    }
                     ui.horizontal_top(|ui| {
                         ui.add_space(4.0 + *level as f32 * 18.0);
                         match (task, num) {
@@ -671,13 +741,17 @@ pub fn show(ui: &mut egui::Ui, text: &str) {
                                 ui.add_enabled(false, egui::Checkbox::without_text(&mut d));
                             }
                             (None, Some(n)) => {
-                                ui.label(egui::RichText::new(format!("{n}.")).color(p.subtext));
+                                ui.label(
+                                    egui::RichText::new(format!("{n}."))
+                                        .size(body)
+                                        .color(p.subtext),
+                                );
                             }
                             (None, None) => {
-                                ui.label(egui::RichText::new("•").color(p.subtext));
+                                ui.label(egui::RichText::new("•").size(body).color(p.subtext));
                             }
                         }
-                        ui.vertical(|ui| paragraph(ui, t, 13.5, p.text));
+                        ui.vertical(|ui| paragraph(ui, t, body, p.text, st.line));
                     });
                 }
                 Block::Quote(t) => {
@@ -693,7 +767,7 @@ pub fn show(ui: &mut egui::Ui, text: &str) {
                             let top = ui.cursor().min;
                             ui.vertical(|ui| {
                                 for l in t.lines() {
-                                    paragraph(ui, l, 13.0, p.subtext);
+                                    paragraph(ui, l, body - 0.5, p.subtext, st.line);
                                 }
                             });
                             let bottom = ui.min_rect().bottom();

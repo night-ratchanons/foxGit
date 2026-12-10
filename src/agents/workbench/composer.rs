@@ -48,36 +48,38 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
         }))
         .show_separator_line(false)
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let tray = tray(ui, t, lk);
-            let card = egui::Frame::new()
-                .fill(lk.panel)
-                .stroke(Stroke::new(1.0, lk.card_line))
-                .corner_radius(if tray {
-                    CornerRadius {
-                        nw: 0,
-                        ne: 0,
-                        sw: 12,
-                        se: 12,
-                    }
-                } else {
-                    CornerRadius::same(12)
-                })
-                .inner_margin(Margin {
-                    left: 10,
-                    right: 10,
-                    top: 8,
-                    bottom: 7,
-                })
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    card_body(ui, t, cx, lk);
-                })
-                .response;
-            if let (Some(m), true) = (menu(t), menu_open(ui.ctx(), t)) {
-                menu_popup(ui, t, cx, lk, m, card.rect);
-            }
+            super::column(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let tray = tray(ui, t, lk);
+                let card = egui::Frame::new()
+                    .fill(lk.panel)
+                    .stroke(Stroke::new(1.0, lk.card_line))
+                    .corner_radius(if tray {
+                        CornerRadius {
+                            nw: 0,
+                            ne: 0,
+                            sw: 12,
+                            se: 12,
+                        }
+                    } else {
+                        CornerRadius::same(12)
+                    })
+                    .inner_margin(Margin {
+                        left: 10,
+                        right: 10,
+                        top: 8,
+                        bottom: 7,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        card_body(ui, t, cx, lk);
+                    })
+                    .response;
+                if let (Some(m), true) = (menu(t), menu_open(ui.ctx(), t)) {
+                    menu_popup(ui, t, cx, lk, m, card.rect);
+                }
+            })
         });
 }
 
