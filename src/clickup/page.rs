@@ -99,10 +99,8 @@ impl ClickUp {
             return;
         }
         self.refresh_list();
-        if let Some(id) = self.selected.clone() {
-            self.detail_ui(ui, &id, repos);
-            return;
-        }
+        // a task's detail is a window over the list (`detail_popup`)
+        self.detail_popup(ui.ctx(), repos);
         self.toolbar(ui);
         ui.add_space(6.0);
         let visible = self.visible();
@@ -150,6 +148,8 @@ impl ClickUp {
     ) -> bool {
         let p = pal(ui);
         let mut open_page = false;
+        // a task opened from Home shows as a window over it
+        self.detail_popup(ui.ctx(), repos);
         ui.push_id("clickup_home", |ui| {
             if !self.connected() {
                 ui.label(
@@ -222,7 +222,6 @@ impl ClickUp {
                             }
                             self.seen(&t.id);
                             self.selected = Some(t.id.clone());
-                            open_page = true;
                         }
                     }
                 });
@@ -328,8 +327,24 @@ impl ClickUp {
                         .color(p.subtext),
                     );
                     for t in lists.iter().take(4) {
+                        // two Lists with one name (in different folders): say which
+                        let twin = lists
+                            .iter()
+                            .any(|x| x.list.id != t.list.id && x.list.name == t.list.name);
+                        let label = if twin {
+                            let place = if !t.folder.name.is_empty()
+                                && !t.folder.name.eq_ignore_ascii_case("hidden")
+                            {
+                                t.folder.name.clone()
+                            } else {
+                                self.space_name(&t.space).unwrap_or_else(|| t.list.id.clone())
+                            };
+                            format!("{} · {place}", t.list.name)
+                        } else {
+                            t.list.name.clone()
+                        };
                         if ui
-                            .small_button(format!("Link “{}” here", t.list.name))
+                            .small_button(format!("Link “{label}” here"))
                             .on_hover_text(format!(
                                 "Tasks of the ClickUp list “{}” work in {name} (change it in Settings → Integrations → ClickUp)",
                                 t.list.name
@@ -1604,9 +1619,36 @@ impl ClickUp {
         }
     }
 
+    /// The open task (`selected`) as a window over the page: the list stays where it was. Esc,
+    /// a click beside it or × closes it; a subtask opens in the same window.
+    pub(super) fn detail_popup(&mut self, ctx: &egui::Context, repos: &[(PathBuf, String)]) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let screen = ctx.content_rect();
+        let w = (screen.width() - 140.0).clamp(380.0, 880.0);
+        let h = (screen.height() - 120.0).max(260.0);
+        let r = egui::Modal::new(egui::Id::unique("clickup_task_popup")).show(ctx, |ui| {
+            ui.set_width(w);
+            egui::ScrollArea::vertical()
+                .id_salt("clickup_task_popup_scroll")
+                .max_height(h)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add_space(2.0);
+                    self.detail_ui(ui, &id, repos);
+                    ui.add_space(4.0);
+                });
+        });
+        // Esc or a click on the backdrop (popups inside it — pickers — close first)
+        if r.should_close() && !egui::Popup::is_any_open(ctx) {
+            self.selected = None;
+        }
+    }
+
     fn detail_ui(&mut self, ui: &mut egui::Ui, id: &str, repos: &[(PathBuf, String)]) {
         let p = pal(ui);
-        // ← Tasks · Space › Folder › List · Open in ClickUp ↗
+        // Space › Folder › List · Open in ClickUp ↗ · ×
         let loaded = self
             .details
             .get(id)
@@ -1614,13 +1656,16 @@ impl ClickUp {
             .map(|d| d.task.clone());
         let mut back = false;
         ui.horizontal(|ui| {
-            if ui.button("← Tasks").clicked() {
-                back = true;
-            }
-            let Some(t) = &loaded else {
-                return;
-            };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::look::button(ui, "x", "", crate::look::Kind::Secondary, true, true)
+                    .on_hover_text("Close (Esc)")
+                    .clicked()
+                {
+                    back = true;
+                }
+                let Some(t) = &loaded else {
+                    return;
+                };
                 if ui
                     .button("Open in ClickUp ↗")
                     .on_hover_text("The task in ClickUp, in your browser")
