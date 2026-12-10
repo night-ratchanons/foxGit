@@ -16,6 +16,7 @@ use std::path::PathBuf;
 pub enum Page {
     #[default]
     General,
+    Notifications,
     Agents,
     Git,
     Diff,
@@ -26,8 +27,9 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 9] = [
         Page::General,
+        Page::Notifications,
         Page::Agents,
         Page::Git,
         Page::Diff,
@@ -40,6 +42,7 @@ impl Page {
     pub fn label(self) -> &'static str {
         match self {
             Page::General => "General",
+            Page::Notifications => "Notifications",
             Page::Agents => "Agents",
             Page::Git => "Git & commits",
             Page::Diff => "Diff",
@@ -53,6 +56,7 @@ impl Page {
     fn icon(self) -> &'static str {
         match self {
             Page::General => "sliders",
+            Page::Notifications => "bell",
             Page::Agents => "bot",
             Page::Git => "branch",
             Page::Diff => "changes",
@@ -67,6 +71,9 @@ impl Page {
     fn lead(self) -> &'static str {
         match self {
             Page::General => "How FoxLayers looks and behaves, and the editor it opens files in.",
+            Page::Notifications => {
+                "A sound when an agent finishes or needs you, and when new work comes in."
+            }
             Page::Agents => {
                 "The agent new chats start with, separate accounts, your own agents and prompt chips."
             }
@@ -86,6 +93,9 @@ impl Page {
         match self {
             Page::General => {
                 "appearance theme dark light tabs project menu bar wolf keep running window close terminal font size editor vscode cursor zed open"
+            }
+            Page::Notifications => {
+                "notifications sound sounds chime alert ding beep volume mute quiet finished needs you new work review ci"
             }
             Page::Agents => {
                 "agent claude codex default model profile account config custom snippet prompt chip"
@@ -284,6 +294,7 @@ impl FoxGitApp {
                                 ui.set_width(ui.available_width() - 8.0);
                                 match page {
                                     Page::General => self.settings_general(ui),
+                                    Page::Notifications => self.settings_notifications(ui),
                                     Page::Agents => self.settings_agents(ui, actions),
                                     Page::Git => self.settings_git(ui, tab_path.is_some(), actions),
                                     Page::Diff => crate::diffopts::settings_grid(ui),
@@ -301,6 +312,130 @@ impl FoxGitApp {
             self.settings.open = false;
             self.settings.ident_for = None;
         }
+    }
+
+    /// Notifications: sounds on / off, volume, in front or not, and a sound per event (a list of
+    /// the system's sounds + a file of your own; picking one plays it).
+    fn settings_notifications(&mut self, ui: &mut egui::Ui) {
+        use crate::sound::{self, Event, Sound};
+        let p = pal(ui);
+        heading(ui, "Sounds");
+        let prefs = &mut self.sounds.prefs;
+        grid(ui, "settings_sounds", |ui| {
+            ui.label("Sounds");
+            ui.checkbox(&mut prefs.on, "Play a sound when something happens");
+            ui.end_row();
+            ui.label("Volume");
+            ui.add_enabled(
+                prefs.on,
+                egui::Slider::new(&mut prefs.volume, 0.0..=1.0)
+                    .trailing_fill(true)
+                    .custom_formatter(|v, _| format!("{:.0} %", v * 100.0))
+                    .custom_parser(|s| {
+                        s.trim()
+                            .trim_end_matches('%')
+                            .trim()
+                            .parse::<f64>()
+                            .ok()
+                            .map(|v| v / 100.0)
+                    }),
+            );
+            ui.end_row();
+            ui.label("When");
+            ui.add_enabled(
+                prefs.on,
+                egui::Checkbox::new(&mut prefs.in_front, "Also while FoxLayers is in front"),
+            )
+            .on_hover_text(
+                "Off: only while you're in another app, or FoxLayers is closed into the menu bar",
+            );
+            ui.end_row();
+        });
+        heading(ui, "Which sound");
+        let have = sound::system_sounds();
+        let mut play = None;
+        grid(ui, "settings_sound_events", |ui| {
+            for e in Event::ALL {
+                ui.label(e.label()).on_hover_text(e.hint());
+                ui.add_enabled_ui(self.sounds.prefs.on, |ui| {
+                    ui.horizontal(|ui| {
+                        let cur = self.sounds.prefs.sound(e).clone();
+                        let mut new = None;
+                        egui::ComboBox::from_id_salt(("settings_sound", e.label()))
+                            .selected_text(sound::label(&cur, e, have))
+                            .width(220.0)
+                            .height(340.0)
+                            .show_ui(ui, |ui| {
+                                for s in [Sound::Default, Sound::Off] {
+                                    let text = sound::label(&s, e, have);
+                                    if ui.selectable_label(cur == s, text).clicked() {
+                                        new = Some(s);
+                                    }
+                                }
+                                ui.separator();
+                                for n in have {
+                                    let s = Sound::System(n.name.clone());
+                                    if ui.selectable_label(cur == s, &n.name).clicked() {
+                                        new = Some(s);
+                                    }
+                                }
+                                ui.separator();
+                                if let Sound::File(_) = &cur {
+                                    let _ = ui.selectable_label(true, sound::label(&cur, e, have));
+                                }
+                                if ui.button("Choose a file…").clicked() {
+                                    let mut d = rfd::FileDialog::new()
+                                        .set_title("A sound for “".to_string() + e.label() + "”")
+                                        .add_filter("Sound", sound::extensions());
+                                    if let Sound::File(f) = &cur {
+                                        if let Some(dir) = f.parent() {
+                                            d = d.set_directory(dir);
+                                        }
+                                    }
+                                    if let Some(f) = d.pick_file() {
+                                        new = Some(Sound::File(f));
+                                    }
+                                }
+                            });
+                        if let Some(s) = new {
+                            *self.sounds.prefs.sound_mut(e) = s;
+                            play = Some(e);
+                        }
+                        let can = sound::resolve(self.sounds.prefs.sound(e), e, have).is_some();
+                        if crate::look::button(
+                            ui,
+                            "play",
+                            "",
+                            crate::look::Kind::Secondary,
+                            true,
+                            can,
+                        )
+                        .on_hover_text("Play it")
+                        .clicked()
+                        {
+                            play = Some(e);
+                        }
+                    });
+                });
+                ui.end_row();
+            }
+        });
+        if let Some(e) = play {
+            self.sounds.preview(e);
+        }
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(if cfg!(target_os = "macos") {
+                "The list has macOS' alert sounds and the ones in ~/Library/Sounds. Several \
+                 things at once ring once — the most urgent. A system notification also shows \
+                 while FoxLayers isn't in front."
+            } else {
+                "The list has the system's own sounds. Several things at once ring once — the \
+                 most urgent. A system notification also shows while FoxLayers isn't in front."
+            })
+            .small()
+            .color(p.faint),
+        );
     }
 
     fn settings_general(&mut self, ui: &mut egui::Ui) {
@@ -777,6 +912,7 @@ mod tests {
         assert_eq!(matching("whitespace"), [Page::Diff]);
         assert_eq!(matching("protected branches"), [Page::Safety]);
         assert_eq!(matching("mcp"), [Page::Cli]);
+        assert_eq!(matching("sound"), [Page::Notifications]);
         assert!(matching("zzz nothing").is_empty());
         // every page has a name, a line under it and an icon that exists
         for p in Page::ALL {

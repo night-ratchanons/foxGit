@@ -1311,6 +1311,7 @@ mod tests {
             model: String::new(),
             group,
             why: String::new(),
+            asks: false,
             secs: None,
             step: None,
             files: 0,

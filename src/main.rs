@@ -61,6 +61,7 @@ mod search;
 mod shell;
 mod shellenv;
 mod signing;
+mod sound;
 mod sparse;
 mod splitdiff;
 mod submodule;

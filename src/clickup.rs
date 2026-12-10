@@ -1592,6 +1592,8 @@ pub struct ClickUp {
     /// The watched Lists' last read (started), and whether one is under way.
     watch_at: Option<Instant>,
     watch_busy: bool,
+    /// Watched Lists raised alerts since the app last asked (`take_new_work` → a sound).
+    new_work: bool,
     /// Dev only: made-up data, no network.
     demo: bool,
     /// Dev only: Settings scrolls to the ClickUp section once.
@@ -1622,6 +1624,7 @@ impl Default for ClickUp {
             in_chat: HashMap::new(),
             watch_at: None,
             watch_busy: false,
+            new_work: false,
             folds: HashMap::new(),
             bar: Bar::default(),
             preparing: None,
@@ -1644,6 +1647,12 @@ impl Default for ClickUp {
 }
 
 impl ClickUp {
+    /// Whether watched Lists brought new work since the last call (Settings → Notifications'
+    /// "New work came in" sound).
+    pub fn take_new_work(&mut self) -> bool {
+        std::mem::take(&mut self.new_work)
+    }
+
     /// The page key of a project ("" = Inbox / Home).
     fn page_key(project: Option<&std::path::Path>) -> String {
         project.map(|p| p.display().to_string()).unwrap_or_default()
@@ -2017,6 +2026,7 @@ impl ClickUp {
                     if let Ok(tasks) = r {
                         let me = self.me.done().map(|u| u.id);
                         let raised = self.cfg.watch.take(&tasks, me, started);
+                        self.new_work |= !raised.is_empty();
                         // one line per project: "ClickUp · askmepagev2 — 2 new tasks in …"
                         for (repo, alerts) in self.by_project(raised) {
                             let line = watch::summary(&alerts);

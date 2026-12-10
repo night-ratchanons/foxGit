@@ -79,6 +79,8 @@ pub struct Ws {
     pub group: Group,
     /// Why it needs you ("asks: …", "stopped with an error", "answered — your turn").
     pub why: String,
+    /// It asks (its hooks) or failed — needs you more than "answered — your turn".
+    pub asks: bool,
     /// Seconds into the running turn.
     pub secs: Option<u64>,
     pub step: Option<(usize, usize)>,
@@ -174,6 +176,7 @@ impl Task {
             model: self.model.clone(),
             group,
             why,
+            asks: s.asks || s.failed,
             secs: self
                 .runner
                 .as_ref()

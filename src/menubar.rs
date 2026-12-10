@@ -447,6 +447,7 @@ mod tests {
             model: String::new(),
             group,
             why: "asks: may it run tests?".into(),
+            asks: false,
             secs: Some(75),
             step: None,
             files: 1,

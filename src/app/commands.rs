@@ -533,7 +533,7 @@ impl FoxGitApp {
                         self.palette.demo_query(arg);
                     }
                 }
-                // settings[:agents|git|diff|safety|integrations|cli|updates]
+                // settings[:notifications|agents|git|diff|safety|integrations|cli|updates]
                 "settings" => {
                     use super::settings::{matching, Page};
                     let page = if arg.is_empty() {

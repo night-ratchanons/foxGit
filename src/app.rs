@@ -681,6 +681,9 @@ struct Saved {
     /// Project menu: last place and open groups per project, folded to icons (`crate::nav`).
     #[serde(default)]
     nav: crate::nav::model::NavSaved,
+    /// Notification sounds (Settings → Notifications).
+    #[serde(default)]
+    sounds: crate::sound::Prefs,
 }
 
 /// Result of looking for `git` at startup.
@@ -787,6 +790,8 @@ pub struct FoxGitApp {
     /// The update card's "What's new" is unfolded.
     update_notes: bool,
     skip_version: Option<String>,
+    /// Notification sounds: prefs (`Saved::sounds`) + what rings this frame.
+    pub(crate) sounds: crate::sound::Sounds,
     /// The menu bar wolf; closing the window keeps FoxLayers running there (`keep_running`)
     /// unless it's quitting for real (Quit in its menu, an update's restart).
     menubar: crate::menubar::MenuBar,
@@ -943,6 +948,7 @@ impl FoxGitApp {
             update_offer: false,
             update_notes: false,
             skip_version: saved.skip_version.clone(),
+            sounds: crate::sound::Sounds::new(saved.sounds.clone()),
             menubar: Default::default(),
             keep_running: saved.menu_bar.unwrap_or(true),
             quitting: false,
@@ -4793,7 +4799,11 @@ impl eframe::App for FoxGitApp {
             .iter()
             .map(|t| (t.path.clone(), t.name.clone()))
             .collect();
-        for (text, ok) in self.agents.poll() {
+        let agents_notes = self.agents.poll();
+        // a sound when a chat finishes / starts asking (from the groups, so Steps, Auto-test and
+        // terminal chats ring once, when they're really done)
+        self.sounds.agents(&self.agents.workspaces());
+        for (text, ok) in agents_notes {
             self.usage.refresh(); // a turn ended: read the limits again
                                   // an agent finished or stopped: tell the user even when FoxLayers is in the background
             os_notify(
@@ -4827,11 +4837,18 @@ impl eframe::App for FoxGitApp {
         for text in self.inbox.tick(ctx, &tokens) {
             os_notify(ctx, "Review requested", &text);
             self.notify(text, true);
+            self.sounds.queue(crate::sound::Event::NewWork);
         }
         for (text, ok) in self.hub.take_alerts() {
             os_notify(ctx, if ok { "CI passed" } else { "CI failed" }, &text);
             self.notify(text, ok);
+            self.sounds.queue(crate::sound::Event::Ci);
         }
+        if self.clickup.take_new_work() {
+            self.sounds.queue(crate::sound::Event::NewWork);
+        }
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        self.sounds.flush(focused);
         if let Some(repo) = self.hub.take_created() {
             if let Some(i) = self.tabs.iter().position(|t| t.path == repo) {
                 self.tabs[i].view = View::GitHub;
@@ -5083,6 +5100,7 @@ impl eframe::App for FoxGitApp {
             clickup: self.clickup.config_to_save(),
             show_project_tabs: self.show_tabs,
             nav: self.nav.clone(),
+            sounds: self.sounds.prefs.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
@@ -5296,6 +5314,8 @@ mod tests {
         assert_eq!(s.linear.as_deref(), Some("Mali"));
         // the workspace shell: no project tab strip unless turned on
         assert!(!s.show_project_tabs);
+        // sounds: on, with the defaults (CI off)
+        assert_eq!(s.sounds, crate::sound::Prefs::default());
     }
 
     #[test]
