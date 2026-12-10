@@ -5,7 +5,22 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
 ### New
+- **A sound when an agent finishes, needs you, or new work comes in.** Settings → Notifications
+  (a new page) picks a sound for each: an agent finished, an agent needs you (it asks, wants a
+  permission or stopped with an error), new work came in (a new, reopened or newly-yours task in
+  a watched ClickUp List, or a review request on GitHub) and — off unless you turn it on — CI
+  finished. Choose among the system's sounds (on macOS its alert sounds and the ones in
+  ~/Library/Sounds) or a file of your own; picking one plays it, ▶ plays it again. Set the
+  volume, and whether it rings while FoxLayers is in front too or only from the background /
+  the menu bar. A chat with Steps or Auto-test rings once, when it's really done, and several
+  things at once ring once — the most urgent.
+- **Updates no longer get in your way.** A new version shows in a small card at the top right
+  instead of a window over everything: keep working while it downloads in the background, fold
+  open What's new, and choose Restart now — or Later, and it installs when you quit. FoxLayers
+  now looks for updates every hour while it runs (in the menu bar too), and each time it opens.
 - **A quick panel from the menu bar wolf (macOS).** Click the wolf and a panel opens under it:
   what your agents are doing (needs you · working · ready for review), each chat with its button
   — Answer, Open, Review —, your plan's usage as bars, and New chat / Open / Settings / Quit. It
@@ -23,9 +38,15 @@ into the GitHub Release notes.
   HTML page, a picture of it shows under that step (a click opens it in the Files tab). HTML pages,
   SVGs and PDFs open **Rendered** in the Files tab (macOS Quick Look draws them as they look), with
   a switch to the Source and **Open in browser** for pages.
-- **Settings in clear categories.** General · Agents · Git & commits · Diff · Safety ·
+- **Settings in clear categories.** General · Notifications · Agents · Git & commits · Diff · Safety ·
   Integrations · Command line · Updates down the left, the chosen one on the right with a line of
   what it's about, and a search box ("clickup", "signing", "theme" …) that goes straight to it.
+
+### Fixed
+- **New pull request: the branch lists' filter works.** Clicking "Filter branches" in the base /
+  compare list closed the list, so it couldn't be typed in. Now the filter takes your typing as
+  soon as a list opens, Enter picks the first branch shown, and Esc closes only the list, not the
+  form.
 
 ## [0.4.1] - 2026-12-10
 
