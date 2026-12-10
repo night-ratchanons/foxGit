@@ -15,8 +15,8 @@ into the GitHub Release notes.
   by their own names. Right after the filters, **Watch this List** (or "Watch this folder's n
   Lists") watches what's picked; watched Lists say so in the List picker.
 - **The update button says which version.** The title bar's update pill shows the new version
-  in a chip of its own — "Update v0.4.0", "Downloading 42% v0.4.0" (with a fill that grows),
-  "Restart to update v0.4.0" — and its hover says which version you have now.
+  in a chip of its own — "Update v0.4.1", "Downloading 42% v0.4.1" (with a fill that grows),
+  "Restart to update v0.4.1" — and its hover says which version you have now.
 - **ClickUp: a task opens in a window over the list.** Clicking a task (on the ClickUp page, a
   project's Tasks or Home) shows its details in a window on top — the list, its filters and
   your ticks stay right where they were; Esc, a click beside it or × closes it, and a subtask
