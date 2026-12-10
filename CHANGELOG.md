@@ -5,6 +5,12 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+### New
+- **A quick panel from the menu bar wolf (macOS).** Click the wolf and a panel opens under it:
+  what your agents are doing (needs you · working · ready for review), each chat with its button
+  — Answer, Open, Review —, your plan's usage as bars, and New chat / Open / Settings / Quit. It
+  closes when you click elsewhere or press Esc. Right-click the wolf for the menu as before.
+
 ## [0.4.1] - 2026-12-10
 
 (0.4.0 was tagged but never released — everything below is new since 0.3.1.)

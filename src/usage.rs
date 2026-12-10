@@ -1166,7 +1166,7 @@ impl Usage {
     }
 
     /// Chip parts: (text, percent for the colour).
-    fn chip_parts(&mut self, wide: bool) -> Vec<(String, Option<f32>)> {
+    pub fn chip_parts(&mut self, wide: bool) -> Vec<(String, Option<f32>)> {
         let (has_claude, has_codex) = self.installed();
         let now = now();
         let mut parts = Vec::new();

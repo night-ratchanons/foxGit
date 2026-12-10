@@ -24,6 +24,7 @@ mod chrome;
 mod commands;
 mod dashboard;
 mod homepage;
+mod popover;
 mod remote;
 mod settings;
 mod workcopy;
@@ -791,6 +792,8 @@ pub struct FoxGitApp {
     quitting: bool,
     /// "Still running in the menu bar" was said once this session.
     told_menubar: bool,
+    /// The quick panel under the menu bar wolf (`app/popover.rs`).
+    popover: popover::Popover,
     publish: Option<PendingPublish>,
     next_tag: u64,
     agents: agents::Agents,
@@ -941,6 +944,7 @@ impl FoxGitApp {
             keep_running: saved.menu_bar.unwrap_or(true),
             quitting: false,
             told_menubar: false,
+            popover: Default::default(),
             publish: None,
             next_tag: 1,
             agents: agents::Agents::new(
@@ -1331,8 +1335,20 @@ impl FoxGitApp {
             return;
         }
         let ws = self.agents.workspaces();
-        for e in self.menubar.tick(ctx, &ws, self.keep_running) {
+        let scale = ctx
+            .input(|i| i.viewport().native_pixels_per_point)
+            .unwrap_or(2.0);
+        let events = self
+            .menubar
+            .tick(ctx, &ws, self.keep_running, scale, self.popover.open);
+        for e in events {
             match e {
+                crate::menubar::Event::Popover(anchor) => {
+                    self.popover.toggle(anchor, ctx.input(|i| i.time));
+                    if self.popover.open {
+                        self.menubar.activate();
+                    }
+                }
                 crate::menubar::Event::Open => self.menubar.show_window(ctx),
                 crate::menubar::Event::OpenChat(repo, id) => {
                     self.menubar.show_window(ctx);
@@ -1345,6 +1361,11 @@ impl FoxGitApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
+        }
+        // the quick panel is drawn by `ui`, which doesn't run for a hidden window unless asked
+        if self.popover.open && self.menubar.hidden {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint();
         }
         if ctx.input(|i| i.viewport().close_requested())
             && self.keep_running
@@ -4923,6 +4944,7 @@ impl eframe::App for FoxGitApp {
         self.update_confirm_ui(&ctx);
         self.update_offer_ui(&ctx);
         self.toast_ui(&ctx);
+        self.popover_ui(&ctx, &ws);
     }
 
     /// A downloaded update installs once FoxLayers has quit.

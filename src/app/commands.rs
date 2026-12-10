@@ -587,6 +587,20 @@ impl FoxGitApp {
                     }
                     self.tabs[i].agent_chat = id;
                 }
+                // the window closed into the menu bar, as with its ✕
+                "tobar" => self.menubar.hide_window(ctx),
+                // the real quick panel (its own window) at x = arg, as if the wolf were clicked
+                "popoverreal" => {
+                    let x = arg.parse().unwrap_or(1600.0);
+                    self.popover
+                        .toggle(egui::pos2(x, 24.0), ctx.input(|i| i.time));
+                    self.menubar.activate();
+                }
+                // the menu bar wolf's quick panel, drawn inside the window for a screenshot
+                "popover" => {
+                    self.popover.demo = true;
+                    self.popover.toggle(egui::pos2(900.0, 40.0), 0.0);
+                }
                 // an answer with a table and long list items in the open chat (after `agentsfake`)
                 "chatmd" => {
                     if let Some(id) = self.tabs[i].agent_chat {

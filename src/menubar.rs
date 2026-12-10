@@ -124,6 +124,9 @@ pub enum Event {
     OpenChat(PathBuf, u64),
     KeepRunning(bool),
     Quit,
+    /// The wolf was clicked (left button): the quick panel under it — the icon's bottom centre,
+    /// in points. The right button keeps the plain menu.
+    Popover(egui::Pos2),
 }
 
 pub use imp::MenuBar;
@@ -134,7 +137,9 @@ mod imp {
     use std::collections::HashMap;
     use std::sync::mpsc::{channel, Receiver};
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-    use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+    use tray_icon::{
+        Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    };
 
     pub struct MenuBar {
         tray: Option<TrayIcon>,
@@ -147,6 +152,7 @@ mod imp {
         /// Menu item ids → what they do.
         ids: Vec<(tray_icon::menu::MenuId, Event)>,
         events: Option<Receiver<MenuEvent>>,
+        clicks: Option<Receiver<TrayIconEvent>>,
         /// The window is hidden in the menu bar.
         pub hidden: bool,
         /// The app was active last time we looked (hidden: activated again → show the window).
@@ -163,6 +169,7 @@ mod imp {
                 built: None,
                 ids: Vec::new(),
                 events: None,
+                clicks: None,
                 hidden: false,
                 was_active: true,
             }
@@ -204,7 +211,16 @@ mod imp {
 
         /// Every frame (also while hidden, from `App::logic`): the wolf's frame, the menu, and
         /// what was clicked. Asks for the next tick itself.
-        pub fn tick(&mut self, ctx: &egui::Context, ws: &[Ws], keep: bool) -> Vec<Event> {
+        /// `scale` = pixels per point (the icon's position comes in pixels); `popover` = the quick
+        /// panel is open (the app is active because of it, not opened again).
+        pub fn tick(
+            &mut self,
+            ctx: &egui::Context,
+            ws: &[Ws],
+            keep: bool,
+            scale: f32,
+            popover: bool,
+        ) -> Vec<Event> {
             if self.failed {
                 return Vec::new();
             }
@@ -236,7 +252,7 @@ mod imp {
             let mut out = Vec::new();
             if self.hidden {
                 let active = app().is_some_and(|a| a.isActive());
-                if active && !self.was_active {
+                if active && !self.was_active && !popover {
                     out.push(Event::Open);
                 }
                 self.was_active = active;
@@ -249,11 +265,37 @@ mod imp {
                             Event::OpenChat(r, id) => Event::OpenChat(r.clone(), *id),
                             Event::KeepRunning(_) => Event::KeepRunning(!keep),
                             Event::Quit => Event::Quit,
+                            Event::Popover(p) => Event::Popover(*p),
                         });
                     }
                 }
             }
+            if let Some(rx) = &self.clicks {
+                while let Ok(e) = rx.try_recv() {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        rect,
+                        ..
+                    } = e
+                    {
+                        let s = f64::from(scale.max(0.5));
+                        out.push(Event::Popover(egui::pos2(
+                            ((rect.position.x + f64::from(rect.size.width) / 2.0) / s) as f32,
+                            ((rect.position.y + f64::from(rect.size.height)) / s) as f32,
+                        )));
+                    }
+                }
+            }
             out
+        }
+
+        /// Bring FoxLayers in front for the quick panel (keeps it out of the Dock when hidden).
+        pub fn activate(&self) {
+            if let Some(a) = app() {
+                #[allow(deprecated)]
+                a.activateIgnoringOtherApps(true);
+            }
         }
 
         fn create(&mut self, ctx: &egui::Context) {
@@ -272,10 +314,20 @@ mod imp {
                 c.request_repaint();
             })));
             self.events = Some(rx);
+            // a left click opens the quick panel (the right one, the menu)
+            let (ctx2, (ctx_tx, crx)) = (ctx.clone(), channel());
+            let ctx_tx = std::sync::Mutex::new(ctx_tx);
+            TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+                if let Ok(tx) = ctx_tx.lock() {
+                    let _ = tx.send(e);
+                }
+                ctx2.request_repaint();
+            }));
+            self.clicks = Some(crx);
             match TrayIconBuilder::new()
                 .with_icon_templated(first)
                 .with_tooltip("FoxLayers")
-                .with_menu_on_left_click(true)
+                .with_menu_on_left_click(false)
                 .build()
             {
                 Ok(t) => self.tray = Some(t),
@@ -359,9 +411,17 @@ mod imp {
         pub fn available(&self) -> bool {
             false
         }
-        pub fn tick(&mut self, _: &egui::Context, _: &[Ws], _: bool) -> Vec<Event> {
+        pub fn tick(
+            &mut self,
+            _: &egui::Context,
+            _: &[Ws],
+            _: bool,
+            _: f32,
+            _: bool,
+        ) -> Vec<Event> {
             Vec::new()
         }
+        pub fn activate(&self) {}
         pub fn hide_window(&mut self, _: &egui::Context) {}
         pub fn show_window(&mut self, ctx: &egui::Context) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
