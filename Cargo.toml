@@ -72,3 +72,9 @@ assets = [
     ["README.md", "usr/share/doc/foxlayers/README.md", "644"],
     ["THIRD-PARTY-LICENSES.txt", "usr/share/doc/foxlayers/THIRD-PARTY-LICENSES.txt", "644"],
 ]
+
+# egui's text layer with one fix: a shaped cluster with more glyphs than characters (Thai
+# "ำ" → NIKHAHIT + SARA AA) kept one glyph per character, so the text cursor, selection and
+# typing land on the right letter. See vendor/epaint/FOXLAYERS-PATCH.md.
+[patch.crates-io]
+epaint = { path = "vendor/epaint" }

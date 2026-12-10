@@ -2361,6 +2361,16 @@ impl Agents {
         }
     }
 
+    /// Dev only (`FOXGIT_DEMO=…,chatinput:<text>`): text typed in the open chat's message box,
+    /// focused with the cursor at its end.
+    #[cfg(debug_assertions)]
+    pub fn demo_input(&mut self, id: u64, text: &str) {
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.input = text.to_string();
+            t.x.wb.focus_input = true;
+        }
+    }
+
     /// Dev only (`FOXGIT_DEMO=agentsfake[:chat|changes|terminal]`): made-up chats with real
     /// worktrees and edits, for layout checks without running an AI.
     #[cfg(debug_assertions)]

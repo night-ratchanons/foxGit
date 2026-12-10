@@ -732,3 +732,47 @@ mod font_tests {
         assert_eq!(without_chars(b"nope", &['a']), b"nope");
     }
 }
+
+#[cfg(test)]
+mod tests_thai {
+    /// Thai "ำ" is shaped into two glyphs (NIKHAHIT + SARA AA): the patched epaint
+    /// (vendor/epaint) still keeps one glyph per character, so the cursor at the end of the text
+    /// is after its last letter — not over the one before it — and every letter is drawn.
+    #[test]
+    fn thai_text_keeps_one_glyph_per_character() {
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        let texts = ["ทำ หกฟหกๆไกๆไก", "น้ำ ค่ำ จำได้", "abc ทำงาน 123"];
+        let mut galleys = Vec::new();
+        for _ in 0..2 {
+            galleys.clear();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                for t in texts {
+                    galleys.push(ui.painter().layout_no_wrap(
+                        t.into(),
+                        egui::FontId::proportional(13.0),
+                        egui::Color32::WHITE,
+                    ));
+                }
+            });
+            out.textures_delta.clear();
+        }
+        for (t, g) in texts.iter().zip(&galleys) {
+            let row = &g.rows[0].row;
+            let chars: Vec<char> = t.chars().collect();
+            assert_eq!(row.glyphs.len(), chars.len(), "{t}");
+            let got: Vec<char> = row.glyphs.iter().map(|g| g.chr).collect();
+            assert_eq!(got, chars, "each glyph names its own character");
+            // the cursor at the end is at the end of the last letter
+            let end = g
+                .pos_from_cursor(egui::text::CCursor::new(chars.len()))
+                .min
+                .x;
+            let last = row.glyphs.last().unwrap();
+            assert!(end >= last.max_x() - 0.01, "{t}: {end} vs {}", last.max_x());
+        }
+        // the NIKHAHIT of ทำ is still drawn — with the ท
+        let first = &galleys[0].rows[0].row.glyphs[0];
+        assert!(first.extra.is_some(), "ท carries the NIKHAHIT");
+    }
+}

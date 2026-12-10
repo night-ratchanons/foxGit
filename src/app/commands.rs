@@ -587,6 +587,13 @@ impl FoxGitApp {
                     }
                     self.tabs[i].agent_chat = id;
                 }
+                // text in the open chat's message box (after `agentsfake`), cursor at its end
+                "chatinput" => {
+                    ctx.all_styles_mut(|s| s.visuals.text_cursor.blink = false);
+                    if let Some(id) = self.tabs[i].agent_chat {
+                        self.agents.demo_input(id, arg);
+                    }
+                }
                 // ClickUp alerts (watched Lists) on top of a ClickUp / nav demo before it
                 "cuwatch" => self.clickup.demo_watch(),
                 "clickup" => {

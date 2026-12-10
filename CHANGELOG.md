@@ -24,6 +24,12 @@ into the GitHub Release notes.
   remembered), and Git's Branches / Stashes / Tags / Remotes are now its own small headings,
   indented under it, instead of looking like groups of their own.
 
+### Fixed
+- **Thai text: the cursor lands on the right letter.** After an "ำ" (ทำ, น้ำ, จำ …) the text
+  cursor, selections and clicks in every text box were one letter off for each "ำ" before them —
+  the cursor at the end of a message was drawn on top of the letter before the last one. egui's
+  text layer (patched in `vendor/epaint`) now keeps the extra glyph of "ำ" with its letter.
+
 ## [0.3.1] - 2026-12-09
 
 ### Fixed
