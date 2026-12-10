@@ -107,6 +107,9 @@ pub struct RailProject {
     pub running: bool,
     /// New / reopened tasks in the ClickUp Lists it watches (orange dot).
     pub fresh: bool,
+    /// Its agents are working: the line shown under its name ("Claude working · 0:43") —
+    /// a spinner on the square's bottom-left corner.
+    pub working: Option<String>,
     pub active: bool,
 }
 
@@ -248,7 +251,10 @@ pub fn rail_projects(ui: &mut egui::Ui, d: &RailData<'_>) -> Vec<RailEvent> {
         } else {
             String::new()
         };
-        let sub = branch_line(&pr.branch, &key);
+        let sub = match &pr.working {
+            Some(w) => w.clone(),
+            None => branch_line(&pr.branch, &key),
+        };
         if is_dragged {
             dragged = Some((pr, sq, r.rect));
         } else {
@@ -259,13 +265,15 @@ pub fn rail_projects(ui: &mut egui::Ui, d: &RailData<'_>) -> Vec<RailEvent> {
             }
             paint_project(ui, sq.translate(off), pr, hover && quiet);
             if wide {
-                paint_row_label(
+                label_with(
+                    ui.painter(),
                     ui,
                     sq.translate(off),
                     r.rect.translate(off),
                     &pr.name,
                     &sub,
                     pr.active,
+                    pr.working.is_some(),
                 );
             } else if hover && quiet {
                 flyout(ui, sq, &pr.name, &sub);
@@ -339,6 +347,7 @@ pub fn rail_projects(ui: &mut egui::Ui, d: &RailData<'_>) -> Vec<RailEvent> {
                 &pr.name,
                 &branch_line(&pr.branch, ""),
                 true,
+                false,
             );
         }
         paint_project_with(&painter, ui, sq.translate(vec2(0.0, dy)), pr, true);
@@ -494,9 +503,11 @@ fn paint_row_hover_rect(ui: &egui::Ui, rect: Rect, on: bool) {
 
 /// Name (+ a second line) to the right of a square, cut with "…".
 fn paint_row_label(ui: &egui::Ui, sq: Rect, row: Rect, title: &str, sub: &str, strong: bool) {
-    label_with(ui.painter(), ui, sq, row, title, sub, strong);
+    label_with(ui.painter(), ui, sq, row, title, sub, strong, false);
 }
 
+/// `working`: the second line says what its agents do — a spinner in front, in the accent colour.
+#[allow(clippy::too_many_arguments)]
 fn label_with(
     painter: &egui::Painter,
     ui: &egui::Ui,
@@ -505,6 +516,7 @@ fn label_with(
     title: &str,
     sub: &str,
     strong: bool,
+    working: bool,
 ) {
     let p = pal(ui);
     let x = sq.right() + 10.0;
@@ -515,14 +527,51 @@ fn label_with(
         painter.galley(pos2(x, sq.center().y - tg.size().y / 2.0), tg, tc);
         return;
     }
-    let sg = ellipsized(painter, sub, FontId::proportional(11.0), p.faint, max_w);
+    let (sx, sc) = if working {
+        (x + 13.0, p.accent_hover)
+    } else {
+        (x, p.faint)
+    };
+    let sg = ellipsized(
+        painter,
+        sub,
+        FontId::proportional(11.0),
+        sc,
+        max_w - (sx - x),
+    );
     let h = tg.size().y + 1.0 + sg.size().y;
     let top = sq.center().y - h / 2.0;
-    if strong {
-        painter.galley(pos2(x + 0.45, top), tg.clone(), tc);
-    }
+    let weight = if strong {
+        theme::SEMIBOLD
+    } else {
+        theme::MEDIUM
+    };
+    let mut job = theme::weighted_job(title, 13.0, weight, Color32::PLACEHOLDER);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(8.0));
+    drop(tg);
+    let tg = painter.layout_job(job);
     painter.galley(pos2(x, top), tg.clone(), tc);
-    painter.galley(pos2(x, top + tg.size().y + 1.0), sg, p.faint);
+    let sy = top + tg.size().y + 1.0;
+    if working {
+        paint_spinner_at(ui, painter, pos2(x + 4.5, sy + sg.size().y / 2.0), 4.0);
+    }
+    painter.galley(pos2(sx, sy), sg, sc);
+}
+
+/// A small turning arc (an agent at work), like the menu's chat rows.
+fn paint_spinner_at(ui: &egui::Ui, painter: &egui::Painter, c: egui::Pos2, r: f32) {
+    let p = pal(ui);
+    painter.circle_stroke(c, r, Stroke::new(1.8, theme::alpha(p.accent, 0.35)));
+    let t = ui.input(|i| i.time) as f32 * 5.0;
+    let pts: Vec<egui::Pos2> = (0..=10)
+        .map(|k| {
+            let a = t + k as f32 / 10.0 * std::f32::consts::FRAC_PI_2 * 1.2;
+            c + vec2(a.cos(), a.sin()) * r
+        })
+        .collect();
+    painter.add(egui::Shape::line(pts, Stroke::new(1.8, p.accent_hover)));
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(60));
 }
 
 /// The name card shown right away next to a hovered square (icons-only rail).
@@ -683,6 +732,13 @@ fn paint_project_with(
     }
     if pr.fresh {
         paint_fresh_dot(painter, rect, p);
+    }
+    if pr.working.is_some() {
+        // an agent at work: a spinner on the bottom-left corner
+        let c = pos2(rect.left() + 3.0, rect.bottom() - 3.0);
+        painter.circle_filled(c, 8.0, p.rail);
+        painter.circle_filled(c, 6.0, p.surface0);
+        paint_spinner_at(ui, painter, c, 4.0);
     }
     if pr.needs > 0 {
         let t = if pr.needs > 9 {

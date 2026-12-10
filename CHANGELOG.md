@@ -23,6 +23,9 @@ into the GitHub Release notes.
   see; every group has a ▾ / ▸ to fold or unfold it right there (several can be open at once,
   remembered), and Git's Branches / Stashes / Tags / Remotes are now its own small headings,
   indented under it, instead of looking like groups of their own.
+- **The project rail shows agents at work.** A project whose agent is working gets a spinner on
+  its square (the project you're in too), and with names shown its second line says what's
+  going on — "Claude working · 0:43", "Claude step 2/3", "2 chats working".
 
 ### Fixed
 - **Thai text: the cursor lands on the right letter.** After an "ำ" (ทำ, น้ำ, จำ …) the text

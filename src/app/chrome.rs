@@ -717,6 +717,12 @@ impl FoxGitApp {
                     needs,
                     running: t.run.sessions().iter().any(|s| s.alive),
                     fresh: self.clickup.alert_count(Some(&t.path)) > 0,
+                    // also for the shown project: the rail is where every project's work shows
+                    working: nm::rail_work(
+                        &ws.iter()
+                            .filter(|w| model::same(&w.repo, &t.path))
+                            .collect::<Vec<_>>(),
+                    ),
                     active,
                 }
             })

@@ -488,6 +488,30 @@ pub fn chat_meta(w: &Ws) -> String {
 }
 
 /// The text on the right of a chat row: the running time, "!" or "✓".
+/// The rail's line for a project whose agents are working: "Claude working · 0:43" (one chat;
+/// "step 2/3" instead of "working" for steps), "2 chats working" — None when none is.
+pub fn rail_work(chats: &[&Ws]) -> Option<String> {
+    let working: Vec<&&Ws> = chats
+        .iter()
+        .filter(|w| w.group == ChatGroup::Working)
+        .collect();
+    match working.as_slice() {
+        [] => None,
+        [w] => {
+            let who = crate::shell::model::short_name(w.kind);
+            let what = match w.step {
+                Some((n, m)) => format!("step {n}/{m}"),
+                None => "working".into(),
+            };
+            Some(match w.secs {
+                Some(s) => format!("{who} {what} · {}", crate::shell::model::clock(s)),
+                None => format!("{who} {what}"),
+            })
+        }
+        many => Some(format!("{} chats working", many.len())),
+    }
+}
+
 pub fn chat_right(w: &Ws) -> String {
     match w.group {
         ChatGroup::Working => w.secs.map(crate::shell::model::clock).unwrap_or_default(),
@@ -772,6 +796,25 @@ mod tests {
         );
         let back: NavSaved = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
         assert_eq!(back, n);
+    }
+
+    #[test]
+    fn the_rail_says_when_agents_work() {
+        let idle = ws(ChatGroup::Ready);
+        assert_eq!(rail_work(&[&idle]), None);
+        let mut one = ws(ChatGroup::Working);
+        one.secs = Some(43);
+        assert_eq!(
+            rail_work(&[&idle, &one]).as_deref(),
+            Some("Claude working · 0:43")
+        );
+        one.step = Some((2, 3));
+        assert_eq!(
+            rail_work(&[&one]).as_deref(),
+            Some("Claude step 2/3 · 0:43")
+        );
+        let two = ws(ChatGroup::Working);
+        assert_eq!(rail_work(&[&one, &two]).as_deref(), Some("2 chats working"));
     }
 
     #[test]
