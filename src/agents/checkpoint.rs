@@ -109,12 +109,29 @@ mod tests {
     #[test]
     fn restore_brings_back_uncommitted_new_and_deleted_files() {
         let t = tempfile::tempdir().unwrap();
-        let d = t.path();
-        g(d, &["init", "-q", "-b", "main"]);
-        fs::write(d.join("a.txt"), "one\n").unwrap();
-        fs::write(d.join("gone.txt"), "x\n").unwrap();
-        g(d, &["add", "."]);
-        g(d, &["commit", "-q", "-m", "base"]);
+        let m = t.path();
+        g(m, &["init", "-q", "-b", "main"]);
+        fs::write(m.join("a.txt"), "one\n").unwrap();
+        fs::write(m.join("gone.txt"), "x\n").unwrap();
+        g(m, &["add", "."]);
+        g(m, &["commit", "-q", "-m", "base"]);
+        // the agent's copy: a linked worktree, like the app makes (a project's own folder is
+        // never reset)
+        let w = tempfile::tempdir().unwrap();
+        let wt = w.path().join("task");
+        g(
+            m,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "agent/x",
+                &wt.display().to_string(),
+                "main",
+            ],
+        );
+        let d = wt.as_path();
         // state at the checkpoint: a.txt edited (uncommitted), new.txt untracked, gone.txt deleted
         fs::write(d.join("a.txt"), "one\ntwo\n").unwrap();
         fs::write(d.join("new.txt"), "new\n").unwrap();

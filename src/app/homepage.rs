@@ -379,6 +379,7 @@ impl FoxGitApp {
                     let t = &self.tabs[i];
                     self.agents.start_chat(
                         StartReq {
+                            here: s.here,
                             repo: t.path.clone(),
                             repo_name: t.name.clone(),
                             base: s.base,

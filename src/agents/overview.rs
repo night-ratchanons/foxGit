@@ -122,6 +122,8 @@ pub struct StartReq {
     pub model: String,
     pub mode: StartMode,
     pub plan: bool,
+    /// Right in the project's folder on its current branch (no copy, no new branch).
+    pub here: bool,
 }
 
 /// Merge / PR / Discard asked from Home.
@@ -184,6 +186,7 @@ impl Task {
             terminal: self.mode == StartMode::Terminal,
             queued: self.queue.len(),
             can_merge: self.runner.is_none()
+                && !self.x.here
                 && self.worktree_ready
                 && s.changes > 0
                 && self.status != Status::Merged,
@@ -251,6 +254,7 @@ impl Agents {
         let repo = r.repo.clone();
         let id = self.create(
             NewTask {
+                here: r.here,
                 repo: r.repo,
                 repo_name: r.repo_name,
                 base: r.base,
@@ -281,6 +285,7 @@ impl Agents {
             return Vec::new();
         };
         let req = |prompt: &str| StartReq {
+            here: false,
             repo: s.repo.clone(),
             repo_name: s.repo_name.clone(),
             base: s.base.clone(),
@@ -388,6 +393,104 @@ mod tests {
     }
 
     /// Home's Start and the Tasks panel's batches, with a fake agent that answers at once.
+    /// "Right here": no copy and no new branch — the agent works in the project's folder on its
+    /// current branch; its Changes count from the commit it started on; it can't be merged, and
+    /// forgetting it leaves the folder as it is.
+    #[test]
+    #[cfg(unix)]
+    fn right_here_chats_work_in_the_projects_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let git = |args: &[&str]| {
+            let out = crate::git::run_git(
+                r,
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                None,
+            );
+            assert!(out.ok, "{}", out.text);
+            out.text
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.com"]);
+        std::fs::write(r.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        git(&["checkout", "-q", "-b", "feature/core"]);
+        let start = git(&["rev-parse", "HEAD"]);
+        // the fake agent writes a file where it runs
+        let bin = tempfile::tempdir().unwrap();
+        let exe = bin.path().join("claude");
+        std::fs::write(&exe, "#!/bin/sh\ncat > /dev/null\necho made > made.txt\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = eframe::egui::Context::default();
+        let mut a = Agents::new(
+            &ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            Default::default(),
+            Vec::new(),
+        );
+        let wt = tempfile::tempdir().unwrap();
+        a.worktree_root = wt.path().to_path_buf();
+        let id = a.start_chat(
+            StartReq {
+                here: true,
+                repo: r.to_path_buf(),
+                repo_name: "demo".into(),
+                base: "main".into(),
+                prompt: "make a file".into(),
+                kind: AgentKind::Claude,
+                model: String::new(),
+                mode: StartMode::Chat,
+                plan: false,
+            },
+            exe,
+        );
+        for _ in 0..400 {
+            a.poll();
+            if !a.any_running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let t = a.tasks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(t.worktree, r, "no copy: the project's folder");
+        assert_eq!(
+            t.branch, "feature/core",
+            "its current branch, not a new one"
+        );
+        assert!(t.x.here && t.worktree_ready);
+        assert_eq!(
+            t.review_base(),
+            start,
+            "Changes count from where it started"
+        );
+        assert_eq!(
+            std::fs::read_to_string(r.join("made.txt")).unwrap(),
+            "made\n"
+        );
+        assert_eq!(
+            std::fs::read_dir(wt.path()).unwrap().count(),
+            0,
+            "no worktree made"
+        );
+        assert!(git(&["branch", "--list", "agent/*"]).trim().is_empty());
+        let w = a.workspaces();
+        assert!(!w.iter().find(|w| w.id == id).unwrap().can_merge);
+        // saved and loaded again: still right here
+        let saved = a.saved();
+        let back: Vec<crate::agents::SavedTask> =
+            serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+        assert!(back[0].here && back[0].here_start.as_deref() == Some(start.as_str()));
+        // forgotten: the folder and its work stay
+        a.remove(id);
+        assert!(r.join("made.txt").exists() && r.join(".git").is_dir());
+    }
+
     #[test]
     #[cfg(unix)]
     fn home_starts_chats_and_batches() {
@@ -425,6 +528,7 @@ mod tests {
         let wt = tempfile::tempdir().unwrap();
         a.worktree_root = wt.path().to_path_buf();
         let req = |prompt: &str, mode| StartReq {
+            here: false,
             repo: r.to_path_buf(),
             repo_name: "demo".into(),
             base: "main".into(),

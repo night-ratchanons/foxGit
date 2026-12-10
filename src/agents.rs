@@ -736,6 +736,10 @@ struct Extra {
     merge_push: bool,
     /// The finish (land / merge) was started — once.
     finish_started: bool,
+    /// Works right in the project's folder (`NewTask::here`); `here_start` = the commit it
+    /// started on (what its Changes are compared with).
+    here: bool,
+    here_start: Option<String>,
     /// A second agent reviewing this one's changes.
     reviewer: Option<Runner>,
     review_kind: Option<AgentKind>,
@@ -824,6 +828,11 @@ pub struct SavedTask {
     merge_push: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     finish_started: bool,
+    /// Works right in the project's folder, from this commit (`Extra::here` / `here_start`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    here: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    here_start: Option<String>,
     #[serde(default)]
     fork_from: Option<String>,
     #[serde(default)]
@@ -1010,6 +1019,9 @@ struct NewTask {
     focus: bool,
     /// Push the work onto this existing branch (a pull request's) instead of opening a new PR.
     target: Option<PushTarget>,
+    /// Right here: the agent works in the project's own folder on its current branch — no copy,
+    /// no new branch (Merge / Update from base / Restore don't apply; Discard only forgets it).
+    here: bool,
 }
 
 /// Where an agent chat's work goes instead of a new pull request: an existing branch on the
@@ -1147,6 +1159,8 @@ impl Agents {
                         merge_into: t.merge_into,
                         merge_push: t.merge_push,
                         finish_started: t.finish_started,
+                        here: t.here,
+                        here_start: t.here_start,
                         fork_from: t.fork_from,
                         push_to: t.push_to,
                         tokens: t.tokens,
@@ -1222,6 +1236,8 @@ impl Agents {
                 merge_into: t.x.merge_into.clone(),
                 merge_push: t.x.merge_push,
                 finish_started: t.x.finish_started,
+                here: t.x.here,
+                here_start: t.x.here_start.clone(),
                 fork_from: t.x.fork_from.clone(),
                 push_to: t.x.push_to.clone(),
                 tokens: t.x.tokens,
@@ -1687,6 +1703,7 @@ impl Agents {
                 i + 1
             );
             let f = NewTask {
+                here: false,
                 repo: repo.clone(),
                 repo_name: name.clone(),
                 base: base.clone(),
@@ -1821,6 +1838,7 @@ impl Agents {
                 .unwrap_or(self.last_kind)
         };
         self.new_task = Some(NewTask {
+            here: false,
             repo: repo.to_path_buf(),
             repo_name: repo_name.to_string(),
             base: base.to_string(),
@@ -1865,8 +1883,28 @@ impl Agents {
                 ui.label(RichText::new("✨").size(24.0).color(p.accent_hover));
                 ui.vertical(|ui| {
                     ui.label(RichText::new("New agent chat").size(18.0).strong().color(p.text_strong));
+                    // the folder's branch, read now and then (not every frame)
+                    let head = if f.here {
+                        let id = egui::Id::unique(("new_chat_here_head", &f.repo));
+                        let now = ui.input(|i| i.time);
+                        match ui.data(|d| d.get_temp::<(f64, String)>(id)) {
+                            Some((at, h)) if now - at < 2.0 => h,
+                            _ => {
+                                let h = head_of(&f.repo).0;
+                                ui.data_mut(|d| d.insert_temp(id, (now, h.clone())));
+                                h
+                            }
+                        }
+                    } else {
+                        String::new()
+                    };
                     ui.label(
-                        RichText::new(format!("{} · starts from {}", f.repo_name, f.base)).color(p.subtext),
+                        RichText::new(if f.here {
+                            format!("{} · right here, on {head}", f.repo_name)
+                        } else {
+                            format!("{} · starts from {}", f.repo_name, f.base)
+                        })
+                        .color(p.subtext),
                     );
                 });
             });
@@ -2039,11 +2077,18 @@ impl Agents {
                     edit_ws = true;
                 }
             });
+            ui.checkbox(&mut f.here, "Right here — in the project's folder, on its current branch")
+                .on_hover_text(
+                    "No copy and no new branch: the agent edits your folder directly, like running it in a terminal. Merge, Update from base and Restore don't apply; commit from Git → Changes.",
+                );
             ui.label(
-                RichText::new(
+                RichText::new(if f.here {
+                    "It works right in your folder — its edits are your working copy, next to yours. \
+                     One agent at a time here; commit from Git → Changes when you're happy."
+                } else {
                     "It works in its own copy of the repository (a git worktree on a new agent/… branch) — \
-                     your folder isn't touched. You can keep chatting with it, then review and merge.",
-                )
+                     your folder isn't touched. You can keep chatting with it, then review and merge."
+                })
                 .small()
                 .color(p.faint),
             );
@@ -2125,6 +2170,7 @@ impl Agents {
         let d = self.drafts.remove(i);
         let installed: Vec<_> = AgentKind::all().iter().map(|k| (*k, k.find())).collect();
         self.new_task = Some(NewTask {
+            here: false,
             repo: d.repo,
             repo_name: d.repo_name,
             base: d.base,
@@ -2295,10 +2341,14 @@ impl Agents {
             self.last_models.retain(|(k, _)| *k != f.kind);
             self.last_models.push((f.kind, f.model.clone()));
         }
-        let kinds: Vec<AgentKind> = std::iter::once(f.kind)
-            .chain(f.also.iter().copied())
-            .collect();
-        let total = kinds.len() * f.copies;
+        // right here: one chat in the folder (several can't share it)
+        let (also, copies) = if f.here {
+            (Vec::new(), 1)
+        } else {
+            (f.also.clone(), f.copies)
+        };
+        let kinds: Vec<AgentKind> = std::iter::once(f.kind).chain(also).collect();
+        let total = kinds.len() * copies;
         let mut group = None;
         let mut first = None;
         for (ki, kind) in kinds.iter().enumerate() {
@@ -2310,8 +2360,9 @@ impl Agents {
             else {
                 continue;
             };
-            for c in 0..f.copies {
+            for c in 0..copies {
                 let one = NewTask {
+                    here: f.here,
                     repo: f.repo.clone(),
                     repo_name: f.repo_name.clone(),
                     base: f.base.clone(),
@@ -2359,6 +2410,14 @@ impl Agents {
                 // several runs: show them side by side on the board
                 self.show_board = true;
             }
+        }
+    }
+
+    /// Dev only (`FOXGIT_DEMO=newchat:here`): New chat with "Right here" ticked.
+    #[cfg(debug_assertions)]
+    pub fn demo_here(&mut self) {
+        if let Some(f) = &mut self.new_task {
+            f.here = true;
         }
     }
 
@@ -2597,7 +2656,12 @@ impl Agents {
             sanitize(&f.repo_name),
             path_hash(&f.repo) & 0xff_ffff
         );
-        let worktree = self.worktree_root.join(repo_key).join(&slug);
+        // right here: the project's own folder, on its current branch (no copy)
+        let here = f.here.then(|| head_of(&f.repo));
+        let worktree = match &here {
+            Some(_) => f.repo.clone(),
+            None => self.worktree_root.join(repo_key).join(&slug),
+        };
         let terminal_mode = f.mode == StartMode::Terminal;
         // Chat with no first message: an empty chat, waiting for you
         let empty_chat = !terminal_mode && f.prompt.trim().is_empty();
@@ -2609,17 +2673,24 @@ impl Agents {
         let mut envs = profile_env(&self.profiles, f.profile.as_deref(), f.kind);
         envs.extend(workspace::env(&f.repo, &worktree, id));
         let cfg = self.repo_cfg(&f.repo);
-        let setup =
-            (!cfg.copy.is_empty() || !cfg.setup.trim().is_empty()).then(|| workspace::Setup {
+        let setup = (here.is_none() && (!cfg.copy.is_empty() || !cfg.setup.trim().is_empty()))
+            .then(|| workspace::Setup {
                 root: f.repo.clone(),
                 copy: cfg.copy.clone(),
                 cmd: cfg.setup.clone(),
             });
         let hint = self.take_hint(&f.repo, &f.prompt);
         let links = hint.as_ref().map(|h| h.links.clone()).unwrap_or_default();
-        let branch = hint
-            .and_then(|h| remote::hint_branch_name(&f.repo, &h.branch))
-            .unwrap_or_else(|| format!("agent/{slug}"));
+        let branch = match &here {
+            Some((head, _)) => head.clone(),
+            None => hint
+                .and_then(|h| remote::hint_branch_name(&f.repo, &h.branch))
+                .unwrap_or_else(|| format!("agent/{slug}")),
+        };
+        let base = match &here {
+            Some((head, _)) => head.clone(),
+            None => f.base,
+        };
         let mut task = Task {
             id,
             kind: f.kind,
@@ -2627,14 +2698,14 @@ impl Agents {
             repo: f.repo,
             worktree,
             branch,
-            base: f.base,
+            base,
             run_commands: f.run_commands,
             status: Status::Running,
             session: None,
             log: Vec::new(),
             cost: 0.0,
             changes: (0, 0),
-            worktree_ready: false,
+            worktree_ready: here.is_some(),
             queue: VecDeque::new(),
             input: String::new(),
             started: None,
@@ -2659,9 +2730,21 @@ impl Agents {
                 run_cmd: cfg.run.clone(),
                 setup,
                 links,
+                here: here.is_some(),
+                here_start: here.as_ref().and_then(|h| h.1.clone()),
                 ..Default::default()
             },
         };
+        if here.is_some() {
+            task.push(
+                Role::Info,
+                format!(
+                    "Working right in your folder on {} — no copy: {}'s edits are your working copy. Commit them from Git → Changes when you're happy.",
+                    task.branch,
+                    f.kind.name()
+                ),
+            );
+        }
         if terminal_mode || empty_chat {
             // make its copy of the repository now; then run the agent's own interface in it
             // (Terminal), or wait for the first message (empty chat)
@@ -2676,7 +2759,7 @@ impl Agents {
                         f.kind.name()
                     ),
                 );
-            } else {
+            } else if here.is_none() {
                 task.push(
                     Role::Info,
                     format!(
@@ -2686,6 +2769,8 @@ impl Agents {
                     ),
                 );
             }
+        }
+        if (terminal_mode || empty_chat) && here.is_none() {
             let (tx, rx) = channel();
             let (repo, wt, branch, base, ctx) = (
                 task.repo.clone(),
@@ -2705,7 +2790,7 @@ impl Agents {
                 ctx.request_repaint();
             });
             task.creating = Some(rx);
-        } else {
+        } else if !(terminal_mode || empty_chat) {
             task.send(f.prompt.trim().to_string(), exe, &self.ctx);
         }
         self.tasks.push(task);
@@ -3130,6 +3215,7 @@ fn board_card(ui: &mut egui::Ui, t: &Task, compare: bool, width: f32, out: &mut 
                 }
                 ui.add_space(4.0);
                 let can_merge = !running
+                    && !t.x.here
                     && t.worktree_ready
                     && files + commits > 0
                     && t.status != Status::Merged;
@@ -3652,6 +3738,15 @@ impl Task {
             .start(&self.worktree, ctx, &t.label, Some(&t.command))
     }
 
+    /// What its Changes are compared with: the base branch's merge-base, or — right in the
+    /// project's folder — the commit it started on.
+    pub(crate) fn review_base(&self) -> String {
+        match (&self.x.here, &self.x.here_start) {
+            (true, Some(start)) => start.clone(),
+            _ => self.base.clone(),
+        }
+    }
+
     fn merge_action(&self, squash: bool) -> TaskAction {
         TaskAction::Merge {
             task: self.id,
@@ -3678,16 +3773,12 @@ impl Task {
     /// Count changed files in the worktree and commits on the branch.
     fn refresh_changes(&mut self) {
         let files = self.uncommitted();
+        let since = self.review_base();
         let commits = git2::Repository::open(&self.worktree)
             .ok()
             .and_then(|r| {
                 let head = r.head().ok()?.target()?;
-                let base = r
-                    .revparse_single(&self.base)
-                    .ok()?
-                    .peel_to_commit()
-                    .ok()?
-                    .id();
+                let base = r.revparse_single(&since).ok()?.peel_to_commit().ok()?.id();
                 r.graph_ahead_behind(head, base).ok().map(|(a, _)| a)
             })
             .unwrap_or(0);
@@ -3757,6 +3848,22 @@ fn profile_env(profiles: &[Profile], name: Option<&str>, kind: AgentKind) -> Vec
     name.and_then(|n| profiles.iter().find(|p| p.name == n && p.kind == kind))
         .map(|p| p.env())
         .unwrap_or_default()
+}
+
+/// A project's current branch ("HEAD" when detached) and the commit it's on (libgit2).
+fn head_of(repo: &Path) -> (String, Option<String>) {
+    let Ok(r) = git2::Repository::open(repo) else {
+        return ("HEAD".into(), None);
+    };
+    let Ok(h) = r.head() else {
+        return ("HEAD".into(), None);
+    };
+    let name = if r.head_detached().unwrap_or(false) {
+        "HEAD".to_string()
+    } else {
+        h.shorthand().unwrap_or("HEAD").to_string()
+    };
+    (name, h.target().map(|o| o.to_string()))
 }
 
 /// `git worktree add -b <branch> <dir> <base>` for an agent's copy of the repository.
@@ -4231,6 +4338,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","ses
         agents.worktree_root = wt_root.path().to_path_buf();
         let id = agents.create(
             NewTask {
+                here: false,
                 repo: r.to_path_buf(),
                 repo_name: "demo".into(),
                 base: "main".into(),
@@ -4401,6 +4509,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","ses
         agents.worktree_root = wt_root.path().to_path_buf();
         let id = agents.create(
             NewTask {
+                here: false,
                 repo: r.to_path_buf(),
                 repo_name: "demo".into(),
                 base: "main".into(),
@@ -4509,6 +4618,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
         agents.worktree_root = wt_root.path().to_path_buf();
         let id = agents.create(
             NewTask {
+                here: false,
                 repo: r.to_path_buf(),
                 repo_name: "demo".into(),
                 base: "main".into(),
@@ -4637,6 +4747,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
         let wt_root = tempfile::tempdir().unwrap();
         agents.worktree_root = wt_root.path().to_path_buf();
         agents.new_task = Some(NewTask {
+            here: false,
             repo: r.to_path_buf(),
             repo_name: "demo".into(),
             base: "main".into(),
@@ -4725,6 +4836,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
         agents.worktree_root = wt_root.path().to_path_buf();
         let id = agents.create(
             NewTask {
+                here: false,
                 repo: r.to_path_buf(),
                 repo_name: "demo".into(),
                 base: "main".into(),

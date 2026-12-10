@@ -74,6 +74,8 @@ pub enum HomeEvent {
 pub struct Start {
     pub repo: PathBuf,
     pub base: String,
+    /// Right in the project's folder on its current branch (no copy).
+    pub here: bool,
     pub prompt: String,
     pub kind: AgentKind,
     pub model: String,

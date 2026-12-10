@@ -49,6 +49,7 @@ pub fn start(
     let exe = find(kind).ok_or_else(|| format!("{} isn't installed", kind.name()))?;
     let id = a.create(
         NewTask {
+            here: false,
             repo: repo.to_path_buf(),
             repo_name: repo_name.to_string(),
             base: base.to_string(),

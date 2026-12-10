@@ -13,6 +13,12 @@ into the GitHub Release notes.
 - **Agent chats are easier to read.** The conversation and the message box sit in a centred
   column (at most ~860 pt) however wide the window is; answers are larger (15 pt) with more line
   height and more room between paragraphs, headings and lists — Thai reads more comfortably too.
+- **Chat right on the branch you're on.** New chat has **Right here — in the project's folder,
+  on its current branch**, and Home's branch picker starts with **Right here — on <branch>**: no
+  copy and no new branch, the agent edits your folder like running it in a terminal (commit from
+  Git → Changes). Merge, Update from base and Restore don't apply to such a chat, Discard only
+  removes it from the list, and FoxLayers refuses to delete, reset or merge a project's own folder
+  as if it were an agent's copy, whatever asks.
 
 ## [0.4.1] - 2026-12-10
 

@@ -1001,6 +1001,12 @@ fn agent_finish(
     }
 }
 
+/// A repository's main working tree (its `.git` is a folder) — an agent's copy is a linked
+/// worktree, whose `.git` is a file.
+pub fn is_main_worktree(dir: &str) -> bool {
+    Path::new(dir).join(".git").is_dir()
+}
+
 /// Whether the local branch `target` has every commit of the local branch `branch` (libgit2).
 pub fn branch_contains(repo: &Path, target: &str, branch: &str) -> bool {
     let Ok(r) = git2::Repository::open(repo) else {
@@ -1612,6 +1618,22 @@ impl Op {
 
         let steps: Vec<(Vec<String>, Option<Vec<u8>>)> = match self {
             Op::Wc(w) => return w.run(dir),
+            // a chat working right in a project's folder (no copy of its own): never remove,
+            // reset or merge that folder as if it were an agent's copy
+            Op::AgentCleanup { worktree, .. }
+            | Op::AgentRestore { worktree, .. }
+            | Op::AgentMerge { worktree, .. }
+            | Op::AgentSync { worktree, .. }
+                if is_main_worktree(worktree) =>
+            {
+                return CmdOutput {
+                    ok: false,
+                    text: format!(
+                        "{worktree} is a project's own folder, not an agent's copy — FoxLayers \
+                         doesn't remove, reset or merge it for a chat"
+                    ),
+                };
+            }
             Op::AgentFinish {
                 worktree,
                 branch,
@@ -3026,6 +3048,57 @@ mod tests {
             "{remote_log}"
         );
         assert!(remote_log.contains("theirs"), "{remote_log}");
+    }
+
+    /// A chat working right in the project's folder: discarding / restoring / merging it never
+    /// touches the folder or its branch.
+    #[test]
+    fn agent_ops_never_touch_a_projects_own_folder() {
+        let t = setup();
+        let d = t.path();
+        let ds = d.display().to_string();
+        fs::write(d.join("mine.txt"), "my work\n").unwrap();
+        for op in [
+            Op::AgentCleanup {
+                worktree: ds.clone(),
+                branch: "main".into(),
+                delete_branch: true,
+            },
+            Op::AgentRestore {
+                worktree: ds.clone(),
+                head: "HEAD~1".into(),
+                snapshot: "HEAD~1".into(),
+            },
+            Op::AgentSync {
+                worktree: ds.clone(),
+                base: "feature".into(),
+            },
+        ] {
+            let out = op.run(d);
+            assert!(
+                !out.ok && out.text.contains("project's own folder"),
+                "{}",
+                out.text
+            );
+        }
+        assert!(d.join(".git").is_dir());
+        assert_eq!(fs::read_to_string(d.join("mine.txt")).unwrap(), "my work\n");
+        assert_eq!(git_out(d, &["branch", "--show-current"]), "main");
+        assert!(!git_out(d, &["branch", "--list", "main"]).trim().is_empty());
+        // an agent's copy (a linked worktree) is still fine to remove
+        let wt_dir = tempfile::tempdir().unwrap();
+        let wt = wt_dir.path().join("task");
+        let wts = wt.display().to_string();
+        git(d, &["worktree", "add", "-q", "-b", "agent/x", &wts, "main"]);
+        assert!(!is_main_worktree(&wts) && is_main_worktree(&ds));
+        let out = Op::AgentCleanup {
+            worktree: wts,
+            branch: "agent/x".into(),
+            delete_branch: true,
+        }
+        .run(d);
+        assert!(out.ok, "{}", out.text);
+        assert!(!wt.exists());
     }
 
     #[test]

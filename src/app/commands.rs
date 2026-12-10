@@ -650,6 +650,9 @@ impl FoxGitApp {
                         .clone()
                         .unwrap_or_else(|| "HEAD".into());
                     self.agents.open_new(&p, &n, &base, "");
+                    if arg == "here" {
+                        self.agents.demo_here();
+                    }
                     if arg == "terminal-start" {
                         self.agents.demo_mode(true);
                         self.agents.open_new(&p, &n, &base, "");

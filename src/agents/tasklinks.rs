@@ -47,6 +47,7 @@ impl Agents {
         self.last_models.retain(|(k, _)| *k != s.kind);
         self.last_models.push((s.kind, s.model.clone()));
         let new = |prompt: &str| NewTask {
+            here: false,
             repo: s.repo.clone(),
             repo_name: s.repo_name.clone(),
             base: s.base.clone(),

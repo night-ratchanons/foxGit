@@ -242,13 +242,14 @@ fn you(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runnin
                 pos2(r.rect.left() - 176.0, r.rect.top()),
                 vec2(170.0, 20.0),
             );
-            if ui
-                .put(
-                    b,
-                    egui::Button::new(RichText::new("↶ Restore files to here").small()),
-                )
-                .on_hover_text("Put the agent's copy back to how it was before this message")
-                .clicked()
+            if !t.x.here
+                && ui
+                    .put(
+                        b,
+                        egui::Button::new(RichText::new("↶ Restore files to here").small()),
+                    )
+                    .on_hover_text("Put the agent's copy back to how it was before this message")
+                    .clicked()
             {
                 cx.restore = Some(k);
             }
@@ -261,7 +262,7 @@ fn activity(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, a: &Activit
     let p = lk.p;
     let open = t.x.wb.expanded.contains(&a.first);
     if !a.edits.is_empty() && t.worktree_ready {
-        let (wt, base) = (t.worktree.clone(), t.base.clone());
+        let (wt, base) = (t.worktree.clone(), t.review_base());
         t.review.ensure(ui.ctx(), &wt, &base);
     }
     let max = ui.available_width() * 0.94;

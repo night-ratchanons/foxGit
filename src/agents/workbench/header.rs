@@ -331,6 +331,9 @@ fn primary(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, prim: Primar
         Primary::Review => {
             let label = if t.x.push_to.is_some() {
                 "Review & push"
+            } else if t.x.here {
+                // right in your folder: nothing to merge, commit it from Git → Changes
+                "Review changes"
             } else {
                 "Review & merge"
             };
@@ -385,6 +388,7 @@ pub(super) fn merge_menu(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, with_merg
         }
     } else {
         if with_merge
+            && !t.x.here
             && ui
                 .add_enabled(can, egui::Button::new(format!("Merge into {}", t.base)))
                 .on_hover_text("Commit the agent's changes on its branch, then merge the branch")
@@ -393,13 +397,14 @@ pub(super) fn merge_menu(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, with_merg
             cx.out.push(t.merge_action(false));
             ui.close();
         }
-        if ui
-            .add_enabled(can, egui::Button::new("Squash into staged changes"))
-            .on_hover_text(format!(
-                "Bring the changes into {} as staged changes, without a merge commit",
-                t.base
-            ))
-            .clicked()
+        if !t.x.here
+            && ui
+                .add_enabled(can, egui::Button::new("Squash into staged changes"))
+                .on_hover_text(format!(
+                    "Bring the changes into {} as staged changes, without a merge commit",
+                    t.base
+                ))
+                .clicked()
         {
             cx.out.push(t.merge_action(true));
             ui.close();
@@ -497,7 +502,8 @@ fn more_menu(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, running: bool, inspec
             }
         });
         ui.separator();
-        if ui
+        if !t.x.here
+            && ui
             .add_enabled(ready && !running, egui::Button::new(format!("Update from {}", t.base)))
             .on_hover_text(format!("Merge {}'s new commits into the agent's copy", t.base))
             .clicked()

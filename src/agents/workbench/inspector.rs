@@ -272,7 +272,7 @@ fn changes(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, running: boo
                     });
             });
     }
-    let (wt, base, ready) = (t.worktree.clone(), t.base.clone(), t.worktree_ready);
+    let (wt, base, ready) = (t.worktree.clone(), t.review_base(), t.worktree_ready);
     let editing = t.editing_now();
     for a in t
         .review
@@ -450,7 +450,8 @@ fn info(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, running: bool) 
                                 .truncate(),
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui
+                                if !t.x.here
+                                    && ui
                                     .add_enabled(!running, egui::Button::new("Restore").small())
                                     .on_hover_text("Put the agent's copy back to how it was then (asks first)")
                                     .clicked()

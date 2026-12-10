@@ -1996,6 +1996,30 @@ impl FoxGitApp {
     fn apply_agent_actions(&mut self, acts: Vec<agents::TaskAction>) {
         for a in acts {
             match a {
+                // a chat working right in the project's folder: nothing to merge, sync or reset
+                // there, and discarding it only forgets the chat
+                agents::TaskAction::Merge { repo, worktree, .. }
+                | agents::TaskAction::Sync { repo, worktree, .. }
+                | agents::TaskAction::Restore { repo, worktree, .. }
+                    if worktree == repo =>
+                {
+                    self.notify(
+                        "This chat works right in your folder — its changes are already there; commit them from Git → Changes".into(),
+                        false,
+                    );
+                }
+                agents::TaskAction::Discard {
+                    task,
+                    repo,
+                    worktree,
+                    ..
+                } if worktree == repo => {
+                    self.agents.remove(task);
+                    self.notify(
+                        "Chat removed — your folder and its branch are as they were".into(),
+                        true,
+                    );
+                }
                 agents::TaskAction::Review(path) => self.open_repo(&path),
                 agents::TaskAction::Merge {
                     task,

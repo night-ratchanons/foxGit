@@ -20,6 +20,9 @@ pub struct Composer {
     pub repo: Option<PathBuf>,
     /// The base branch picked for `repo` (None = its current branch).
     pub base: Option<(PathBuf, String)>,
+    /// "Right here" picked for this project: the agent works in its folder, on its current
+    /// branch (no copy).
+    pub here: Option<PathBuf>,
     pub kind: Option<AgentKind>,
     /// The model picked for `kind` (None = the one used last).
     pub model: Option<(AgentKind, String)>,
@@ -217,6 +220,7 @@ impl Composer {
         let has_text = !self.text.trim().is_empty();
         if (submit && (has_text || mode == StartMode::Terminal)) || empty {
             out.push(HomeEvent::Start(Start {
+                here: self.here.as_ref() == Some(&repo.path),
                 repo: repo.path.clone(),
                 base,
                 prompt: if empty {
@@ -339,16 +343,44 @@ impl Composer {
         base: &str,
     ) -> egui::Response {
         let p = pal(ui);
+        let here = repo.is_some_and(|r| self.here.as_ref() == Some(&r.path));
+        let head = d
+            .branches
+            .as_ref()
+            .map(|(_, h)| h.clone())
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "HEAD".into());
         let r = look::picker(
             ui,
             Id::unique("home_pick_base"),
             Lead::Icon("branch"),
-            &format!("from {base}"),
+            &if here {
+                format!("right here · {head}")
+            } else {
+                format!("from {base}")
+            },
         )
-        .on_hover_text("The branch the new workspace starts from");
+        .on_hover_text(if here {
+            "The agent works right in the project's folder, on its current branch — no copy"
+        } else {
+            "The branch the new workspace starts from"
+        });
         let Some(repo) = repo else { return r };
         egui::Popup::menu(&r).show(|ui| {
-            ui.set_min_width(200.0);
+            ui.set_min_width(240.0);
+            // right here: no copy, the folder's own branch
+            if ui
+                .selectable_label(here, format!("Right here — on {head}, in your folder"))
+                .on_hover_text(
+                    "No copy and no new branch: the agent edits the project's folder on its current branch, like running it in a terminal. Commit from Git → Changes.",
+                )
+                .clicked()
+            {
+                self.here = Some(repo.path.clone());
+                ui.close();
+            }
+            ui.separator();
+            ui.label(RichText::new("Its own copy, a new branch from:").small().color(p.faint));
             match &d.branches {
                 None => {
                     ui.horizontal(|ui| {
@@ -366,8 +398,9 @@ impl Composer {
                                 } else {
                                     b.clone()
                                 };
-                                if ui.selectable_label(b == base, label).clicked() {
+                                if ui.selectable_label(!here && b == base, label).clicked() {
                                     self.base = Some((repo.path.clone(), b.clone()));
+                                    self.here = None;
                                     ui.close();
                                 }
                             }

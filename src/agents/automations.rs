@@ -625,6 +625,7 @@ pub(super) fn start(
         .unwrap_or_else(|| "repo".into());
     let task = a.create(
         NewTask {
+            here: false,
             repo: au.repo.clone(),
             repo_name,
             base,

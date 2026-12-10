@@ -1249,6 +1249,7 @@ echo '{"type":"result","status":"success","stats":{"input_tokens":100,"output_to
         let img = eframe::egui::ColorImage::new([1, 1], vec![eframe::egui::Color32::RED]);
         let m = super::super::attach::stage_image(&img).unwrap();
         let new = |kind: AgentKind, prompt: String| NewTask {
+            here: false,
             repo: r.to_path_buf(),
             repo_name: "demo".into(),
             base: "main".into(),
