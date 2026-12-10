@@ -1039,6 +1039,8 @@ impl Hub {
         }
 
         let screen = ctx.content_rect();
+        // Esc with a branch list open closes only the list, not the form
+        let list_open = egui::Popup::is_any_open(ctx);
         egui::Modal::new(egui::Id::unique("hub_new_pr")).show(ctx, |ui| {
             let width = (screen.width() - 80.0).clamp(560.0, 1000.0);
             ui.set_width(width);
@@ -1054,20 +1056,27 @@ impl Hub {
             let mut head_changed = false;
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("base:").color(p.subtext));
+                // a click in the filter must not close the list (a ComboBox closes on any click)
                 egui::ComboBox::from_id_salt("new_pr_base")
                     .selected_text(RichText::new(f.base.as_str()).monospace())
                     .width(240.0)
                     .height(360.0)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show_ui(ui, |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut f.base_filter).hint_text("🔍  Filter branches").desired_width(f32::INFINITY));
+                        let enter = filter_field(ui, &mut f.base_filter);
                         let q = f.base_filter.trim().to_lowercase();
+                        let mut pick = None;
                         for b in f.remote_branches.iter().filter(|b| **b != f.head && (q.is_empty() || b.to_lowercase().contains(&q))) {
                             let label = if f.default_branch.as_deref() == Some(b.as_str()) { format!("{b}   (default)") } else { b.clone() };
-                            if ui.selectable_label(f.base == *b, label).clicked() {
-                                f.base = b.clone();
-                                f.base_auto = false;
-                                ui.close();
+                            if ui.selectable_label(f.base == *b, label).clicked() || (enter && pick.is_none()) {
+                                pick = Some(b.clone());
                             }
+                        }
+                        if let Some(b) = pick {
+                            f.base = b;
+                            f.base_auto = false;
+                            f.base_filter.clear();
+                            ui.close();
                         }
                     });
                 if let Some((k, _)) = f.stacked.as_ref().filter(|(_, b)| *b == f.base) {
@@ -1089,10 +1098,12 @@ impl Hub {
                         .selected_text(RichText::new(shown).monospace())
                         .width(300.0)
                         .height(360.0)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .show_ui(ui, |ui| {
-                            ui.add(egui::TextEdit::singleline(&mut f.head_filter).hint_text("🔍  Filter branches").desired_width(f32::INFINITY));
+                            let enter = filter_field(ui, &mut f.head_filter);
                             let q = f.head_filter.trim().to_lowercase();
                             let mut section = "";
+                            let mut pick = None;
                             for (i, h) in f.heads.iter().enumerate().filter(|(_, h)| q.is_empty() || h.name.to_lowercase().contains(&q)) {
                                 let sec = if i == 0 { "CURRENT BRANCH" } else if h.on_remote { "ON THE REMOTE" } else { "LOCAL ONLY — PUSHED FIRST" };
                                 if sec != section {
@@ -1100,11 +1111,17 @@ impl Hub {
                                     ui.label(RichText::new(sec).small().color(p.faint));
                                 }
                                 let label = if h.push && h.on_remote { format!("{}   ↑ local commits, pushed first", h.name) } else { h.name.clone() };
-                                if ui.selectable_label(f.head == h.name, label).clicked() && f.head != h.name {
-                                    f.head = h.name.clone();
-                                    head_changed = true;
-                                    ui.close();
+                                if ui.selectable_label(f.head == h.name, label).clicked() || (enter && pick.is_none()) {
+                                    pick = Some(h.name.clone());
                                 }
+                            }
+                            if let Some(h) = pick {
+                                if f.head != h {
+                                    f.head = h;
+                                    head_changed = true;
+                                }
+                                f.head_filter.clear();
+                                ui.close();
                             }
                         });
                 }
@@ -1392,7 +1409,7 @@ impl Hub {
                         ui.close();
                     }
                 });
-                if ui.add(egui::Button::new("Cancel").min_size(vec2(0.0, 28.0))).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if ui.add(egui::Button::new("Cancel").min_size(vec2(0.0, 28.0))).clicked() || (!list_open && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
                     close = true;
                 }
                 if f.needs_push {
@@ -2522,6 +2539,21 @@ fn head_options(
     out
 }
 
+/// The filter at the top of the New pull request form's branch lists: has the keyboard while the
+/// list is open (unless the pointer is pressing something), so typing narrows it at once.
+/// True when Enter was pressed in it — the caller picks the first branch shown.
+fn filter_field(ui: &mut egui::Ui, text: &mut String) -> bool {
+    let r = ui.add(
+        egui::TextEdit::singleline(text)
+            .hint_text("🔍  Filter branches")
+            .desired_width(f32::INFINITY),
+    );
+    if !r.has_focus() && !r.lost_focus() && !ui.input(|i| i.pointer.any_down()) {
+        r.request_focus();
+    }
+    r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+}
+
 /// Base for a new pull request: the one asked for, else GitHub's default branch, else a usual
 /// name, else the first remote branch — never the head itself.
 fn pick_base(
@@ -2992,6 +3024,86 @@ fn bubble(ui: &mut egui::Ui, who: &str, when: &str, text: &str, tag: Option<(&st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The New pull request form's branch list (a ComboBox) stays open when its filter is
+    /// clicked, takes typing, and Enter picks the first branch shown — driven with real events.
+    #[test]
+    fn branch_list_filter_can_be_clicked_and_typed_in() {
+        use egui::{Event, PointerButton, Popup};
+        use std::cell::{Cell, RefCell};
+        let ctx = egui::Context::default();
+        let branches = ["develop", "feature/core", "main"];
+        let filter = RefCell::new(String::new());
+        let picked = RefCell::new(None::<String>);
+        let (button, field) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+        let frame = |events: Vec<Event>| {
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 500.0))),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                let r = egui::ComboBox::from_id_salt("t_base")
+                    .selected_text("develop")
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show_ui(ui, |ui| {
+                        let mut f = filter.borrow_mut();
+                        let enter = filter_field(ui, &mut f);
+                        field.set(ui.min_rect());
+                        let q = f.trim().to_lowercase();
+                        for b in branches.iter().filter(|b| b.contains(&q)) {
+                            if ui.selectable_label(false, *b).clicked() || enter {
+                                *picked.borrow_mut() = Some(b.to_string());
+                                ui.close();
+                                break;
+                            }
+                        }
+                    });
+                button.set(r.response.rect);
+            });
+            out.drop_without_applying_deltas();
+        };
+        let click = |pos| {
+            frame(vec![Event::PointerMoved(pos)]);
+            frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            }]);
+            frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }]);
+        };
+        frame(vec![]);
+        click(button.get().center());
+        frame(vec![]);
+        assert!(Popup::is_any_open(&ctx), "the list opened");
+        // a click in the filter (its top row) leaves the list open
+        let f = field.get();
+        click(pos2(f.center().x, f.top() + 8.0));
+        frame(vec![]);
+        assert!(
+            Popup::is_any_open(&ctx),
+            "clicking the filter closed the list"
+        );
+        frame(vec![Event::Text("feat".into())]);
+        assert_eq!(*filter.borrow(), "feat");
+        let enter = |pressed| Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        frame(vec![enter(true), enter(false)]);
+        frame(vec![]);
+        assert_eq!(picked.borrow().as_deref(), Some("feature/core"));
+        assert!(!Popup::is_any_open(&ctx), "picking closes the list");
+    }
 
     #[test]
     fn pull_request_from_and_into_choices() {
