@@ -5,6 +5,13 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+### New
+- **ClickUp: a task opens in a window over the list.** Clicking a task (on the ClickUp page, a
+  project's Tasks or Home) shows its details in a window on top — the list, its filters and
+  your ticks stay right where they were; Esc, a click beside it or × closes it, and a subtask
+  opens in the same window. Two Lists with the same name in "Link … here" now say which folder
+  each is in.
+
 ## [0.3.1] - 2026-12-09
 
 ### Fixed
