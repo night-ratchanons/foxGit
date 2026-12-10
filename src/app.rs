@@ -4983,45 +4983,56 @@ impl eframe::App for FoxGitApp {
 // helpers
 // ---------------------------------------------------------------------------
 
-/// Toolbar update button: (label, hover text).
+/// The title bar's update pill: (line icon, label, hover text, download progress 0…1). The new
+/// version shows in a chip of its own beside the label.
 fn update_button_text(
     stage: &update::Stage,
     v: &str,
     install: &update::Install,
-) -> (String, String) {
+) -> (&'static str, String, String, Option<f32>) {
     use update::Stage;
+    let from = format!("You have {} — FoxLayers {v} is out.", update::VERSION);
     match stage {
         Stage::Downloading { done, total } => {
-            let pct = if *total > 0 {
-                format!(" {}%", done * 100 / total)
-            } else {
-                String::new()
-            };
+            let frac = (*total > 0).then(|| *done as f32 / *total as f32);
             (
-                format!("⬇  Downloading {v}…{pct}"),
-                "Downloading and checking the update in the background".into(),
+                "download",
+                match frac {
+                    Some(f) => format!("Downloading {}%", (f * 100.0) as u32),
+                    None => "Downloading…".into(),
+                },
+                format!("{from}\nDownloading and checking it in the background."),
+                frac,
             )
         }
         Stage::Ready(_) => (
-            "⬆  Restart to update".into(),
+            "upload",
+            "Restart to update".into(),
             format!(
-                "FoxLayers {v} is downloaded and checked. Restart now, or it installs by itself \
-                 when you quit FoxLayers."
+                "{from}\nIt's downloaded and checked. Restart now, or it installs by itself when \
+                 you quit FoxLayers."
             ),
+            None,
         ),
-        Stage::Installing => ("Updating…".into(), String::new()),
+        Stage::Installing => ("upload", "Updating…".into(), from, None),
         Stage::Failed(e) => (
-            format!("⬆  Update to {v}"),
-            format!("Automatic update failed: {e}\nClick to open the download page."),
+            "upload",
+            "Update".into(),
+            format!("{from}\nAutomatic update failed: {e}\nClick to open the download page."),
+            None,
         ),
         Stage::Idle => match install {
             update::Install::Manual(why) => (
-                format!("⬆  Update to {v}"),
-                format!("Open the download page ({why})"),
+                "upload",
+                "Update".into(),
+                format!("{from}\nOpen the download page ({why})."),
+                None,
             ),
             _ => (
-                format!("⬆  Update to {v}"),
-                format!("Download and install FoxLayers {v}"),
+                "upload",
+                "Update".into(),
+                format!("{from}\nClick to download and install it."),
+                None,
             ),
         },
     }

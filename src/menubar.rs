@@ -9,6 +9,9 @@
 //! (assets/menubar/*.png, rendered from the SVGs by scripts/make-menubar-icons.sh): only their
 //! alpha counts, macOS tints them for a light or dark menu bar.
 
+// the pure parts only run on macOS (and in tests everywhere)
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 use crate::agents::overview::{Group, Ws};
 use eframe::egui;
 use std::path::PathBuf;

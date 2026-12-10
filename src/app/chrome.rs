@@ -446,19 +446,9 @@ impl FoxGitApp {
                     .map(|r| (r.version().to_string(), r.page()))
                 {
                     let install = self.updater.install().clone();
-                    let (label, hover) = update_button_text(&self.updater.stage, &v, &install);
-                    let btn =
-                        egui::Button::new(RichText::new(label).small().strong().color(p.on_accent))
-                            .fill(p.accent)
-                            .stroke(Stroke::NONE)
-                            .corner_radius(13.0)
-                            .min_size(vec2(0.0, 26.0));
-                    let resp = ui.add(btn);
-                    let resp = if hover.is_empty() {
-                        resp
-                    } else {
-                        resp.on_hover_text(hover)
-                    };
+                    let (icon, label, hover, progress) =
+                        update_button_text(&self.updater.stage, &v, &install);
+                    let resp = update_pill(ui, icon, &label, &v, progress).on_hover_text(hover);
                     if resp.clicked() {
                         self.update_clicked(&ctx);
                     }
@@ -2507,6 +2497,79 @@ fn ci_state(c: Ci) -> nm::CiState {
         Ci::Failed => nm::CiState::Failing,
         Ci::Running => nm::CiState::Running,
     }
+}
+
+/// The title bar's update pill: [icon · label · vX.Y.Z], the version in a chip of its own, a fill
+/// growing under it while it downloads.
+fn update_pill(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    version: &str,
+    progress: Option<f32>,
+) -> egui::Response {
+    let p = theme::pal(ui);
+    let painter = ui.painter().clone();
+    let text = painter.layout_job(theme::weighted_job(
+        label,
+        12.0,
+        theme::SEMIBOLD,
+        egui::Color32::PLACEHOLDER,
+    ));
+    let ver = painter.layout_job(theme::weighted_job(
+        &format!("v{}", version.trim_start_matches('v')),
+        11.0,
+        theme::SEMIBOLD,
+        egui::Color32::PLACEHOLDER,
+    ));
+    let chip_w = ver.size().x + 14.0;
+    let w = 10.0 + 14.0 + 6.0 + text.size().x + 8.0 + chip_w + 4.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), egui::Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let fill = if resp.hovered() {
+        p.accent_hover
+    } else {
+        p.accent
+    };
+    painter.rect_filled(rect, 13.0, fill);
+    if let Some(f) = progress {
+        let done = egui::Rect::from_min_max(
+            rect.min,
+            pos2(
+                rect.left() + rect.width() * f.clamp(0.0, 1.0),
+                rect.bottom(),
+            ),
+        );
+        painter
+            .with_clip_rect(done)
+            .rect_filled(rect, 13.0, theme::alpha(p.on_accent, 0.18));
+    }
+    let cy = rect.center().y;
+    crate::icons::paint(
+        &painter,
+        icon,
+        pos2(rect.left() + 17.0, cy),
+        14.0,
+        p.on_accent,
+    );
+    let x = rect.left() + 30.0;
+    painter.galley(pos2(x, cy - text.size().y / 2.0), text.clone(), p.on_accent);
+    let chip = egui::Rect::from_min_size(
+        pos2(rect.right() - 4.0 - chip_w, rect.top() + 4.0),
+        vec2(chip_w, 18.0),
+    );
+    painter.rect_filled(chip, 9.0, theme::alpha(p.on_accent, 0.22));
+    painter.galley(
+        pos2(
+            chip.center().x - ver.size().x / 2.0,
+            cy - ver.size().y / 2.0,
+        ),
+        ver,
+        p.on_accent,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]

@@ -5,7 +5,12 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-10
+
 ### New
+- **The update button says which version.** The title bar's update pill shows the new version
+  in a chip of its own — "Update v0.4.0", "Downloading 42% v0.4.0" (with a fill that grows),
+  "Restart to update v0.4.0" — and its hover says which version you have now.
 - **ClickUp: a task opens in a window over the list.** Clicking a task (on the ClickUp page, a
   project's Tasks or Home) shows its details in a window on top — the list, its filters and
   your ticks stay right where they were; Esc, a click beside it or × closes it, and a subtask
