@@ -1,7 +1,8 @@
-//! The pure part of the project-first navigation: the places of level 2 (a project's AI · Git ·
-//! GitHub · Code · Tasks groups, or Home's entries), what's remembered per project (last place,
-//! open groups), the one-line summaries of collapsed groups, the breadcrumb and the project
-//! squares' initials and colours. No egui widgets, so it's unit-tested.
+//! The pure part of the navigation: the places of a project (`Item`, grouped as AI · Git ·
+//! GitHub · Code · Tasks for the shortcuts) or of Home (`HomeItem`), the tabs a project has open
+//! (`Tab`), what's remembered per project (last place, last place per group, open tabs), the
+//! texts of chat rows and the project squares' initials and colours. No egui widgets, so it's
+//! unit-tested.
 
 use crate::agents::overview::{Group as ChatGroup, Ws};
 use eframe::egui::Color32;
@@ -16,37 +17,6 @@ pub enum Group {
     GitHub,
     Code,
     Tasks,
-}
-
-impl Group {
-    pub const ALL: [Group; 5] = [
-        Group::Ai,
-        Group::Git,
-        Group::GitHub,
-        Group::Code,
-        Group::Tasks,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Group::Ai => "AI",
-            Group::Git => "Git",
-            Group::GitHub => "GitHub",
-            Group::Code => "Code",
-            Group::Tasks => "Tasks",
-        }
-    }
-
-    /// Icon before the label (a line icon of `icons.rs`).
-    pub fn icon(self) -> &'static str {
-        match self {
-            Group::Ai => "spark",
-            Group::Git => "branch",
-            Group::GitHub => "pr",
-            Group::Code => "code",
-            Group::Tasks => "tasks",
-        }
-    }
 }
 
 /// A place in a project's menu (level 2) — what level 3 shows.
@@ -67,52 +37,18 @@ pub enum Item {
     Files,
     Search,
     Tasks,
+    /// The New chat page: a big message box, what's going on, the project's tasks.
+    NewChat,
 }
 
 impl Item {
     pub fn group(self) -> Group {
         match self {
-            Item::Chat(_) | Item::Board | Item::Automations => Group::Ai,
+            Item::Chat(_) | Item::Board | Item::Automations | Item::NewChat => Group::Ai,
             Item::Changes | Item::History => Group::Git,
             Item::Pulls | Item::Issues | Item::Actions | Item::Releases | Item::Ci => Group::GitHub,
             Item::Files | Item::Search => Group::Code,
             Item::Tasks => Group::Tasks,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Item::Chat(_) => "Chat",
-            Item::Board => "Board",
-            Item::Automations => "Automations",
-            Item::Changes => "Changes",
-            Item::History => "History",
-            Item::Pulls => "Pull requests",
-            Item::Issues => "Issues",
-            Item::Actions => "Actions",
-            Item::Releases => "Releases",
-            Item::Ci => "CI",
-            Item::Files => "Files",
-            Item::Search => "Search",
-            Item::Tasks => "Tasks",
-        }
-    }
-
-    pub fn icon(self) -> &'static str {
-        match self {
-            Item::Chat(_) => "spark",
-            Item::Board => "board",
-            Item::Automations => "timer",
-            Item::Changes => "changes",
-            Item::History => "history",
-            Item::Pulls => "pr",
-            Item::Issues => "gh",
-            Item::Actions => "play",
-            Item::Releases => "tag",
-            Item::Ci => "ccheck",
-            Item::Files => "folder",
-            Item::Search => "search",
-            Item::Tasks => "tasks",
         }
     }
 
@@ -144,34 +80,6 @@ pub enum HomeItem {
 }
 
 impl HomeItem {
-    pub fn label(self) -> &'static str {
-        match self {
-            HomeItem::Overview => "Overview",
-            HomeItem::NeedsYou => "Needs you",
-            HomeItem::Working => "Working",
-            HomeItem::Ready => "Ready for review",
-            HomeItem::ClickUp => "ClickUp",
-            HomeItem::Linear => "Linear",
-            HomeItem::GitHubInbox => "GitHub inbox",
-            HomeItem::Automations => "Automations",
-            HomeItem::Board => "Board — all projects",
-        }
-    }
-
-    pub fn icon(self) -> &'static str {
-        match self {
-            HomeItem::Overview => "pulse",
-            HomeItem::NeedsYou => "alert",
-            HomeItem::Working => "spark",
-            HomeItem::Ready => "ccheck",
-            HomeItem::ClickUp => "tasks",
-            HomeItem::Linear => "linear",
-            HomeItem::GitHubInbox => "inbox",
-            HomeItem::Automations => "timer",
-            HomeItem::Board => "board",
-        }
-    }
-
     /// The chats a filtered Home view lists (None = not a chat list).
     pub fn chat_filter(self) -> Option<Option<ChatGroup>> {
         match self {
@@ -267,6 +175,72 @@ pub fn shell_keys_allowed(mac: bool, focused: bool) -> bool {
 // Remembered per project
 // ---------------------------------------------------------------------------
 
+/// A tab of a project's tab strip: a chat, or one of the project's pages. Changes and History
+/// share the Git tab, GitHub's lists the GitHub tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Tab {
+    Chat(u64),
+    /// Changes, History and GitHub's lists.
+    Git,
+    /// Saved by an earlier version: becomes the Git tab (`ProjNav::prune`).
+    GitHub,
+    /// The project's New chat page.
+    NewChat,
+    Files,
+    Search,
+    Tasks,
+    Board,
+    Automations,
+}
+
+impl Tab {
+    /// The tab a place is shown in.
+    pub fn of(item: Item) -> Tab {
+        match item {
+            Item::Chat(id) => Tab::Chat(id),
+            Item::Changes | Item::History => Tab::Git,
+            // GitHub's lists live in the Git tab too
+            Item::Pulls | Item::Issues | Item::Actions | Item::Releases | Item::Ci => Tab::Git,
+            Item::Files => Tab::Files,
+            Item::Search => Tab::Search,
+            Item::Tasks => Tab::Tasks,
+            Item::Board => Tab::Board,
+            Item::Automations => Tab::Automations,
+            Item::NewChat => Tab::NewChat,
+        }
+    }
+
+    /// The label of a page's tab (a chat's tab shows the chat's title).
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Chat(_) => "Chat",
+            Tab::Git => "Git",
+            Tab::GitHub => "GitHub",
+            Tab::Files => "Files",
+            Tab::Search => "Search",
+            Tab::Tasks => "Tasks",
+            Tab::Board => "Board",
+            Tab::Automations => "Automations",
+            Tab::NewChat => "New chat",
+        }
+    }
+
+    /// A line icon of `icons.rs`.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Tab::Chat(_) => "spark",
+            Tab::Git => "branch",
+            Tab::GitHub => "pr",
+            Tab::Files => "folder",
+            Tab::Search => "search",
+            Tab::Tasks => "tasks",
+            Tab::Board => "board",
+            Tab::Automations => "timer",
+            Tab::NewChat => "plus",
+        }
+    }
+}
+
 /// What the menu remembers about a project.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -275,16 +249,77 @@ pub struct ProjNav {
     pub last: Option<Item>,
     /// The last place shown in each group (a click on a folded group goes back there).
     pub recent: Vec<Item>,
+    /// The project's open tabs, in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<Tab>,
 }
 
 impl ProjNav {
-    /// Where a click on group `g` goes: its last place, else its first item.
-    pub fn place_in(&self, g: Group) -> Item {
-        self.recent
-            .iter()
+    /// What a click on a tab shows: the chat, or the tab's last place (Changes or History in
+    /// the Git tab, the last list in the GitHub tab).
+    pub fn item_of(&self, tab: Tab) -> Item {
+        match tab {
+            Tab::Chat(id) => Item::Chat(id),
+            // the Git tab: the last of Changes / History / GitHub's lists shown
+            Tab::Git | Tab::GitHub => self
+                .recent
+                .iter()
+                .rev()
+                .copied()
+                .find(|x| Tab::of(*x) == Tab::Git)
+                .unwrap_or(Item::Changes),
+            Tab::NewChat => Item::NewChat,
+            Tab::Files => Item::Files,
+            Tab::Search => Item::Search,
+            Tab::Tasks => Item::Tasks,
+            Tab::Board => Item::Board,
+            Tab::Automations => Item::Automations,
+        }
+    }
+
+    /// Close a tab; returns the tab to show instead when it was the shown one (its right-hand
+    /// neighbour, else the left one; `None` = no tab left).
+    pub fn close(&mut self, tab: Tab, shown: bool) -> Option<Tab> {
+        let at = self.tabs.iter().position(|t| *t == tab)?;
+        self.tabs.remove(at);
+        if !shown {
+            return None;
+        }
+        self.tabs
+            .get(at)
+            .or_else(|| at.checked_sub(1).and_then(|k| self.tabs.get(k)))
             .copied()
-            .find(|x| x.group() == g)
-            .unwrap_or_else(|| Item::first_of(g))
+    }
+
+    /// The New chat page started its chat: the chat takes the page's tab.
+    pub fn replace(&mut self, from: Tab, to: Tab) {
+        let Some(at) = self.tabs.iter().position(|t| *t == from) else {
+            return;
+        };
+        if self.tabs.contains(&to) {
+            self.tabs.remove(at);
+        } else {
+            self.tabs[at] = to;
+        }
+    }
+
+    /// Drop chat tabs whose chat is gone (merged, discarded).
+    pub fn prune(&mut self, alive: impl Fn(u64) -> bool) {
+        // a GitHub tab saved by an earlier version is the Git tab now
+        for t in &mut self.tabs {
+            if *t == Tab::GitHub {
+                *t = Tab::Git;
+            }
+        }
+        let mut seen = Vec::new();
+        self.tabs.retain(|t| {
+            let keep = match t {
+                Tab::Chat(id) => alive(*id),
+                _ => true,
+            } && !seen.contains(t);
+            seen.push(*t);
+            keep
+        });
     }
 }
 
@@ -294,14 +329,6 @@ impl ProjNav {
 pub struct NavSaved {
     /// Per project, keyed by its path.
     pub projects: BTreeMap<String, ProjNav>,
-    /// The menu folded to icons by hand.
-    pub compact: bool,
-    /// The project rail shows names next to the squares (» / «).
-    pub rail_wide: bool,
-    /// Groups of the project menu opened or closed by hand (▾ / ▸) — only where that differs
-    /// from the default (the page's group open, the others closed).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub groups: Vec<(Group, bool)>,
 }
 
 impl NavSaved {
@@ -313,31 +340,18 @@ impl NavSaved {
         self.projects.entry(path.to_string()).or_default()
     }
 
-    /// Whether a group of the project menu shows its items (`current` = the page's group).
-    pub fn group_open(&self, g: Group, current: bool) -> bool {
-        self.groups
-            .iter()
-            .find(|(x, _)| *x == g)
-            .map_or(current, |(_, open)| *open)
-    }
-
-    /// ▾ / ▸ on a group: open or close it, whatever page is shown.
-    pub fn toggle_group(&mut self, g: Group, current: bool) {
-        let open = !self.group_open(g, current);
-        self.groups.retain(|(x, _)| *x != g);
-        if open != current {
-            self.groups.push((g, open));
-        }
-    }
-
-    /// Going to a place of a group shows it, even if it was closed by hand.
-    pub fn reveal(&mut self, g: Group) {
-        self.groups.retain(|(x, open)| *x != g || *open);
-    }
-
-    /// Remember the place shown in a project (and in its group).
+    /// Remember the place shown in a project (and in its group); its tab opens when it isn't
+    /// (a new tab goes right after the one it was opened from).
     pub fn visit(&mut self, path: &str, item: Item) {
         let e = self.entry(path);
+        let tab = Tab::of(item);
+        if !e.tabs.contains(&tab) {
+            let at = e
+                .last
+                .and_then(|l| e.tabs.iter().position(|t| *t == Tab::of(l)))
+                .map_or(e.tabs.len(), |k| k + 1);
+            e.tabs.insert(at, tab);
+        }
         if e.last != Some(item) {
             e.last = Some(item);
             e.recent.retain(|x| x.group() != item.group());
@@ -346,122 +360,9 @@ impl NavSaved {
     }
 }
 
-/// The menu folds to icons when the window is narrow (or by hand).
-pub fn compact(window_w: f32, by_hand: bool) -> bool {
-    by_hand || window_w < 1100.0
-}
-
 // ---------------------------------------------------------------------------
 // Texts
 // ---------------------------------------------------------------------------
-
-/// Colour of a piece of a summary.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone {
-    Faint,
-    Accent,
-    Yellow,
-    Green,
-    Red,
-    /// New things in watched ClickUp Lists.
-    Orange,
-}
-
-pub type Summary = Vec<(String, Tone)>;
-
-/// AI, collapsed: "● 1 · ! 1" (working · needs you), else the number of chats.
-pub fn ai_summary(working: usize, needs: usize, chats: usize) -> Summary {
-    let mut v = Vec::new();
-    if working > 0 {
-        v.push((format!("● {working}"), Tone::Accent));
-    }
-    if needs > 0 {
-        v.push((format!("! {needs}"), Tone::Yellow));
-    }
-    if v.is_empty() && chats > 0 {
-        v.push((chats.to_string(), Tone::Faint));
-    }
-    v
-}
-
-/// Git, collapsed: "± 3" (uncommitted files), conflicts in red.
-pub fn git_summary(changes: usize, conflicts: bool) -> Summary {
-    match (changes, conflicts) {
-        (_, true) => vec![("conflict".into(), Tone::Red)],
-        (0, false) => Vec::new(),
-        (n, false) => vec![(format!("± {n}"), Tone::Faint)],
-    }
-}
-
-/// CI state for summaries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CiState {
-    Passing,
-    Failing,
-    Running,
-}
-
-/// GitHub, collapsed: "PR 2 · CI ●".
-pub fn github_summary(prs: Option<usize>, ci: Option<CiState>) -> Summary {
-    let mut v = Vec::new();
-    if let Some(n) = prs.filter(|n| *n > 0) {
-        v.push((format!("PR {n}"), Tone::Faint));
-    }
-    if let Some(c) = ci {
-        let tone = match c {
-            CiState::Passing => Tone::Green,
-            CiState::Failing => Tone::Red,
-            CiState::Running => Tone::Yellow,
-        };
-        v.push(("CI ●".into(), tone));
-    }
-    v
-}
-
-/// Code, collapsed: "● dev" (what runs in the run panel).
-pub fn code_summary(live: Option<&str>) -> Summary {
-    match live {
-        Some(t) => vec![(format!("● {t}"), Tone::Green)],
-        None => Vec::new(),
-    }
-}
-
-/// Tasks, collapsed: "CU 6 · GH 2 · LIN 1" (the sources that have some).
-pub fn tasks_summary(
-    clickup: Option<usize>,
-    github: Option<usize>,
-    linear: Option<usize>,
-    alerts: usize,
-) -> Summary {
-    // new / reopened tasks in watched Lists come first, in orange
-    let new = (alerts > 0).then(|| (format!("● {alerts} new"), Tone::Orange));
-    new.into_iter()
-        .chain(
-            [("CU", clickup), ("GH", github), ("LIN", linear)]
-                .into_iter()
-                .filter_map(|(k, n)| {
-                    n.filter(|n| *n > 0)
-                        .map(|n| (format!("{k} {n}"), Tone::Faint))
-                }),
-        )
-        .collect()
-}
-
-/// The breadcrumb: `project › group › item` (Home: `Home › entry`); `detail` names the item
-/// when it's more than its kind (a chat's title, the Tasks source).
-pub fn crumb(place: Place, project: &str, detail: Option<&str>) -> Vec<String> {
-    match place {
-        Place::Home(h) => vec!["Home".into(), h.label().into()],
-        Place::Projects => vec!["Projects".into()],
-        Place::Project(_, item) => {
-            let last = match (item, detail) {
-                (_, Some(d)) => d.to_string(),
-                (i, None) => i.label().to_string(),
-            };
-            vec![project.to_string(), item.group().label().to_string(), last]
-        }
-    }
-}
 
 /// The line under a chat's title in the menu: who, then where it stands.
 pub fn chat_meta(w: &Ws) -> String {
@@ -488,30 +389,6 @@ pub fn chat_meta(w: &Ws) -> String {
 }
 
 /// The text on the right of a chat row: the running time, "!" or "✓".
-/// The rail's line for a project whose agents are working: "Claude working · 0:43" (one chat;
-/// "step 2/3" instead of "working" for steps), "2 chats working" — None when none is.
-pub fn rail_work(chats: &[&Ws]) -> Option<String> {
-    let working: Vec<&&Ws> = chats
-        .iter()
-        .filter(|w| w.group == ChatGroup::Working)
-        .collect();
-    match working.as_slice() {
-        [] => None,
-        [w] => {
-            let who = crate::shell::model::short_name(w.kind);
-            let what = match w.step {
-                Some((n, m)) => format!("step {n}/{m}"),
-                None => "working".into(),
-            };
-            Some(match w.secs {
-                Some(s) => format!("{who} {what} · {}", crate::shell::model::clock(s)),
-                None => format!("{who} {what}"),
-            })
-        }
-        many => Some(format!("{} chats working", many.len())),
-    }
-}
-
 pub fn chat_right(w: &Ws) -> String {
     match w.group {
         ChatGroup::Working => w.secs.map(crate::shell::model::clock).unwrap_or_default(),
@@ -620,47 +497,6 @@ pub fn square_color(c: Color32) -> Color32 {
     out
 }
 
-/// Where a dragged project square lands: the slot under the pointer (`y` from the top of the
-/// first square, `pitch` per square).
-pub fn drop_index(y: f32, pitch: f32, n: usize) -> usize {
-    if n == 0 {
-        return 0;
-    }
-    ((y / pitch).floor().max(0.0) as usize).min(n - 1)
-}
-
-/// The first folders of a project's file list with a few of their files ("src" → "auth.rs ·
-/// db.rs · main.rs"), for the menu's Files hint. Top-level files go under "".
-pub fn top_folders(
-    files: &[String],
-    max_folders: usize,
-    max_files: usize,
-) -> Vec<(String, Vec<String>)> {
-    let mut out: Vec<(String, Vec<String>)> = Vec::new();
-    for f in files {
-        let (dir, rest) = match f.split_once('/') {
-            Some((d, r)) => (d.to_string(), r),
-            None => (String::new(), f.as_str()),
-        };
-        if dir.starts_with('.') {
-            continue;
-        }
-        let name = rest.rsplit('/').next().unwrap_or(rest).to_string();
-        match out.iter_mut().find(|(d, _)| *d == dir) {
-            Some((_, v)) => {
-                if v.len() < max_files && !v.contains(&name) {
-                    v.push(name);
-                }
-            }
-            None => out.push((dir, vec![name])),
-        }
-    }
-    // folders first (as an editor's explorer), then loose files
-    out.sort_by_key(|(d, _)| (d.is_empty(), d.to_lowercase()));
-    out.truncate(max_folders);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,7 +534,13 @@ mod tests {
         assert_eq!(Item::Ci.group(), Group::GitHub);
         assert_eq!(Item::Search.group(), Group::Code);
         assert_eq!(Item::Tasks.group(), Group::Tasks);
-        for g in Group::ALL {
+        for g in [
+            Group::Ai,
+            Group::Git,
+            Group::GitHub,
+            Group::Code,
+            Group::Tasks,
+        ] {
             assert_eq!(
                 Item::first_of(g).group(),
                 g,
@@ -722,36 +564,95 @@ mod tests {
     }
 
     #[test]
-    fn a_group_goes_back_to_its_last_place_per_project() {
+    fn a_project_remembers_its_last_place_in_each_group() {
         let mut n = NavSaved::default();
-        // nothing shown yet: each group's first item
-        let p = n.get("/r/shop");
-        assert_eq!(p.place_in(Group::Ai), Item::Board);
-        assert_eq!(p.place_in(Group::GitHub), Item::Pulls);
         n.visit("/r/shop", Item::Chat(7));
         n.visit("/r/shop", Item::Issues);
         n.visit("/r/shop", Item::History);
-        let p = n.get("/r/shop");
-        assert_eq!(p.last, Some(Item::History));
-        assert_eq!(p.place_in(Group::Ai), Item::Chat(7));
-        assert_eq!(p.place_in(Group::GitHub), Item::Issues);
-        assert_eq!(p.place_in(Group::Code), Item::Files);
+        assert_eq!(n.get("/r/shop").last, Some(Item::History));
         // one place per group
         n.visit("/r/shop", Item::Releases);
         assert_eq!(n.get("/r/shop").recent.len(), 3);
-        assert_eq!(n.get("/r/shop").place_in(Group::GitHub), Item::Releases);
+        assert_eq!(n.get("/r/shop").item_of(Tab::Git), Item::Releases);
+        assert_eq!(n.get("/r/web").last, None, "another project has its own");
+    }
+
+    #[test]
+    fn places_open_tabs_that_remember_their_page() {
+        let mut n = NavSaved::default();
+        n.visit("/r/shop", Item::Chat(7));
+        n.visit("/r/shop", Item::History);
+        n.visit("/r/shop", Item::Changes);
+        n.visit("/r/shop", Item::Issues);
+        let p = n.get("/r/shop");
+        // Changes and History share the Git tab
+        // … and GitHub's lists too: the Git tab shows the last of them
+        assert_eq!(p.tabs, vec![Tab::Chat(7), Tab::Git]);
+        assert_eq!(p.item_of(Tab::Git), Item::Issues);
+        assert_eq!(p.item_of(Tab::Chat(7)), Item::Chat(7));
+        // a tab opened from the chat goes right after it
+        n.visit("/r/shop", Item::Chat(7));
+        n.visit("/r/shop", Item::Files);
         assert_eq!(
-            n.get("/r/web").place_in(Group::GitHub),
-            Item::Pulls,
-            "another project has its own"
+            n.get("/r/shop").tabs,
+            vec![Tab::Chat(7), Tab::Files, Tab::Git]
         );
+        n.visit("/r/shop", Item::History);
+        assert_eq!(n.get("/r/shop").item_of(Tab::Git), Item::History);
+        // a project that never showed Git opens it on Changes
+        assert_eq!(n.get("/r/web").item_of(Tab::Git), Item::Changes);
+        n.visit("/r/web", Item::NewChat);
+        assert_eq!(n.get("/r/web").tabs, vec![Tab::NewChat]);
+        assert_eq!(n.get("/r/web").item_of(Tab::NewChat), Item::NewChat);
+    }
+
+    #[test]
+    fn closing_a_tab_shows_its_neighbour() {
+        let mut p = ProjNav {
+            tabs: vec![Tab::Chat(1), Tab::Git, Tab::Files],
+            ..Default::default()
+        };
+        // the shown one: the tab on its right
+        assert_eq!(p.close(Tab::Git, true), Some(Tab::Files));
+        // the last one: the tab on its left
+        assert_eq!(p.close(Tab::Files, true), Some(Tab::Chat(1)));
+        // a tab in the background: nothing else changes
+        p.tabs.push(Tab::Tasks);
+        assert_eq!(p.close(Tab::Tasks, false), None);
+        assert_eq!(p.tabs, vec![Tab::Chat(1)]);
+        assert_eq!(p.close(Tab::Chat(1), true), None, "no tab left");
+        assert_eq!(p.close(Tab::Git, true), None, "not open");
+        // chats that are gone lose their tabs
+        p.tabs = vec![Tab::Chat(1), Tab::Git, Tab::Chat(2)];
+        p.prune(|id| id == 2);
+        assert_eq!(p.tabs, vec![Tab::Git, Tab::Chat(2)]);
+        // an earlier version's GitHub tab joins the Git tab
+        p.tabs = vec![Tab::GitHub, Tab::Files, Tab::Git];
+        p.prune(|_| true);
+        assert_eq!(p.tabs, vec![Tab::Git, Tab::Files]);
+        // the New chat page's tab becomes the chat it started
+        p.tabs = vec![Tab::Git, Tab::NewChat];
+        p.replace(Tab::NewChat, Tab::Chat(9));
+        assert_eq!(p.tabs, vec![Tab::Git, Tab::Chat(9)]);
+        p.tabs.push(Tab::NewChat);
+        p.replace(Tab::NewChat, Tab::Chat(9));
+        assert_eq!(
+            p.tabs,
+            vec![Tab::Git, Tab::Chat(9)],
+            "already open: the page's tab goes"
+        );
+        p.tabs = vec![Tab::Git, Tab::Chat(2)];
+        // tabs are saved, and state from before tabs still loads
+        let s = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<ProjNav>(&s).unwrap(), p);
+        let old: ProjNav = serde_json::from_str(r#"{"last":{"Chat":3},"recent":[]}"#).unwrap();
+        assert!(old.tabs.is_empty());
     }
 
     #[test]
     fn saved_state_round_trips_and_old_state_loads() {
         let mut n = NavSaved::default();
         n.visit("/r/shop", Item::Pulls);
-        n.compact = true;
         let s = serde_json::to_string(&n).unwrap();
         let back: NavSaved = serde_json::from_str(&s).unwrap();
         assert_eq!(back, n);
@@ -763,108 +664,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.get("/r/shop").last, Some(Item::Pulls));
-    }
-
-    /// ▾ / ▸: the page's group is open and the others closed unless toggled by hand; going to
-    /// a place opens its group again, a group opened by hand stays open.
-    #[test]
-    fn groups_open_and_close_by_hand() {
-        let mut n = NavSaved::default();
-        assert!(n.group_open(Group::Git, true));
-        assert!(!n.group_open(Group::Code, false));
-        // close the page's group, open another one
-        n.toggle_group(Group::Git, true);
-        n.toggle_group(Group::Code, false);
-        assert!(!n.group_open(Group::Git, true));
-        assert!(n.group_open(Group::Code, false));
-        // on another page Code stays open; Git is closed either way
-        assert!(n.group_open(Group::Code, true) && !n.group_open(Group::Git, false));
-        // back to the default: nothing kept
-        n.toggle_group(Group::Git, true);
-        assert_eq!(n.groups, [(Group::Code, true)]);
-        // a group closed by hand opens again when one of its places is shown
-        n.toggle_group(Group::Code, false);
-        n.toggle_group(Group::GitHub, true);
-        n.reveal(Group::GitHub);
-        n.reveal(Group::Ai);
-        assert!(n.group_open(Group::GitHub, true));
-        assert!(n.groups.is_empty());
-        n.toggle_group(Group::Tasks, false);
-        n.reveal(Group::Tasks);
-        assert!(
-            n.group_open(Group::Tasks, false),
-            "opened by hand stays open"
-        );
-        let back: NavSaved = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
-        assert_eq!(back, n);
-    }
-
-    #[test]
-    fn the_rail_says_when_agents_work() {
-        let idle = ws(ChatGroup::Ready);
-        assert_eq!(rail_work(&[&idle]), None);
-        let mut one = ws(ChatGroup::Working);
-        one.secs = Some(43);
-        assert_eq!(
-            rail_work(&[&idle, &one]).as_deref(),
-            Some("Claude working · 0:43")
-        );
-        one.step = Some((2, 3));
-        assert_eq!(
-            rail_work(&[&one]).as_deref(),
-            Some("Claude step 2/3 · 0:43")
-        );
-        let two = ws(ChatGroup::Working);
-        assert_eq!(rail_work(&[&one, &two]).as_deref(), Some("2 chats working"));
-    }
-
-    #[test]
-    fn summaries_of_collapsed_groups() {
-        let t = |s: Summary| {
-            s.into_iter()
-                .map(|(t, _)| t)
-                .collect::<Vec<_>>()
-                .join(" · ")
-        };
-        assert_eq!(t(ai_summary(1, 1, 4)), "● 1 · ! 1");
-        assert_eq!(t(ai_summary(0, 0, 4)), "4");
-        assert_eq!(t(ai_summary(0, 0, 0)), "");
-        assert_eq!(t(git_summary(3, false)), "± 3");
-        assert_eq!(t(git_summary(0, false)), "");
-        assert_eq!(git_summary(2, true)[0].1, Tone::Red);
-        assert_eq!(
-            t(github_summary(Some(2), Some(CiState::Passing))),
-            "PR 2 · CI ●"
-        );
-        assert_eq!(github_summary(None, Some(CiState::Failing))[0].1, Tone::Red);
-        assert_eq!(t(github_summary(Some(0), None)), "");
-        assert_eq!(t(code_summary(Some("dev"))), "● dev");
-        assert_eq!(t(tasks_summary(Some(6), None, Some(0), 0)), "CU 6");
-        assert_eq!(t(tasks_summary(Some(6), None, None, 2)), "● 2 new · CU 6");
-        assert_eq!(
-            t(tasks_summary(Some(6), Some(2), Some(1), 0)),
-            "CU 6 · GH 2 · LIN 1"
-        );
-    }
-
-    #[test]
-    fn breadcrumbs() {
-        assert_eq!(
-            crumb(Place::Project(0, Item::Chat(2)), "shop", Some("Fix login")),
-            ["shop", "AI", "Fix login"]
-        );
-        assert_eq!(
-            crumb(Place::Project(0, Item::Changes), "shop", None),
-            ["shop", "Git", "Changes"]
-        );
-        assert_eq!(
-            crumb(Place::Project(0, Item::Tasks), "shop", Some("ClickUp")),
-            ["shop", "Tasks", "ClickUp"]
-        );
-        assert_eq!(
-            crumb(Place::Home(HomeItem::NeedsYou), "", None),
-            ["Home", "Needs you"]
-        );
     }
 
     #[test]
@@ -941,14 +740,6 @@ mod tests {
     }
 
     #[test]
-    fn dragging_squares_reorders_projects() {
-        assert_eq!(drop_index(-5.0, 52.0, 4), 0);
-        assert_eq!(drop_index(60.0, 52.0, 4), 1);
-        assert_eq!(drop_index(900.0, 52.0, 4), 3);
-        assert_eq!(drop_index(10.0, 52.0, 0), 0);
-    }
-
-    #[test]
     fn shortcuts_and_focus() {
         assert!(shell_keys_allowed(true, true), "⌘⇧ on macOS always");
         assert!(
@@ -986,47 +777,6 @@ mod tests {
         assert_eq!(
             jump_target(Jump::Group(Group::Tasks), None),
             Some(Item::Tasks)
-        );
-    }
-
-    #[test]
-    fn compact_menu_when_narrow() {
-        assert!(compact(1000.0, false));
-        assert!(!compact(1320.0, false));
-        assert!(compact(1320.0, true));
-    }
-
-    #[test]
-    fn top_folders_for_the_files_hint() {
-        let files: Vec<String> = [
-            "README.md",
-            "src/main.rs",
-            "src/db.rs",
-            "src/auth/login.rs",
-            "src/orders.rs",
-            ".github/ci.yml",
-            "docs/a.md",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let t = top_folders(&files, 3, 3);
-        assert_eq!(t[0].0, "docs");
-        assert_eq!(
-            t[1],
-            (
-                "src".into(),
-                vec!["main.rs".into(), "db.rs".into(), "login.rs".into()]
-            )
-        );
-        assert_eq!(
-            t[2],
-            (String::new(), vec!["README.md".into()]),
-            "loose files last"
-        );
-        assert!(
-            !t.iter().any(|(d, _)| d == ".github"),
-            "dot folders left out"
         );
     }
 }

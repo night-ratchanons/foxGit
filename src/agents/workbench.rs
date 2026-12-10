@@ -19,6 +19,7 @@ mod convo;
 mod header;
 mod inspector;
 pub mod model;
+pub mod preview;
 
 use super::{AgentKind, Agents, Line, Pane, Role, StartMode, Status, Task, TaskAction};
 use crate::theme::{self, pal, Palette};
@@ -80,6 +81,8 @@ pub struct ChatState {
     remote: Option<(Instant, bool)>,
     /// Whether the chat's agent program is there (its terminal interface), checked now and then.
     exe_ok: Option<(Instant, bool)>,
+    /// The Preview tab: its address, device, Pick, console.
+    pub preview: preview::PreviewState,
 }
 
 /// The inspector's tabs.
@@ -88,6 +91,8 @@ pub enum Tab {
     #[default]
     Changes,
     Files,
+    /// The chat's dev server (or any address) in a browser inside the window.
+    Preview,
     Steps,
     Info,
 }
@@ -150,7 +155,6 @@ pub(super) struct Look {
     /// Border of accent pills.
     pub acc_line: Color32,
     pub run_fill: Color32,
-    pub cu_line: Color32,
     pub stop_fill: Color32,
     pub stop_text: Color32,
     pub stop_line: Color32,
@@ -176,7 +180,6 @@ pub(super) fn look(p: &'static Palette) -> Look {
             you_line: rgb(35, 62, 108),
             acc_line: rgb(42, 74, 133),
             run_fill: rgb(20, 33, 58),
-            cu_line: rgb(75, 58, 120),
             stop_fill: rgb(58, 27, 29),
             stop_text: rgb(255, 179, 173),
             stop_line: rgb(107, 43, 43),
@@ -196,7 +199,6 @@ pub(super) fn look(p: &'static Palette) -> Look {
             you_line: rgb(186, 207, 250),
             acc_line: rgb(160, 188, 245),
             run_fill: rgb(232, 240, 255),
-            cu_line: rgb(204, 190, 242),
             stop_fill: rgb(253, 236, 236),
             stop_text: rgb(190, 40, 52),
             stop_line: rgb(240, 186, 190),
@@ -224,6 +226,8 @@ pub(super) struct Cx {
     pub snippets: Vec<crate::prompts::Snippet>,
     /// Files of the chat's copy (the `@` menu), read only while it's open.
     pub files: Vec<String>,
+    /// Tasks the `#` menu offers (set by the app, `set_task_picks`).
+    pub tasks: std::sync::Arc<Vec<model::TaskPick>>,
     /// A dialog is on top (it takes pasted images, Esc …).
     pub modal: bool,
     /// The inspector is on screen.
@@ -239,6 +243,15 @@ impl Cx {
     pub fn show(&mut self, tab: Tab) {
         self.show_tab = Some(tab);
     }
+}
+
+fn task_picks_id() -> egui::Id {
+    egui::Id::unique("agent_wb_task_picks")
+}
+
+/// The app, before a chat page is drawn: the tasks `#` in its message box offers.
+pub fn set_task_picks(ctx: &egui::Context, picks: Vec<model::TaskPick>) {
+    ctx.data_mut(|d| d.insert_temp(task_picks_id(), std::sync::Arc::new(picks)));
 }
 
 /// The composer's text field (focus, Esc).
@@ -261,6 +274,10 @@ pub(super) fn task_view(a: &mut Agents, ui: &mut egui::Ui, id: u64) -> Vec<TaskA
     if let Some(wt) = wants_files {
         cx.files = a.files_of(&wt);
     }
+    cx.tasks = ui
+        .ctx()
+        .data(|d| d.get_temp(task_picks_id()))
+        .unwrap_or_default();
     cx.group_size = a
         .tasks
         .iter()
@@ -299,9 +316,10 @@ fn draw(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx) {
     match t.pane {
         Pane::Changes => cx.show(Tab::Changes),
         Pane::Files => cx.show(Tab::Files),
+        Pane::Preview => cx.show(Tab::Preview),
         _ => {}
     }
-    if matches!(t.pane, Pane::Changes | Pane::Files) {
+    if matches!(t.pane, Pane::Changes | Pane::Files | Pane::Preview) {
         t.pane = main_terminal_default;
     }
     if std::mem::take(&mut t.x.wb.reveal_term) {
@@ -497,14 +515,14 @@ fn main_terminal(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, runnin
     }
 }
 
-/// ⌘B inspector · ⌘L composer · ⌘⌥1–4 tabs · Esc stops a running turn.
+/// ⌘B inspector · ⌘L composer · ⌘⌥1–5 tabs · Esc stops a running turn.
 fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
     use egui::{Key, Modifiers as M};
     if cx.modal {
         return;
     }
     let (toggle, focus, tab) = ctx.input_mut(|i| {
-        let tab = [Key::Num1, Key::Num2, Key::Num3, Key::Num4]
+        let tab = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5]
             .iter()
             .position(|k| i.consume_key(M::COMMAND | M::ALT, *k));
         (
@@ -523,7 +541,15 @@ fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
         }
     }
     if let Some(k) = tab {
-        cx.show([Tab::Changes, Tab::Files, Tab::Steps, Tab::Info][k]);
+        cx.show(
+            [
+                Tab::Changes,
+                Tab::Files,
+                Tab::Preview,
+                Tab::Steps,
+                Tab::Info,
+            ][k],
+        );
     }
     // Esc: stop — unless a menu / popup / rename / another text field wants it
     if running && ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -1249,7 +1275,7 @@ mod tests {
     }
 
     /// Real frames with real key events: ⌘L, the `/` and `@` menus, Enter queues while the
-    /// agent works, Esc closes a menu before it stops anything, ⌘B / ⌘⌥3, Esc stops.
+    /// agent works, Esc closes a menu before it stops anything, ⌘B / ⌘⌥4, Esc stops.
     #[test]
     fn composer_menus_queue_and_shortcuts_drive_a_real_frame() {
         let ctx = egui::Context::default();
@@ -1310,7 +1336,7 @@ mod tests {
         assert_eq!(t.queue.len(), 1, "queued behind the running turn");
         assert!(t.input.is_empty());
         assert!(t.log.last().unwrap().text.contains("(queued"));
-        // ⌘B hides the inspector, ⌘⌥3 shows it on Steps
+        // ⌘B hides the inspector, ⌘⌥4 shows it on Steps
         assert!(prefs(&ctx).open);
         frame(
             &ctx,
@@ -1320,7 +1346,7 @@ mod tests {
         );
         assert!(!prefs(&ctx).open, "⌘B hides it");
         let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
-        frame(&ctx, &mut a, id, vec![key(egui::Key::Num3, cmd_alt)]);
+        frame(&ctx, &mut a, id, vec![key(egui::Key::Num4, cmd_alt)]);
         assert!(prefs(&ctx).open && prefs(&ctx).tab == Tab::Steps);
         // Esc with nothing focused stops the turn and drops the queue
         ctx.memory_mut(|m| m.surrender_focus(input_id(id)));

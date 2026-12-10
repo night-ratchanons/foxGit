@@ -109,6 +109,22 @@ impl Agents {
         ids
     }
 
+    /// Add ClickUp tasks to a chat that's already there: their links join the chat's (so the
+    /// write-back works as for a start) and their prompts become its next steps — sent one by
+    /// one once it's free. Returns the chat's title.
+    pub fn add_linked(&mut self, chat: u64, tasks: Vec<Prepared>) -> Option<String> {
+        let t = self.tasks.iter_mut().find(|t| t.id == chat)?;
+        for p in &tasks {
+            if !t.x.links.iter().any(|l| l.id == p.link.id) {
+                t.x.links.push(p.link.clone());
+            }
+        }
+        let st = &mut t.x.steps;
+        st.todo.extend(tasks.into_iter().map(|p| p.prompt));
+        st.running = true;
+        Some(t.title.clone())
+    }
+
     /// What chats linked to ClickUp tasks reported since the last call.
     pub fn take_link_events(&mut self) -> Vec<ChatEvent> {
         std::mem::take(&mut self.link_events)

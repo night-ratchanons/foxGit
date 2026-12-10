@@ -24,9 +24,11 @@ mod chrome;
 mod commands;
 mod dashboard;
 mod homepage;
+mod newchat;
 mod popover;
 mod remote;
 mod settings;
+mod sidebar;
 mod workcopy;
 
 pub const DEFAULT_COMMIT_LIMIT: usize = 3000;
@@ -45,6 +47,8 @@ pub enum View {
     Files,
     /// The project's tasks (ClickUp / GitHub / Linear).
     Tasks,
+    /// New chat: a big message box, what's going on in the project, its tasks.
+    NewChat,
 }
 
 type HistoryResult = Result<(Vec<CommitInfo>, Vec<GraphRow>), String>;
@@ -593,9 +597,13 @@ struct Saved {
     projects: Vec<Project>,
     dark: Option<bool>,
     /// The look the saved theme was picked in (1 = the FoxTrace look: light by default — older
-    /// saves switch to it once).
+    /// saves switch to it once; 2 = the chat-first shell: the theme follows the system — older
+    /// saves switch to that once).
     #[serde(default)]
     look: u32,
+    /// The theme follows the system's appearance (dark / light).
+    #[serde(default)]
+    theme_system: Option<bool>,
     #[serde(default)]
     auto_fetch_min: Option<u32>,
     /// Commit / push guard (secrets, big files); on unless turned off.
@@ -700,7 +708,7 @@ enum FetchMsg {
 
 // Kept from the RustTree days so saved state carries over after the rename.
 /// See `Saved::look`.
-const LOOK: u32 = 1;
+const LOOK: u32 = 2;
 const STORAGE_KEY: &str = "rusttree_state";
 
 // ---------------------------------------------------------------------------
@@ -713,6 +721,8 @@ pub struct FoxGitApp {
     next_id: u64,
     projects: Vec<Project>,
     dark: bool,
+    /// The theme follows the system (Settings → General → Theme: System).
+    theme_system: bool,
 
     show_launcher: bool,
     launcher: LauncherState,
@@ -850,10 +860,16 @@ impl FoxGitApp {
             .and_then(|s| eframe::get_value(s, STORAGE_KEY))
             .unwrap_or_default();
         let (job_tx, job_rx) = channel();
-        let dark = if saved.look < LOOK {
+        let dark = if saved.look < 1 {
             false
         } else {
             saved.dark.unwrap_or(false)
+        };
+        // the chat-first shell follows the system's appearance (once for older saves)
+        let theme_system = if saved.look < 2 {
+            true
+        } else {
+            saved.theme_system.unwrap_or(true)
         };
         crate::theme::install_fonts(&cc.egui_ctx);
         agents::custom::set(saved.custom_agents.clone());
@@ -879,6 +895,7 @@ impl FoxGitApp {
                 saved.projects.clone()
             },
             dark,
+            theme_system,
             show_launcher: false,
             launcher: LauncherState::default(),
             scan_rx: None,
@@ -1025,13 +1042,12 @@ impl FoxGitApp {
             app.open_repo_quiet(Path::new(p));
         }
         app.active = saved.active.min(app.tabs.len().saturating_sub(1));
-        let initial_given = !initial.is_empty();
         for p in initial {
             app.open_repo(Path::new(&p));
         }
-        // no folder asked for: Home is the first page
-        app.show_home = !initial_given || app.tabs.is_empty();
-        app.show_launcher = false;
+        // the last project, where it was; no project yet: open or clone one
+        app.show_home = false;
+        app.show_launcher = app.tabs.is_empty();
         app
     }
 
@@ -2089,6 +2105,20 @@ impl FoxGitApp {
                         true,
                     );
                 }
+                agents::TaskAction::AddClickUpTask {
+                    task,
+                    repo,
+                    clickup,
+                } => {
+                    if self.clickup.add_to_chat(task, &repo, &[clickup]) {
+                        self.notify("Reading the task from ClickUp…".into(), true);
+                    } else {
+                        self.notify(
+                            "Couldn't add it — wait for the task being read, or open Tasks".into(),
+                            false,
+                        );
+                    }
+                }
                 agents::TaskAction::Review(path) => self.open_repo(&path),
                 agents::TaskAction::Merge {
                     task,
@@ -2924,6 +2954,7 @@ impl FoxGitApp {
             .clicked()
         {
             self.dark = !self.dark;
+            self.theme_system = false;
             self.apply_theme(ui.ctx());
             ui.close();
         }
@@ -3183,9 +3214,9 @@ impl FoxGitApp {
             self.active = self.tabs.len().saturating_sub(1);
         }
         if self.tabs.is_empty() {
-            // nothing open any more: back to Home
-            self.show_home = true;
-            self.show_launcher = false;
+            // nothing open any more: open or clone one
+            self.show_home = false;
+            self.show_launcher = true;
         }
     }
 
@@ -3363,7 +3394,6 @@ impl FoxGitApp {
             last_models: self.agents.last_models.clone(),
         };
         let dash = (self.launcher.mode == LauncherMode::Overview).then(|| self.dashboard_cards());
-        let inbox_count = self.inbox.review_count();
         #[allow(unused_mut)]
         let mut signed_in = self.github.login().is_some();
         #[cfg(debug_assertions)]
@@ -3400,7 +3430,6 @@ impl FoxGitApp {
                         |slug: &str| github.borrow_mut().local_path(slug, projects).is_some();
                     inbox_events.extend(inbox.ui(ui, signed_in, &mut local));
                 },
-                inbox_count,
             },
         );
         self.apply_linear_events(linear_events);
@@ -4511,6 +4540,21 @@ impl FoxGitApp {
             };
             self.tabs[active].ci = ci;
         }
+        // the Git tab: Changes · History · GitHub's lists along its top
+        if matches!(view, View::FileStatus | View::History | View::GitHub) {
+            let ctx = ui.ctx().clone();
+            if let crate::nav::model::Place::Project(_, item) = self.place(&ctx) {
+                egui::Panel::top("git_nav")
+                    .show_separator_line(false)
+                    .frame(egui::Frame::new().fill(p.base).inner_margin(egui::Margin {
+                        left: 14,
+                        right: 14,
+                        top: 8,
+                        bottom: 6,
+                    }))
+                    .show(ui, |ui| self.git_nav(ui, item));
+            }
+        }
         let tab = &mut self.tabs[active];
         // the run panel below the page
         if tab.run.open {
@@ -4561,9 +4605,16 @@ impl FoxGitApp {
             }
             View::Files => return self.files_ui(ui),
             View::Tasks => return self.project_tasks_ui(ui),
+            View::NewChat => return self.new_chat_page(ui),
             View::FileStatus | View::History => {
-                // the page's name and the git actions above it (the git sidebar is the menu's
-                // Git group now)
+                // the Git tab: Changes / History and the branches, stashes, tags … on the left,
+                // the page's name and the git actions above it
+                egui::Panel::left("git_side")
+                    .resizable(true)
+                    .default_size(220.0)
+                    .size_range(180.0..=400.0)
+                    .frame(egui::Frame::new().fill(p.mantle))
+                    .show(ui, |ui| self.git_side(ui, actions));
                 egui::Panel::top("sc_toolbar")
                     .show_separator_line(false)
                     .frame(theme::panel(p.base, 28, 4))
@@ -4578,6 +4629,13 @@ impl FoxGitApp {
             View::FileStatus => views::file_status_view(ui, tab, actions),
             View::Agents => match tab.agent_chat.filter(|id| self.agents.has(*id)) {
                 Some(id) => {
+                    // `#` in the message box: the project's tasks
+                    let picks = if self.agents.wants_tasks(id) {
+                        self.task_picks(active)
+                    } else {
+                        Vec::new()
+                    };
+                    crate::agents::workbench::set_task_picks(ui.ctx(), picks);
                     let acts = self.agents.task_view(ui, id);
                     self.apply_agent_actions(acts);
                 }
@@ -4757,6 +4815,16 @@ impl eframe::App for FoxGitApp {
             self.menubar.show_window(ctx);
         }
         self.menubar_logic(ctx);
+        // Theme: System — follow the system's appearance as it changes
+        if self.theme_system {
+            if let Some(t) = ctx.system_theme() {
+                let dark = t == egui::Theme::Dark;
+                if dark != self.dark {
+                    self.dark = dark;
+                    self.apply_theme(ctx);
+                }
+            }
+        }
         ctx.input(|i| {
             for f in &i.raw.dropped_files {
                 let p = f.path();
@@ -4900,7 +4968,7 @@ impl eframe::App for FoxGitApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         #[cfg(debug_assertions)]
         self.demo_hook(&ctx);
@@ -4933,42 +5001,33 @@ impl eframe::App for FoxGitApp {
                 .show(ui, |ui| self.tab_strip_ui(ui, &ctx));
         }
 
-        // level 1: the project rail (full height, the logo on top)
-        let place = self.place(&ctx);
-        egui::Panel::left("nav_rail")
-            .resizable(false)
-            .exact_size(crate::nav::rail_width(self.nav.rail_wide))
-            .frame(egui::Frame::new().fill(p.rail))
-            .show(ui, |ui| self.rail_ui(ui, &ws, place, &mut actions));
-
-        // connected GitHub logins, for the "GitHub account" menu on remotes in the menu
+        // connected GitHub logins, for the "GitHub account" menu on remotes in the git sidebar
         let logins = self.github.logins();
         ctx.data_mut(|d| d.insert_temp(views::github_logins_id(), logins));
         self.bw_prepare(&ctx);
 
-        // level 2: the project's menu (or Home's), folded to icons when the window is narrow
+        // the chat-first shell: the status bar along the whole bottom, the sidebar (projects →
+        // chats), the shown project's tabs over the page
+        let strip = if p.dark { p.crust } else { p.rail };
         let place = self.place(&ctx);
-        if self.menu_compact(&ctx) {
-            egui::Panel::left("nav_menu_compact")
-                .resizable(false)
-                .exact_size(crate::nav::COMPACT_W)
-                .frame(egui::Frame::new().fill(p.mantle))
-                .show(ui, |ui| self.menu_ui(ui, &ws, place, &mut actions));
-        } else {
-            egui::Panel::left("nav_menu")
-                .resizable(true)
-                .default_size(crate::nav::MENU_W)
-                .size_range(220.0..=380.0)
-                .frame(egui::Frame::new().fill(p.mantle))
-                .show(ui, |ui| self.menu_ui(ui, &ws, place, &mut actions));
-        }
-
-        // the top bar over the page: project › group › item · ⌘K jump bar · what's going on
+        egui::Panel::bottom("statusbar")
+            .exact_size(crate::nav::STATUS_H)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(strip))
+            .show(ui, |ui| self.status_bar_ui(ui, &ws, place, &mut actions));
         let place = self.place(&ctx);
-        egui::Panel::top("topbar")
-            .exact_size(54.0)
-            .frame(egui::Frame::new().fill(p.base))
-            .show(ui, |ui| self.title_bar(ui, &ws, place, &mut actions));
+        egui::Panel::left("shell_sidebar")
+            .resizable(true)
+            .default_size(crate::nav::SIDE_W)
+            .size_range(220.0..=380.0)
+            .frame(egui::Frame::new().fill(p.mantle))
+            .show(ui, |ui| self.sidebar_ui(ui, &ws, place, &mut actions));
+        let place = self.place(&ctx);
+        egui::Panel::top("tabbar")
+            .exact_size(crate::nav::TABS_H)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(strip))
+            .show(ui, |ui| self.tab_bar_ui(ui, &ws, place));
         self.git_missing_banner(ui);
 
         // level 3: what the menu picked
@@ -5004,6 +5063,14 @@ impl eframe::App for FoxGitApp {
         // a chat started from the New task dialog: show it in its repository's tab
         if let Some((repo, id)) = self.agents.opened.take() {
             if let Some(i) = self.tabs.iter().position(|t| t.path == repo) {
+                if self.tabs[i].view == View::NewChat {
+                    // the New chat page started it: the chat takes the page's tab
+                    let key = self.tabs[i].path.display().to_string();
+                    self.nav.entry(&key).replace(
+                        crate::nav::model::Tab::NewChat,
+                        crate::nav::model::Tab::Chat(id),
+                    );
+                }
                 self.tabs[i].view = View::Agents;
                 // several runs at once: the board shows them side by side
                 self.tabs[i].agent_chat =
@@ -5049,6 +5116,8 @@ impl eframe::App for FoxGitApp {
         self.update_offer_ui(&ctx);
         self.toast_ui(&ctx);
         self.popover_ui(&ctx, &ws);
+        // the chats' Preview browsers go where they were drawn (hidden under egui's windows)
+        crate::browser::sync(frame, &ctx);
     }
 
     /// A downloaded update installs once FoxLayers has quit.
@@ -5070,6 +5139,7 @@ impl eframe::App for FoxGitApp {
             projects: self.projects.clone(),
             dark: Some(self.dark),
             look: LOOK,
+            theme_system: Some(self.theme_system),
             auto_fetch_min: Some(self.auto_fetch_min),
             guard: Some(self.guard_on),
             protected_branches: Some(self.protected_branches.clone()),
@@ -5316,6 +5386,9 @@ mod tests {
         assert!(!s.show_project_tabs);
         // sounds: on, with the defaults (CI off)
         assert_eq!(s.sounds, crate::sound::Prefs::default());
+        // the theme: older saves (look < 2) follow the system once — nothing saved yet
+        assert_eq!(s.theme_system, None);
+        assert!(s.look < super::LOOK);
     }
 
     #[test]

@@ -157,14 +157,6 @@ fn due<T>(l: &Loadable<T>, ttl: Duration) -> bool {
 }
 
 impl Actions {
-    /// Runs in progress among the loaded ones (the menu's "● 1 running").
-    pub(super) fn running(&self, repo: &std::path::Path) -> usize {
-        self.repos
-            .get(repo)
-            .and_then(|r| r.runs.value.as_ref())
-            .map_or(0, |v| v.iter().filter(|r| !r.state().done()).count())
-    }
-
     /// Only the current branch's runs (the menu's "CI of <branch>"), or all.
     pub(super) fn set_this_branch(&mut self, repo: &std::path::Path, on: bool) {
         self.repos

@@ -693,8 +693,6 @@ pub struct LauncherPages<'a> {
     pub remote: &'a mut dyn FnMut(&mut egui::Ui, &str),
     pub overview: &'a mut dyn FnMut(&mut egui::Ui),
     pub inbox: &'a mut dyn FnMut(&mut egui::Ui),
-    /// Review requests (shown on the Inbox button).
-    pub inbox_count: usize,
 }
 
 pub fn launcher(
@@ -709,7 +707,6 @@ pub fn launcher(
         remote,
         overview,
         inbox,
-        inbox_count,
     } = pages;
     let mut ev = Vec::new();
     let q = st.query.trim().to_lowercase();
@@ -739,21 +736,18 @@ pub fn launcher(
             };
             ui.label(RichText::new(title).size(26.0).strong().color(p.text_strong));
             ui.add_space(12.0);
+            // the Projects pages switch among themselves; the Tasks page stands alone
             let modes = [
                 LauncherMode::Overview,
-                LauncherMode::Inbox,
                 LauncherMode::Local,
                 LauncherMode::Remote,
             ];
-            let mut idx = modes.iter().position(|m| *m == st.mode).unwrap_or(2);
-            let inbox_label = if inbox_count > 0 {
-                format!("Inbox ({inbox_count})")
-            } else {
-                "Inbox".to_string()
-            };
-            if theme::segmented(ui, &["Dashboard", &inbox_label, "Local", "Remote"], &mut idx) {
-                st.mode = modes[idx];
-                st.focus_search = true;
+            if st.mode != LauncherMode::Inbox {
+                let mut idx = modes.iter().position(|m| *m == st.mode).unwrap_or(1);
+                if theme::segmented(ui, &["Dashboard", "Local", "Remote"], &mut idx) {
+                    st.mode = modes[idx];
+                    st.focus_search = true;
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if st.mode == LauncherMode::Local {

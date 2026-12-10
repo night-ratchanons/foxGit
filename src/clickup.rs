@@ -1359,6 +1359,8 @@ struct Preparing {
     model: String,
     /// (task, repository) in the order they start.
     tasks: Vec<(Task, PathBuf)>,
+    /// Add them to this chat (as its next steps) instead of starting chats.
+    add_to: Option<u64>,
 }
 
 enum Msg {
@@ -1391,6 +1393,8 @@ pub enum Event {
     },
     /// Open the agent chat that works on a task (its row's chip, the task page's banner).
     OpenChat { repo: PathBuf, chat: u64 },
+    /// Add tasks to an agent chat that's already there: they're sent as its next steps.
+    AddToChat { chat: u64, tasks: Vec<Prepared> },
     /// Start ticked tasks now: one chat with steps, or a chat per task (all in `repo`).
     Start {
         repo: PathBuf,
@@ -1573,6 +1577,9 @@ pub struct ClickUp {
     folds: HashMap<String, bool>,
     bar: Bar,
     preparing: Option<Preparing>,
+    /// The chat the start bar can add ticked tasks to — (chat, title, repository): the shown
+    /// project's last chat, set every frame by the app (`set_chat_target`).
+    chat_target: Option<(u64, String, PathBuf)>,
     /// Repository for ✨ Ask an agent in the detail, and the task it was picked for.
     repo: Option<PathBuf>,
     repo_for_task: Option<String>,
@@ -1628,6 +1635,7 @@ impl Default for ClickUp {
             folds: HashMap::new(),
             bar: Bar::default(),
             preparing: None,
+            chat_target: None,
             repo: None,
             repo_for_task: None,
             token_input: String::new(),
@@ -2176,6 +2184,22 @@ impl ClickUp {
 
     // ------------------------------------------------------------------ tasks in chats
 
+    /// Every frame: the chat "Add to …" in the start bar sends ticked tasks to.
+    pub fn set_chat_target(&mut self, target: Option<(u64, String, PathBuf)>) {
+        self.chat_target = target;
+    }
+
+    /// "Add to …" in the start bar: the ticked tasks go to the target chat.
+    fn add_ticked(&mut self, chat: u64, tasks: Vec<(Task, PathBuf)>) {
+        self.begin(Preparing {
+            one_by_one: true,
+            kind: AgentKind::Claude,
+            model: String::new(),
+            tasks,
+            add_to: Some(chat),
+        });
+    }
+
     /// Every frame: the tasks agent chats are working on. Tasks ticked before they went to a
     /// chat (from another page) are unticked. Demos keep their made-up ones.
     pub fn set_in_chat(&mut self, map: HashMap<String, InChat>) {
@@ -2266,15 +2290,63 @@ impl ClickUp {
         model: String,
         tasks: Vec<(Task, PathBuf)>,
     ) {
-        if tasks.is_empty() || self.preparing.is_some() {
-            return;
-        }
-        self.preparing = Some(Preparing {
+        self.begin(Preparing {
             one_by_one,
             kind,
             model,
-            tasks: tasks.clone(),
+            tasks,
+            add_to: None,
         });
+    }
+
+    /// Hand tasks to an agent chat that's already there (`#` in its message box, Add to … in
+    /// the start bar): they're read in full like a start, then `Event::AddToChat`.
+    pub fn add_to_chat(&mut self, chat: u64, repo: &std::path::Path, ids: &[String]) -> bool {
+        let Some((_, _, Load::Done(all))) = &self.tasks else {
+            return false;
+        };
+        let tasks: Vec<(Task, PathBuf)> = ids
+            .iter()
+            .filter_map(|id| all.iter().find(|t| &t.id == id))
+            .map(|t| (t.clone(), repo.to_path_buf()))
+            .collect();
+        if tasks.is_empty() || self.preparing.is_some() {
+            return false;
+        }
+        self.begin(Preparing {
+            one_by_one: true,
+            kind: AgentKind::Claude,
+            model: String::new(),
+            tasks,
+            add_to: Some(chat),
+        });
+        true
+    }
+
+    /// Tasks `#` in a chat's message box offers: the loaded ones of `repo`'s Lists (all of
+    /// them when none is linked to it), not already in a chat — (id, key, name, status).
+    pub fn picks(&self, repo: &std::path::Path) -> Vec<(String, String, String, String)> {
+        let Some((_, _, Load::Done(all))) = &self.tasks else {
+            return Vec::new();
+        };
+        let linked = |t: &Task| self.cfg.repo_for(&t.list.id, &t.space);
+        let any_mapped = all.iter().any(|t| linked(t).is_some_and(|r| r == repo));
+        all.iter()
+            .filter(|t| !self.in_chat.contains_key(&t.id))
+            .filter(|t| !any_mapped || linked(t).is_some_and(|r| r == repo))
+            .filter(|t| !t.status.finished())
+            .take(60)
+            .map(|t| (t.id.clone(), t.key(), t.name.clone(), t.status.name.clone()))
+            .collect()
+    }
+
+    /// Read what a start (or an add) needs, then `finish_start`.
+    fn begin(&mut self, prep: Preparing) {
+        if prep.tasks.is_empty() || self.preparing.is_some() {
+            return;
+        }
+        let tasks = prep.tasks.clone();
+        self.preparing = Some(prep);
         let need: Vec<String> = tasks
             .iter()
             .map(|(t, _)| t.id.clone())
@@ -2412,6 +2484,17 @@ impl ClickUp {
             }
         }
         let n: usize = by_repo.iter().map(|(_, v)| v.len()).sum();
+        if let Some(chat) = pr.add_to {
+            let tasks: Vec<Prepared> = by_repo.into_iter().flat_map(|(_, v)| v).collect();
+            if self.demo {
+                return vec![(format!("(demo) would add {n} task(s) to the chat"), true)];
+            }
+            if !tasks.is_empty() {
+                self.events.push(Event::AddToChat { chat, tasks });
+            }
+            self.ticked.clear();
+            return Vec::new();
+        }
         if self.demo {
             return vec![(
                 format!("(demo) would start {n} task(s) — demos never run an agent"),

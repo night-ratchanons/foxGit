@@ -1,6 +1,8 @@
-//! The chat header: the title, a row of pills (branch, base, status + time, model, ClickUp
-//! tasks, profile, cost) and, on the right, the main button that follows the state
-//! ([`model::primary`]) and the ⋯ menu with everything else.
+//! The chat header: one row — the title, the status pill (+ Chat | Terminal for a terminal
+//! chat) and, on the right, the main button that follows the state ([`model::primary`]) and the
+//! ⋯ menu with everything else. The chat's context (branch ← base, model, ClickUp tasks,
+//! profile, cost) is a line under the message box ([`context_line`]; under the title while the
+//! terminal is the main area).
 
 use super::model::{self, Primary, Tone};
 use super::{button, button_parts, button_width, pill, Btn, Cx, Look, Tab};
@@ -34,13 +36,17 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, insp
             if !inspector {
                 right_w += button_width(ui, "⇤", Btn::Icon) + 6.0;
             }
+            let terminal_main = t.pane == Pane::Terminal;
             ui.horizontal_top(|ui| {
                 let left_w = (ui.available_width() - right_w - 10.0).max(150.0);
                 ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(left_w);
-                    title_row(ui, t, cx, lk, running);
-                    ui.add_space(5.0);
-                    pills(ui, t, lk, group, running);
+                    title_row(ui, t, cx, lk, running, group);
+                    if terminal_main {
+                        // no message box under the terminal: the context goes here
+                        ui.add_space(4.0);
+                        context_line(ui, t, lk);
+                    }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -61,9 +67,17 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, insp
         });
 }
 
-fn title_row(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, running: bool) {
+fn title_row(
+    ui: &mut egui::Ui,
+    t: &mut Task,
+    cx: &mut Cx,
+    lk: &Look,
+    running: bool,
+    group: overview::Group,
+) {
     let p = lk.p;
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
         match &mut t.renaming {
             Some(name) => {
                 let r = ui.add(
@@ -81,9 +95,21 @@ fn title_row(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, running: b
                 }
             }
             None => {
+                let terminal = t.mode == StartMode::Terminal || t.pane == Pane::Terminal;
                 let extra = (cx.group_size > 1) as u8 as f32 * 150.0
-                    + (t.x.undo.is_some() && !running) as u8 as f32 * 120.0;
-                let w = (ui.available_width() - extra).max(80.0);
+                    + (t.x.undo.is_some() && !running) as u8 as f32 * 120.0
+                    + 140.0
+                    + terminal as u8 as f32 * 150.0;
+                let title_w = ui
+                    .painter()
+                    .layout_no_wrap(
+                        t.title.clone(),
+                        egui::FontId::proportional(15.0),
+                        p.text_strong,
+                    )
+                    .size()
+                    .x;
+                let w = (ui.available_width() - extra).max(80.0).min(title_w + 2.0);
                 let r = ui
                     .allocate_ui(vec2(w, 22.0), |ui| {
                         ui.add(
@@ -100,6 +126,14 @@ fn title_row(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, running: b
                 {
                     t.renaming = Some(t.title.clone());
                 }
+            }
+        }
+        status_pill(ui, t, lk, group, running);
+        // a terminal chat: its terminal or the chat log
+        if t.mode == StartMode::Terminal || t.pane == Pane::Terminal {
+            let on = (t.pane == Pane::Terminal) as usize;
+            if let Some(k) = super::segmented(ui, &["Chat", "⌨ Terminal"], on, lk) {
+                t.pane = if k == 1 { Pane::Terminal } else { Pane::Chat };
             }
         }
         if cx.group_size > 1
@@ -149,17 +183,56 @@ fn tone_colors(tone: Tone, lk: &Look) -> (Color32, Color32, Color32) {
     }
 }
 
-fn pills(ui: &mut egui::Ui, t: &mut Task, lk: &Look, group: overview::Group, running: bool) {
+/// The status pill: what the chat is doing, with its running time.
+fn status_pill(ui: &mut egui::Ui, t: &Task, lk: &Look, group: overview::Group, running: bool) {
+    let doing = model::Doing {
+        secs: t
+            .runner
+            .as_ref()
+            .and(t.started)
+            .map(|s| s.elapsed().as_secs()),
+        testing: t.x.testing.is_some(),
+        creating: t.creating.is_some(),
+    };
+    let (text, tone) = model::status(group, t.status, doing);
+    let (fg, fill, line) = tone_colors(tone, lk);
+    let r = pill(ui, &text, fg, fill, line);
+    let why = match &t.x.hook {
+        crate::agents::hooks::State::NeedsInput(w) => Some(w.clone()),
+        _ => None,
+    };
+    r.on_hover_text(match (why, running) {
+        (Some(w), false) => format!("It asks: {w}"),
+        (_, true) => format!("{} is working — Esc stops it", t.kind.name()),
+        _ => match group {
+            overview::Group::NeedsYou => "It answered — your turn".into(),
+            overview::Group::Ready => {
+                "Finished with changes: review them, merge or open a pull request".into()
+            }
+            _ => "No turn running".into(),
+        },
+    });
+}
+
+/// A small clickable text of the context line.
+fn ctx_item(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    ui.add(
+        egui::Label::new(RichText::new(text).size(12.0).color(color)).sense(egui::Sense::click()),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The chat's context, one quiet line: ⎇ its branch ← the base, the model (click: pick the
+/// next message's model), its ClickUp tasks, the profile and what it cost so far.
+pub(super) fn context_line(ui: &mut egui::Ui, t: &mut Task, lk: &Look) {
     let p = lk.p;
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        // ⎇ branch
-        let r = pill(
+        ui.spacing_mut().item_spacing = vec2(12.0, 2.0);
+        // ⎇ branch ← base
+        let r = ctx_item(
             ui,
-            &format!("{} {}", theme::BRANCH, super::super::first_line(&t.branch, 34)),
-            p.accent_hover,
-            lk.panel,
-            lk.acc_line,
+            &format!("{} {}", theme::BRANCH, super::super::first_line(&t.branch, 40)),
+            p.subtext,
         )
         .on_hover_text(format!(
             "The chat's own branch, in its own copy of the repository:\n{}\n\nClick to copy the branch name",
@@ -168,35 +241,9 @@ fn pills(ui: &mut egui::Ui, t: &mut Task, lk: &Look, group: overview::Group, run
         if r.clicked() {
             ui.ctx().copy_text(t.branch.clone());
         }
-        // from <base>
-        pill(ui, &format!("from {}", t.base), p.subtext, lk.panel, lk.line)
+        ui.add_space(-8.0);
+        ui.label(RichText::new(format!("← {}", t.base)).size(12.0).color(p.faint))
             .on_hover_text(format!("It started from {}; Merge brings the work there", t.base));
-        // status + time
-        let doing = model::Doing {
-            secs: t
-                .runner
-                .as_ref()
-                .and(t.started)
-                .map(|s| s.elapsed().as_secs()),
-            testing: t.x.testing.is_some(),
-            creating: t.creating.is_some(),
-        };
-        let (text, tone) = model::status(group, t.status, doing);
-        let (fg, fill, line) = tone_colors(tone, lk);
-        let r = pill(ui, &text, fg, fill, line);
-        let why = match &t.x.hook {
-            crate::agents::hooks::State::NeedsInput(w) => Some(w.clone()),
-            _ => None,
-        };
-        r.on_hover_text(match (why, running) {
-            (Some(w), false) => format!("It asks: {w}"),
-            (_, true) => format!("{} is working — Esc stops it", t.kind.name()),
-            _ => match group {
-                overview::Group::NeedsYou => "It answered — your turn".into(),
-                overview::Group::Ready => "Finished with changes: review them, merge or open a pull request".into(),
-                _ => "No turn running".into(),
-            },
-        });
         // ✨ model
         let label = overview::model_label(t.kind, &t.model);
         let label = if label.is_empty() {
@@ -204,17 +251,15 @@ fn pills(ui: &mut egui::Ui, t: &mut Task, lk: &Look, group: overview::Group, run
         } else {
             label
         };
-        let r = pill(ui, &format!("✨ {label}"), p.subtext, lk.panel, lk.line).on_hover_text(
-            format!(
-                "{} · {} — click to pick the model for the next message",
-                t.kind.name(),
-                if t.model.is_empty() {
-                    "its default model"
-                } else {
-                    t.model.as_str()
-                }
-            ),
-        );
+        let r = ctx_item(ui, &format!("✨ {label}"), p.subtext).on_hover_text(format!(
+            "{} · {} — click to pick the model for the next message",
+            t.kind.name(),
+            if t.model.is_empty() {
+                "its default model"
+            } else {
+                t.model.as_str()
+            }
+        ));
         egui::Popup::menu(&r).show(|ui| model_menu(ui, t));
         // ClickUp tasks
         for (i, l) in t.x.links.iter().take(4).enumerate() {
@@ -234,28 +279,21 @@ fn pills(ui: &mut egui::Ui, t: &mut Task, lk: &Look, group: overview::Group, run
             } else {
                 p.purple
             };
-            let r = pill(ui, &text, fg, lk.panel, lk.cu_line);
             let state = match l.state {
                 LinkState::Done => "done",
                 LinkState::Working => "working on it",
                 LinkState::Failed => "the last turn failed",
                 LinkState::Waiting => "waiting",
             };
-            if r.on_hover_text(format!("{} — {state}\nOpen the task in ClickUp", l.name))
+            if ctx_item(ui, &text, fg)
+                .on_hover_text(format!("{} — {state}\nOpen the task in ClickUp", l.name))
                 .clicked()
             {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(&l.url));
             }
         }
         if t.x.links.len() > 4 {
-            pill(
-                ui,
-                &format!("+{}", t.x.links.len() - 4),
-                p.purple,
-                lk.panel,
-                lk.cu_line,
-            )
-            .on_hover_text(
+            ctx_item(ui, &format!("+{}", t.x.links.len() - 4), p.purple).on_hover_text(
                 t.x.links[4..]
                     .iter()
                     .map(|l| format!("{} {}", l.key, l.name))
@@ -264,7 +302,7 @@ fn pills(ui: &mut egui::Ui, t: &mut Task, lk: &Look, group: overview::Group, run
             );
         }
         if let Some(pr) = &t.profile {
-            pill(ui, &format!("profile {pr}"), p.subtext, lk.panel, lk.line)
+            ui.label(RichText::new(format!("profile {pr}")).size(12.0).color(p.faint))
                 .on_hover_text("The agent's account / config folder for this chat");
         }
         // $ cost (hover: tokens)
@@ -277,17 +315,9 @@ fn pills(ui: &mut egui::Ui, t: &mut Task, lk: &Look, group: overview::Group, run
             None
         };
         if let Some(text) = text {
-            let r = pill(ui, &text, p.subtext, lk.panel, lk.line)
-                .on_hover_ui(|ui| t.usage_tip(ui));
+            let r = ctx_item(ui, &text, p.faint).on_hover_ui(|ui| t.usage_tip(ui));
             if r.clicked() {
                 crate::usage::request_open();
-            }
-        }
-        // a terminal chat: its terminal or the chat log
-        if t.mode == StartMode::Terminal || t.pane == Pane::Terminal {
-            let on = (t.pane == Pane::Terminal) as usize;
-            if let Some(k) = super::segmented(ui, &["Chat", "⌨ Terminal"], on, lk) {
-                t.pane = if k == 1 { Pane::Terminal } else { Pane::Chat };
             }
         }
     });

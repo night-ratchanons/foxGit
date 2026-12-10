@@ -30,6 +30,7 @@ pub(super) fn show(
         .show(ui, |ui| match pr.tab {
             Tab::Changes => changes(ui, t, cx, lk, running),
             Tab::Files => files(ui, t, cx, running),
+            Tab::Preview => super::preview::show(ui, t, cx, lk),
             Tab::Steps => {
                 egui::ScrollArea::vertical()
                     .id_salt(("agent_wb_steps", t.id))
@@ -64,6 +65,7 @@ fn tab_strip(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, pr: &mut P
             let tabs = [
                 (Tab::Changes, "Changes", changes),
                 (Tab::Files, "Files", 0),
+                (Tab::Preview, "Preview", 0),
                 (Tab::Steps, "Steps", todo),
                 (Tab::Info, "Info", 0),
             ];

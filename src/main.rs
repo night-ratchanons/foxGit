@@ -13,6 +13,7 @@ mod branchops;
 mod branchtree;
 mod branchui;
 mod browse;
+mod browser;
 mod cleanup;
 mod cli;
 mod clickup;

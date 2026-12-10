@@ -126,6 +126,19 @@ impl FoxGitApp {
                         self.go_chat(&repo, chat, &ctx);
                     }
                 }
+                Event::AddToChat { chat, tasks } => {
+                    let keys: Vec<String> = tasks.iter().map(|p| p.link.key.clone()).collect();
+                    match self.agents.add_linked(chat, tasks) {
+                        Some(title) => self.notify(
+                            format!(
+                                "{} → “{title}” — sent when the chat is free",
+                                keys.join(", ")
+                            ),
+                            true,
+                        ),
+                        None => self.notify("That chat isn't there any more".into(), false),
+                    }
+                }
                 Event::AskAgent {
                     repo,
                     prompt,
@@ -224,10 +237,79 @@ impl FoxGitApp {
         // which tasks agent chats are working on (rows say so; they can't be ticked twice)
         let busy = self.agents.clickup_activity();
         self.clickup.set_in_chat(busy);
+        // the start bar's "Add to …": the shown project's last chat
+        let target = self.last_chat_of_shown_project();
+        self.clickup.set_chat_target(target);
         let events = self.clickup.take_events();
         if !events.is_empty() {
             self.apply_clickup_events(events);
         }
+    }
+
+    /// The chat last shown in the shown project — (chat, title, project).
+    fn last_chat_of_shown_project(&self) -> Option<(u64, String, std::path::PathBuf)> {
+        if self.show_home || self.show_launcher {
+            return None;
+        }
+        let t = self.tabs.get(self.active)?;
+        let pn = self.nav.get(&t.path.display().to_string());
+        let id = pn
+            .last
+            .into_iter()
+            .chain(pn.recent.iter().rev().copied())
+            .find_map(|x| match x {
+                crate::nav::model::Item::Chat(id) if self.agents.has(id) => Some(id),
+                _ => None,
+            })?;
+        Some((id, self.agents.title_of(id)?, t.path.clone()))
+    }
+
+    /// What `#` in a chat's message box offers in project `i`: the ClickUp tasks of its Lists
+    /// (they join the chat), GitHub issues / pull requests assigned to you in it (their text).
+    pub(super) fn task_picks(
+        &mut self,
+        i: usize,
+    ) -> Vec<crate::agents::workbench::model::TaskPick> {
+        use crate::agents::workbench::model::{PickAct, TaskPick};
+        let path = self.tabs[i].path.clone();
+        let mut v: Vec<TaskPick> = self
+            .clickup
+            .picks(&path)
+            .into_iter()
+            .map(|(id, key, name, status)| TaskPick {
+                key,
+                name,
+                detail: format!("ClickUp · {status}"),
+                act: PickAct::ClickUp(id),
+            })
+            .collect();
+        let items: Vec<crate::inbox::Item> = self
+            .inbox
+            .items()
+            .iter()
+            .filter(|it| it.section == crate::inbox::Section::Assigned)
+            .cloned()
+            .collect();
+        for it in items {
+            let mine = self
+                .github
+                .local_path(&it.repo, &self.projects)
+                .is_some_and(|l| crate::shell::model::same(std::path::Path::new(&l), &path));
+            if !mine {
+                continue;
+            }
+            let what = if it.is_pr { "pull request" } else { "issue" };
+            v.push(TaskPick {
+                key: format!("#{}", it.number),
+                name: it.title.clone(),
+                detail: format!("GitHub {what}"),
+                act: PickAct::Text(format!(
+                    "GitHub {what} #{} “{}” ({})",
+                    it.number, it.title, it.url
+                )),
+            });
+        }
+        v
     }
 
     /// Answer the CLI requests that came in since the last frame.

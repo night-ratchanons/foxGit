@@ -544,6 +544,34 @@ fn turn_card(
             }
         }
     });
+    // the last turn left work: what to do with it, right here
+    let last = !t.log[i + 1..]
+        .iter()
+        .any(|l| matches!(l.meta, Some(Meta::Turn(_))));
+    let (files, commits) = t.changes;
+    let has_work = t.worktree_ready
+        && files + commits > 0
+        && t.status != crate::agents::Status::Merged
+        && t.worktree != t.repo;
+    if last && !running && has_work && s.outcome == Outcome::Done {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if super::button(ui, "Review changes", super::Btn::Plain, true)
+                .on_hover_text(
+                    "The changes of this chat, file by file — comment on lines for the agent",
+                )
+                .clicked()
+            {
+                cx.show(super::Tab::Changes);
+            }
+            let r = super::button(ui, "Merge or open a PR ▾", super::Btn::Primary, true)
+                .on_hover_text(
+                    "Merge into the branch it started from, push & open a pull request …",
+                );
+            egui::Popup::menu(&r).show(|ui| super::header::merge_menu(ui, t, cx, true));
+        });
+    }
 }
 
 fn plan_buttons(

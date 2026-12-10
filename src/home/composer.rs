@@ -37,6 +37,11 @@ pub struct Composer {
 const EMPTY_W: f32 = 150.0;
 
 impl Composer {
+    /// Put the keyboard in the box (the New chat page just opened).
+    pub fn focus_box(&mut self) {
+        self.focus = true;
+    }
+
     /// Put a starting point in the box (idea chips).
     pub fn fill(&mut self, text: &str) {
         self.text = text.to_string();

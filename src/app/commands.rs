@@ -191,6 +191,7 @@ impl FoxGitApp {
             }
             Cmd::ToggleTheme => {
                 self.dark = !self.dark;
+                self.theme_system = false;
                 self.apply_theme(ctx);
                 return;
             }
@@ -376,6 +377,12 @@ impl FoxGitApp {
         let Ok(v) = std::env::var("FOXGIT_DEMO") else {
             return;
         };
+        // demos look the same on every machine: light unless a `dark` key says otherwise
+        if self.theme_system {
+            self.theme_system = false;
+            self.dark = false;
+            self.apply_theme(ctx);
+        }
         for part in v.split(',') {
             let (k, arg) = part.split_once(':').unwrap_or((part, ""));
             let i = self.active;
@@ -453,34 +460,15 @@ impl FoxGitApp {
                     };
                 }
                 "light" if arg.is_empty() => {
+                    self.theme_system = false;
                     self.dark = false;
                     self.apply_theme(ctx);
                 }
                 // light is the default now: `dark` shows the dark theme
                 "dark" if arg.is_empty() => {
+                    self.theme_system = false;
                     self.dark = true;
                     self.apply_theme(ctx);
-                }
-                "railwide" => self.nav.rail_wide = true,
-                // the project menu with groups folded / unfolded by hand: Code open beside the
-                // page's group, `<group>` (git, ai …) folded
-                "navfold" => {
-                    use crate::nav::model::Group;
-                    self.nav.groups = vec![(Group::Code, true)];
-                    let fold = match arg {
-                        "ai" => Some(Group::Ai),
-                        "git" => Some(Group::Git),
-                        "github" => Some(Group::GitHub),
-                        "tasks" => Some(Group::Tasks),
-                        _ => None,
-                    };
-                    if let Some(g) = fold {
-                        self.nav.groups.push((g, false));
-                    }
-                }
-                "railhover" => {
-                    let n: usize = arg.parse().unwrap_or(0);
-                    ctx.data_mut(|m| m.insert_temp(egui::Id::unique("nav_rail_demo_hover"), n));
                 }
                 "changes" => self.tabs[i].view = View::FileStatus,
                 "history" => self.tabs[i].view = View::History,
@@ -611,6 +599,13 @@ impl FoxGitApp {
                     self.popover.toggle(egui::pos2(900.0, 40.0), 0.0);
                 }
                 // the open chat made a page and an image (after `agentsfake`)
+                // the open chat's Preview tab on <url> (after `agentsfake`)
+                "preview" => {
+                    if let Some(id) = self.tabs[i].agent_chat {
+                        let url = (!arg.is_empty()).then(|| arg.to_string());
+                        self.agents.show_preview(id, url);
+                    }
+                }
                 "chatpics" => {
                     if let Some(id) = self.tabs[i].agent_chat {
                         self.agents.demo_pictures(id);

@@ -7,7 +7,7 @@
 
 use super::model;
 use super::{button, button_parts, chip, input_id, segmented, Btn, Cx, Look};
-use crate::agents::{attach, steps, Task};
+use crate::agents::{attach, steps, Task, TaskAction};
 use crate::theme;
 use eframe::egui;
 use egui::{pos2, vec2, CornerRadius, Margin, RichText, Stroke};
@@ -16,6 +16,8 @@ use egui::{pos2, vec2, CornerRadius, Margin, RichText, Stroke};
 enum Menu {
     Files(String),
     Snippets(String),
+    /// `#`: a task (ClickUp, GitHub, Linear) for the chat.
+    Tasks(String),
 }
 
 fn menu(t: &Task) -> Option<Menu> {
@@ -24,6 +26,9 @@ fn menu(t: &Task) -> Option<Menu> {
     }
     if let Some(q) = model::trailing(&t.input, '/') {
         return Some(Menu::Snippets(q.to_string()));
+    }
+    if let Some(q) = model::trailing(&t.input, '#') {
+        return Some(Menu::Tasks(q.to_string()));
     }
     model::trailing(&t.input, '@').map(|q| Menu::Files(q.to_string()))
 }
@@ -50,6 +55,7 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
         .show(ui, |ui| {
             super::column(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                dev_server_pill(ui, t, cx, lk);
                 let tray = tray(ui, t, lk);
                 let card = egui::Frame::new()
                     .fill(lk.panel)
@@ -79,8 +85,74 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
                 if let (Some(m), true) = (menu(t), menu_open(ui.ctx(), t)) {
                     menu_popup(ui, t, cx, lk, m, card.rect);
                 }
+                // the chat's context under the box: branch ← base, model, tasks, cost
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    super::header::context_line(ui, t, lk);
+                });
             })
         });
+}
+
+/// "● pnpm dev · :5173  Preview" over the box while one of the chat's runs serves a page:
+/// a click shows it in the Preview tab.
+fn dev_server_pill(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
+    let p = lk.p;
+    let Some(s) = t
+        .run
+        .sessions()
+        .into_iter()
+        .find(|s| s.alive && s.url.is_some())
+    else {
+        return;
+    };
+    let url = s.url.clone().unwrap_or_default();
+    let short = url
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/')
+        .replace("localhost", "")
+        .replace("127.0.0.1", "");
+    ui.horizontal(|ui| {
+        let text = format!("{} · {short}", s.title);
+        let font = egui::FontId::proportional(12.0);
+        let g = ui
+            .painter()
+            .layout_no_wrap(text.clone(), font.clone(), egui::Color32::PLACEHOLDER);
+        let w = g.size().x + 26.0 + 64.0;
+        let avail = ui.available_width();
+        ui.add_space(((avail - w) / 2.0).max(0.0));
+        let (rect, r) = ui.allocate_exact_size(vec2(w, 26.0), egui::Sense::click());
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            13.0,
+            if r.hovered() { lk.panel } else { lk.bg },
+            Stroke::new(1.0, lk.line),
+            egui::StrokeKind::Inside,
+        );
+        painter.circle_filled(pos2(rect.left() + 13.0, rect.center().y), 3.5, p.green);
+        painter.galley(
+            pos2(rect.left() + 22.0, rect.center().y - g.size().y / 2.0),
+            g,
+            p.subtext,
+        );
+        painter.text(
+            pos2(rect.right() - 12.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            "Preview",
+            font,
+            p.accent_hover,
+        );
+        if r.on_hover_text(format!("{url} — show it in the Preview tab"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            cx.show(super::Tab::Preview);
+        }
+    });
+    ui.add_space(8.0);
 }
 
 fn card_body(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
@@ -505,10 +577,11 @@ fn menu_len(t: &Task, cx: &Cx, m: &Menu) -> usize {
             let _ = t;
             model::file_hits(&cx.files, q, 10).len()
         }
+        Menu::Tasks(q) => model::task_hits(&cx.tasks, q, 10).len(),
     }
 }
 
-fn pick_item(t: &mut Task, cx: &Cx, m: &Menu, k: usize, ctx: &egui::Context) {
+fn pick_item(t: &mut Task, cx: &mut Cx, m: &Menu, k: usize, ctx: &egui::Context) {
     match m {
         Menu::Snippets(q) => {
             let hits = model::snippet_hits(&cx.snippets, q);
@@ -527,6 +600,27 @@ fn pick_item(t: &mut Task, cx: &Cx, m: &Menu, k: usize, ctx: &egui::Context) {
                 let f = f.to_string();
                 if !t.x.wb.attached.contains(&f) {
                     t.x.wb.attached.push(f);
+                }
+            }
+        }
+        Menu::Tasks(q) => {
+            let hits = model::task_hits(&cx.tasks, q, 10);
+            if let Some(pick) = hits.get(k).map(|x| (*x).clone()) {
+                // the "#q" typed goes
+                let cut = t.input.len() - q.len() - 1;
+                t.input.truncate(cut);
+                match pick.act {
+                    model::PickAct::ClickUp(id) => cx.out.push(TaskAction::AddClickUpTask {
+                        task: t.id,
+                        repo: t.repo.clone(),
+                        clickup: id,
+                    }),
+                    model::PickAct::Text(text) => {
+                        if !t.input.is_empty() && !t.input.ends_with(char::is_whitespace) {
+                            t.input.push(' ');
+                        }
+                        t.input.push_str(&text);
+                    }
                 }
             }
         }
@@ -567,10 +661,18 @@ fn menu_popup(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, m: Menu, 
                 .map(|f| (f.to_string(), String::new()))
                 .collect(),
         ),
+        Menu::Tasks(q) => (
+            "Tasks — ClickUp ones join the chat and are sent as its next step",
+            model::task_hits(&cx.tasks, q, 10)
+                .into_iter()
+                .map(|t| (format!("{}  {}", t.key, t.name), t.detail.clone()))
+                .collect(),
+        ),
     };
     if items.is_empty() && matches!(m, Menu::Snippets(_)) {
         return; // "/usr…" — not a snippet
     }
+    let tasks = matches!(m, Menu::Tasks(_));
     egui::Area::new(egui::Id::unique(("agent_wb_menu", t.id)))
         .order(egui::Order::Foreground)
         .fixed_pos(pos2(card.left() + 8.0, card.top() - 4.0))
@@ -581,7 +683,9 @@ fn menu_popup(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, m: Menu, 
                 ui.label(RichText::new(title).small().color(p.faint));
                 if items.is_empty() {
                     ui.label(
-                        RichText::new(if t.worktree_ready {
+                        RichText::new(if tasks {
+                            "No task matches — open Tasks to load your ClickUp tasks"
+                        } else if t.worktree_ready {
                             "No file matches"
                         } else {
                             "No files yet — the agent's copy is made with the first message"
@@ -591,7 +695,7 @@ fn menu_popup(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, m: Menu, 
                     );
                 }
                 for (k, (name, detail)) in items.iter().enumerate() {
-                    let text = if detail.is_empty() {
+                    let text = if detail.is_empty() && !tasks {
                         RichText::new(name).monospace().size(12.0)
                     } else {
                         RichText::new(name).size(12.5)

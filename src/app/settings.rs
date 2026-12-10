@@ -442,17 +442,28 @@ impl FoxGitApp {
         heading(ui, "Appearance");
         grid(ui, "settings_general_look", |ui| {
             ui.label("Theme");
-            let mut idx = usize::from(!self.dark);
-            if theme::segmented(ui, &["Dark", "Light"], &mut idx) {
-                self.dark = idx == 0;
+            let mut idx = if self.theme_system {
+                0
+            } else if self.dark {
+                1
+            } else {
+                2
+            };
+            if theme::segmented(ui, &["System", "Dark", "Light"], &mut idx) {
+                self.theme_system = idx == 0;
+                if idx > 0 {
+                    self.dark = idx == 1;
+                } else if let Some(t) = ui.ctx().system_theme() {
+                    self.dark = t == egui::Theme::Dark;
+                }
                 self.apply_theme(ui.ctx());
             }
             ui.end_row();
             ui.label("Project tabs");
             ui.checkbox(&mut self.show_tabs, "Show project tabs")
                 .on_hover_text(
-                    "Browser-style tabs of the open projects above the title bar. The project \
-                     rail on the left lists them too; ⌘1…9 and Ctrl+Tab switch projects either way.",
+                    "Browser-style tabs of the open projects over the window. The sidebar lists \
+                     them too; ⌘1…9 and Ctrl+Tab switch projects either way.",
                 );
             ui.end_row();
             ui.label("Terminal font size");

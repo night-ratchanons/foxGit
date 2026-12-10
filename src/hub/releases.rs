@@ -112,18 +112,6 @@ enum Todo {
 }
 
 impl Releases {
-    /// The newest published release's tag, once the list was read.
-    pub(super) fn latest(&self, repo: &std::path::Path) -> Option<String> {
-        self.repos
-            .get(repo)?
-            .list
-            .value
-            .as_ref()?
-            .iter()
-            .find(|r| !r.draft)
-            .map(|r| r.tag_name.clone())
-    }
-
     pub(super) fn new(tx: Sender<Msg>, ctx: egui::Context) -> Self {
         Self {
             repos: HashMap::new(),

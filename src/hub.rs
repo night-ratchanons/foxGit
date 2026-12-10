@@ -307,15 +307,6 @@ pub enum Section {
     Releases,
 }
 
-/// The counts next to the project menu's GitHub items (None = not read yet).
-#[derive(Clone, Debug, Default)]
-pub struct MenuCounts {
-    pub prs: Option<usize>,
-    pub issues: Option<usize>,
-    pub running: usize,
-    pub release: Option<String>,
-}
-
 pub struct Hub {
     repos: HashMap<PathBuf, RepoHub>,
     commit_checks: HashMap<String, Loadable<Vec<Check>>>,
@@ -596,44 +587,6 @@ impl Hub {
     pub fn open_run(&mut self, repo: &std::path::Path, run: u64, job: Option<u64>) {
         self.repos.entry(repo.to_path_buf()).or_default().kind = ListKind::Actions;
         self.actions.open_run(repo, run, job);
-    }
-
-    /// What the project menu shows next to GitHub's items (and loads the open pull requests and
-    /// issues when `load` — the GitHub group is open — on a thread, at most every few minutes).
-    pub fn menu_counts(&mut self, info: &RepoInfo, load: bool) -> MenuCounts {
-        if load {
-            if let (Some(slug), Some(token)) = (&info.slug, &info.token) {
-                let rh = self.repos.entry(info.path.clone()).or_default();
-                if !rh.closed {
-                    if rh.pulls.stale() {
-                        rh.pulls.loading = true;
-                        let (slug, token, repo) = (slug.clone(), token.clone(), info.path.clone());
-                        spawn(&self.tx, &self.ctx, move || Msg::Pulls {
-                            result: github::list_pulls(&token, &slug, "open").map_err(err),
-                            repo,
-                            closed: false,
-                        });
-                    }
-                    if rh.issues.stale() {
-                        rh.issues.loading = true;
-                        let (slug, token, repo) = (slug.clone(), token.clone(), info.path.clone());
-                        spawn(&self.tx, &self.ctx, move || Msg::Issues {
-                            result: github::list_issues(&token, &slug, "open").map_err(err),
-                            repo,
-                            closed: false,
-                        });
-                    }
-                }
-            }
-        }
-        let rh = self.repos.get(&info.path);
-        let open = rh.filter(|r| !r.closed);
-        MenuCounts {
-            prs: open.and_then(|r| r.pulls.value.as_ref()).map(Vec::len),
-            issues: open.and_then(|r| r.issues.value.as_ref()).map(Vec::len),
-            running: self.actions.running(&info.path),
-            release: self.releases.latest(&info.path),
-        }
     }
 
     /// The list GitHub mode shows for a repository.

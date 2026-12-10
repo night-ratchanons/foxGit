@@ -1,0 +1,969 @@
+//! The chat-first shell around the pages (the Orca-like layout): the sidebar — Search · Inbox ·
+//! Tasks · Automations, then every open project with its chats under it —, the tab strip of the
+//! shown project (its open chats and pages, `NavSaved` keeps them per project) and the status
+//! bar (branch, sync, changes, runs, CI, the running job, the update, AI usage). Navigation
+//! itself (`place` / `go` / `go_*`) stays in `chrome.rs`.
+
+use super::{push_dialog_for, update_button_text, Action, Dialog, FoxGitApp};
+use crate::agents::overview::{Group as ChatGroup, Ws};
+use crate::home::Ci;
+use crate::nav::model::{self as nm, HomeItem, Item, Place, Tab};
+use crate::nav::{self, Lead, Right};
+use crate::shell::{self, model};
+use crate::theme;
+use eframe::egui;
+use egui::{pos2, vec2, Rect, Stroke};
+use std::path::PathBuf;
+
+/// What a click in the shell asks for (applied once it's drawn).
+enum ShellEv {
+    Go(Place),
+    Palette,
+    Tasks,
+    NewChat(Option<PathBuf>),
+    Select(usize),
+    /// A project's own folder: Git.
+    Main(PathBuf),
+    CloseTab(usize, Tab),
+    Project(usize, nav::RailMenu),
+    /// A project dragged to another place in the list.
+    Move {
+        from: usize,
+        to: usize,
+    },
+    ToggleRun,
+    RunTask(String, String),
+    NewTerminal,
+    Focus(usize),
+    Url(String),
+    Theme,
+}
+
+/// The order of a project's chats in the tree: what needs you, then what works, what's ready.
+fn chat_rank(w: &Ws) -> (u8, bool) {
+    let g = match w.group {
+        ChatGroup::NeedsYou => 0,
+        ChatGroup::Working => 1,
+        ChatGroup::Ready => 2,
+        ChatGroup::Idle => 3,
+        ChatGroup::Done => 4,
+    };
+    (g, !w.asks)
+}
+
+fn failed(w: &Ws) -> bool {
+    w.why.starts_with("stopped")
+}
+
+impl FoxGitApp {
+    // ------------------------------------------------------------------ sidebar
+
+    /// The sidebar: the app's name (its menu), Search · Inbox · Tasks · Automations, the
+    /// projects with their chats, and Settings / notifications / theme / account at its foot.
+    pub(super) fn sidebar_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        ws: &[Ws],
+        place: Place,
+        actions: &mut Vec<Action>,
+    ) {
+        let p = theme::pal(ui);
+        let ctx = ui.ctx().clone();
+        let full = ui.max_rect();
+        let mut ev = Vec::new();
+        ui.spacing_mut().item_spacing.y = 0.0;
+
+        // the app: logo + name, its menu (open, clone, projects, theme, updates)
+        ui.add_space(10.0);
+        let brand = self.brand_row(ui);
+        egui::Popup::menu(&brand).show(|ui| self.repo_menu(ui, actions));
+        ui.add_space(6.0);
+
+        // Search · Inbox · Tasks · Automations
+        let c = model::counts(ws);
+        let key = shell::jump_shortcut();
+        if nav::item(ui, "search", "Search", Right::Faint(&key), false, 0.0)
+            .on_hover_text("Chats, files, tasks, commands")
+            .clicked()
+        {
+            ev.push(ShellEv::Palette);
+        }
+        let inbox_on = matches!(
+            place,
+            Place::Home(HomeItem::Board | HomeItem::NeedsYou | HomeItem::Working | HomeItem::Ready)
+        );
+        let needs = c.needs.to_string();
+        let r = nav::item(
+            ui,
+            "inbox",
+            "Inbox",
+            if c.needs > 0 {
+                Right::Pill(&needs, p.yellow)
+            } else {
+                Right::None
+            },
+            inbox_on,
+            0.0,
+        );
+        if r.on_hover_text("Chats of every project — what needs you, works, is ready")
+            .clicked()
+        {
+            ev.push(ShellEv::Go(Place::Home(HomeItem::Board)));
+        }
+        let tasks_on = matches!(
+            place,
+            Place::Project(_, Item::Tasks)
+                | Place::Home(HomeItem::ClickUp | HomeItem::Linear | HomeItem::GitHubInbox)
+        );
+        let fresh = self.clickup.alert_count(None);
+        let fresh_t = format!("{fresh} new");
+        let r = nav::item(
+            ui,
+            "tasks",
+            "Tasks",
+            if fresh > 0 {
+                Right::Pill(&fresh_t, p.orange)
+            } else {
+                Right::None
+            },
+            tasks_on,
+            0.0,
+        );
+        if r.on_hover_text("ClickUp · Linear · GitHub — tick tasks and hand them to a chat")
+            .clicked()
+        {
+            ev.push(ShellEv::Tasks);
+        }
+        let autos_on = matches!(
+            place,
+            Place::Home(HomeItem::Automations) | Place::Project(_, Item::Automations)
+        );
+        let n_auto = self.agents.auto.list.len();
+        let autos = n_auto.to_string();
+        let r = nav::item(
+            ui,
+            "timer",
+            "Automations",
+            if n_auto > 0 {
+                Right::Faint(&autos)
+            } else {
+                Right::None
+            },
+            autos_on,
+            0.0,
+        );
+        if r.on_hover_text("Agent runs on a schedule").clicked() {
+            ev.push(ShellEv::Go(Place::Home(HomeItem::Automations)));
+        }
+
+        // the projects (they scroll; the foot stays)
+        const FOOT_H: f32 = 46.0;
+        ui.add_space(8.0);
+        let list = Rect::from_min_max(
+            pos2(full.left(), ui.cursor().top()),
+            pos2(full.right(), full.bottom() - FOOT_H),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let add = nav::side_heading(
+                ui,
+                "Projects",
+                "Open a folder, clone, or pick a recent project",
+            );
+            egui::Popup::menu(&add).show(|ui| self.projects_menu(ui));
+            egui::ScrollArea::vertical()
+                .id_salt("side_tree")
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    self.project_tree(ui, ws, place, &mut ev);
+                    ui.add_space(12.0);
+                });
+        });
+
+        // the foot: Settings, notifications, theme, the GitHub account
+        let foot = Rect::from_min_max(pos2(full.left(), full.bottom() - FOOT_H), full.max);
+        ui.painter()
+            .hline(foot.x_range(), foot.top(), Stroke::new(1.0, p.border));
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(foot.shrink2(vec2(10.0, 0.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                self.side_foot(ui, &mut ev);
+            },
+        );
+        for e in ev {
+            self.apply_shell_event(e, &ctx);
+        }
+    }
+
+    /// Logo + "FoxLayers": the app's menu.
+    fn brand_row(&mut self, ui: &mut egui::Ui) -> egui::Response {
+        let p = theme::pal(ui);
+        let (outer, resp) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 36.0), egui::Sense::click());
+        let rect = outer.shrink2(vec2(8.0, 0.0));
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, 8.0, p.hover);
+        }
+        let logo =
+            Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(24.0, 24.0));
+        if let Some(id) = self.shell.logo(ui.ctx()) {
+            egui::Image::new((id, logo.size()))
+                .corner_radius(6.0)
+                .paint_at(ui, logo);
+        }
+        let g = ui.painter().layout_job(theme::weighted_job(
+            "FoxLayers",
+            14.5,
+            theme::BOLD,
+            p.text_strong,
+        ));
+        ui.painter().galley(
+            pos2(logo.right() + 10.0, rect.center().y - g.size().y / 2.0),
+            g,
+            p.text_strong,
+        );
+        theme::paint_caret(
+            ui.painter(),
+            pos2(rect.right() - 12.0, rect.center().y),
+            true,
+            p.faint,
+        );
+        resp.on_hover_text("FoxLayers menu — open, clone, projects, theme, updates")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    /// Every open project, its chats under it: the shown project has them all (and its own
+    /// folder, New chat); the others only what needs you or works.
+    fn project_tree(&mut self, ui: &mut egui::Ui, ws: &[Ws], place: Place, ev: &mut Vec<ShellEv>) {
+        let p = theme::pal(ui);
+        let colors = self.tab_colors();
+        let names: Vec<String> = self.tabs.iter().map(|t| t.name.clone()).collect();
+        let marks = nm::distinct_initials(&names);
+        let shown = match place {
+            Place::Project(i, item) => Some((i, item)),
+            _ => None,
+        };
+        if self.tabs.is_empty() {
+            let r = nav::tree_row(
+                ui,
+                Lead::Icon("folder"),
+                "Open a folder…",
+                Right::None,
+                false,
+            );
+            if r.clicked() {
+                self.pick_folder();
+            }
+            return;
+        }
+        let new_key = shell::new_workspace_shortcut();
+        // project rows, for dragging one to another place
+        let mut heads: Vec<egui::Rect> = Vec::new();
+        let mut dragging: Option<f32> = None;
+        let mut dropped: Option<(usize, f32)> = None;
+        for i in 0..self.tabs.len() {
+            let path = self.tabs[i].path.clone();
+            let key = path.display().to_string();
+            let mut mine: Vec<&Ws> = ws
+                .iter()
+                .filter(|w| model::same(&w.repo, &path) && w.group != ChatGroup::Done)
+                .collect();
+            mine.sort_by_key(|w| chat_rank(w));
+            let done = ws
+                .iter()
+                .filter(|w| model::same(&w.repo, &path) && w.group == ChatGroup::Done)
+                .count();
+            let item = shown.filter(|(a, _)| *a == i).map(|(_, it)| it);
+            let active = item.is_some();
+            let fresh = self.clickup.alert_count(Some(&path)) > 0;
+            let running = self.tabs[i].run.sessions().iter().any(|s| s.alive);
+            let t = &self.tabs[i];
+            let changes = t.status.staged.len() + t.status.unstaged.len();
+            let branch = if t.refs.head_detached {
+                "detached HEAD".to_string()
+            } else {
+                t.refs
+                    .head_name
+                    .clone()
+                    .unwrap_or_else(|| "no branch".into())
+            };
+            let name = t.name.clone();
+            ui.push_id(&key, |ui| {
+                ui.add_space(2.0);
+                let needs = mine
+                    .iter()
+                    .filter(|w| w.group == ChatGroup::NeedsYou)
+                    .count();
+                let working = mine.iter().any(|w| w.group == ChatGroup::Working);
+                let r = nav::tree_project(
+                    ui,
+                    &nav::TreeProject {
+                        initials: marks.get(i).map_or("", String::as_str),
+                        color: colors.get(i).copied().unwrap_or(p.accent),
+                        name: &name,
+                        needs: if active { 0 } else { needs },
+                        working: working && !active,
+                        running,
+                        fresh,
+                        active,
+                    },
+                );
+                heads.push(r.rect);
+                if r.dragged() {
+                    dragging = r.interact_pointer_pos().map(|q| q.y);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+                if r.drag_stopped() {
+                    if let Some(q) = ui.ctx().pointer_latest_pos() {
+                        dropped = Some((i, q.y));
+                    }
+                }
+                let r = r.on_hover_text(format!("{}\n{}", path.display(), branch));
+                if r.clicked() {
+                    ev.push(ShellEv::Select(i));
+                }
+                r.context_menu(|ui| project_menu(ui, i, &path, ev));
+                if active {
+                    // its own folder: the branch, what changed — Git
+                    let ch = format!("{changes} changed");
+                    let on = item.is_some_and(|x| Tab::of(x) == Tab::Git);
+                    let r = nav::tree_row(
+                        ui,
+                        Lead::Icon("home"),
+                        &branch,
+                        if changes > 0 {
+                            Right::Color(&ch, p.yellow)
+                        } else {
+                            Right::None
+                        },
+                        on,
+                    )
+                    .on_hover_text("The project's own folder — Git: changes, history, branches");
+                    if r.clicked() {
+                        ev.push(ShellEv::Main(path.clone()));
+                    }
+                }
+                let rows: Vec<&&Ws> = if active {
+                    mine.iter().collect()
+                } else {
+                    mine.iter()
+                        .filter(|w| matches!(w.group, ChatGroup::NeedsYou | ChatGroup::Working))
+                        .take(4)
+                        .collect()
+                };
+                for w in rows {
+                    let right = nm::chat_right(w);
+                    let tone = match w.group {
+                        ChatGroup::NeedsYou if failed(w) => Right::Color(&right, p.red),
+                        ChatGroup::NeedsYou => Right::Color(&right, p.yellow),
+                        ChatGroup::Ready => Right::Color(&right, p.accent_hover),
+                        _ => Right::Faint(&right),
+                    };
+                    let on = item == Some(Item::Chat(w.id));
+                    let r = nav::tree_row(ui, Lead::Chat(w.group, failed(w)), &w.title, tone, on)
+                        .on_hover_text(format!(
+                            "{}\n{} · {} · from {}",
+                            w.title,
+                            nm::chat_meta(w),
+                            w.branch,
+                            w.base
+                        ));
+                    if r.clicked() {
+                        ev.push(ShellEv::Go(Place::Project(i, Item::Chat(w.id))));
+                    }
+                }
+                if active {
+                    if done > 0 {
+                        let label = if done == 1 {
+                            "1 merged chat".to_string()
+                        } else {
+                            format!("{done} merged chats")
+                        };
+                        let on = item == Some(Item::Board);
+                        if nav::tree_row(ui, Lead::Icon("board"), &label, Right::None, on)
+                            .on_hover_text("Every chat of this project, as a board")
+                            .clicked()
+                        {
+                            ev.push(ShellEv::Go(Place::Project(i, Item::Board)));
+                        }
+                    }
+                    if nav::tree_row(
+                        ui,
+                        Lead::Icon("plus"),
+                        "New chat",
+                        Right::Faint(&new_key),
+                        item == Some(Item::NewChat),
+                    )
+                    .on_hover_text(
+                        "An agent chat in its own copy of this project (branch + worktree)",
+                    )
+                    .clicked()
+                    {
+                        ev.push(ShellEv::NewChat(Some(path.clone())));
+                    }
+                }
+                ui.add_space(if active { 8.0 } else { 2.0 });
+            });
+        }
+        // where a dragged project goes: before the first row below the pointer
+        let slot = |y: f32| heads.iter().filter(|h| h.center().y < y).count();
+        if let Some(y) = dragging {
+            let k = slot(y);
+            let line_y = heads
+                .get(k)
+                .map(|h| h.top())
+                .or_else(|| heads.last().map(|h| h.bottom()))
+                .unwrap_or(y);
+            let x = ui.max_rect().x_range();
+            ui.painter().hline(
+                (x.min + 12.0)..=(x.max - 12.0),
+                line_y,
+                Stroke::new(2.0, p.accent),
+            );
+        }
+        if let Some((from, y)) = dropped {
+            let mut to = slot(y);
+            if to > from {
+                to -= 1;
+            }
+            if to != from {
+                ev.push(ShellEv::Move { from, to });
+            }
+        }
+    }
+
+    /// Settings · notifications · theme · the GitHub account.
+    fn side_foot(&mut self, ui: &mut egui::Ui, ev: &mut Vec<ShellEv>) {
+        let ctx = ui.ctx().clone();
+        if nav::icon_button(ui, "sliders", 0, self.settings.open, 30.0)
+            .on_hover_text(format!("Settings   {}", theme::shortcut(",")))
+            .clicked()
+        {
+            self.settings.open = !self.settings.open;
+        }
+        let reviews = self.inbox.review_count();
+        let popup_id = egui::Id::unique("bell_popup");
+        let open = egui::Popup::is_id_open(&ctx, popup_id);
+        let bell = nav::icon_button(ui, "bell", reviews + self.shell.unread, open, 30.0)
+            .on_hover_text(if reviews > 0 {
+                format!("{reviews} pull request(s) wait for your review · notifications")
+            } else {
+                "Notifications".to_string()
+            });
+        let mut inbox = false;
+        egui::Popup::menu(&bell)
+            .id(popup_id)
+            .align(egui::RectAlign::TOP_START)
+            .show(|ui| {
+                inbox = shell::bell_popup(ui, &mut self.shell, reviews);
+            });
+        if inbox {
+            self.go_tasks(Some(0), &ctx);
+        }
+        let (icon, tip) = if self.dark {
+            ("sun", "Light theme")
+        } else {
+            ("moon", "Dark theme")
+        };
+        if nav::icon_button(ui, icon, 0, false, 30.0)
+            .on_hover_text(tip)
+            .clicked()
+        {
+            ev.push(ShellEv::Theme);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let login = self.github.login().map(String::from);
+            let r = nav::avatar(ui, login.as_deref(), self.github.has_problem());
+            let r = r.on_hover_text(match &login {
+                Some(l) => format!("GitHub: {l}"),
+                None => "Connect a GitHub account".into(),
+            });
+            if login.is_none() {
+                if r.clicked() {
+                    self.github.open_signin();
+                }
+            } else {
+                egui::Popup::menu(&r)
+                    .align(egui::RectAlign::TOP_END)
+                    .show(|ui| match self.github.account_menu(ui) {
+                        Some(crate::account::MenuAction::OpenRemote) => {
+                            self.open_launcher();
+                            self.launcher.mode = crate::tabs::LauncherMode::Remote;
+                        }
+                        Some(crate::account::MenuAction::SignIn) => self.github.open_signin(),
+                        None => {}
+                    });
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ tab strip
+
+    /// The shown project's tabs (its open chats and pages) and New chat; Home's pages get one
+    /// tab of their own.
+    pub(super) fn tab_bar_ui(&mut self, ui: &mut egui::Ui, ws: &[Ws], place: Place) {
+        let p = theme::pal(ui);
+        let ctx = ui.ctx().clone();
+        let full = ui.max_rect();
+        ui.painter().hline(
+            full.x_range(),
+            full.bottom() - 0.5,
+            Stroke::new(1.0, p.border),
+        );
+        let mut ev = Vec::new();
+        let row = egui::UiBuilder::new()
+            .max_rect(full)
+            .layout(egui::Layout::left_to_right(egui::Align::Max));
+        ui.scope_builder(row, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.add_space(8.0);
+            match place {
+                Place::Project(i, item) => {
+                    let key = self.tabs[i].path.display().to_string();
+                    let agents = &self.agents;
+                    self.nav.entry(&key).prune(|id| agents.has(id));
+                    let pn = self.nav.get(&key);
+                    let shown = Tab::of(item);
+                    for tab in pn.tabs.iter().copied() {
+                        let (lead, label) = match tab {
+                            Tab::Chat(id) => match ws.iter().find(|w| w.id == id) {
+                                Some(w) => (Lead::Chat(w.group, failed(w)), w.title.clone()),
+                                None => (Lead::Icon("spark"), "Chat".to_string()),
+                            },
+                            t => (Lead::Icon(t.icon()), t.label().to_string()),
+                        };
+                        let id = egui::Id::unique(("shell_tab", &key, tab));
+                        let r = nav::tab(ui, id, lead, &label, tab == shown, true);
+                        if r.close {
+                            ev.push(ShellEv::CloseTab(i, tab));
+                        } else if r.click.clicked() {
+                            ev.push(ShellEv::Go(Place::Project(i, pn.item_of(tab))));
+                        }
+                    }
+                    let path = self.tabs[i].path.clone();
+                    ui.add_space(4.0);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if nav::icon_button(ui, "plus", 0, false, 26.0)
+                            .on_hover_text(format!(
+                                "New chat   {}",
+                                shell::new_workspace_shortcut()
+                            ))
+                            .clicked()
+                        {
+                            ev.push(ShellEv::NewChat(Some(path)));
+                        }
+                    });
+                }
+                Place::Home(h) => {
+                    let (icon, label) = match h {
+                        HomeItem::Board
+                        | HomeItem::NeedsYou
+                        | HomeItem::Working
+                        | HomeItem::Ready => ("inbox", "Inbox"),
+                        HomeItem::ClickUp | HomeItem::Linear | HomeItem::GitHubInbox => {
+                            ("tasks", "Tasks")
+                        }
+                        HomeItem::Automations => ("timer", "Automations"),
+                        HomeItem::Overview => ("home", "Overview"),
+                    };
+                    nav::tab(
+                        ui,
+                        egui::Id::unique("shell_home_tab"),
+                        Lead::Icon(icon),
+                        label,
+                        true,
+                        false,
+                    );
+                }
+                Place::Projects => {
+                    nav::tab(
+                        ui,
+                        egui::Id::unique("shell_projects_tab"),
+                        Lead::Icon("folder"),
+                        "Projects",
+                        true,
+                        false,
+                    );
+                }
+            }
+        });
+        for e in ev {
+            self.apply_shell_event(e, &ctx);
+        }
+    }
+
+    // ------------------------------------------------------------------ status bar
+
+    /// Along the bottom: the shown project's branch, sync, changes, runs and CI on the left;
+    /// the running job, chats working, the update and AI usage on the right.
+    pub(super) fn status_bar_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        ws: &[Ws],
+        place: Place,
+        actions: &mut Vec<Action>,
+    ) {
+        let p = theme::pal(ui);
+        let ctx = ui.ctx().clone();
+        let full = ui.max_rect();
+        ui.painter()
+            .hline(full.x_range(), full.top() + 0.5, Stroke::new(1.0, p.border));
+        let mut ev = Vec::new();
+        // right first: it decides how much room the left gets
+        let mut right_w = 0.0;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(full.shrink2(vec2(8.0, 0.0)))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (text, used) in self.usage.chip_parts(false) {
+                    let color = match used {
+                        Some(u) if u >= 90.0 => p.red,
+                        Some(u) if u >= 70.0 => p.yellow,
+                        _ => p.accent_hover,
+                    };
+                    if nav::status_item(ui, Some("gauge"), &text, color)
+                        .on_hover_text("AI usage — open the details")
+                        .clicked()
+                    {
+                        self.usage.open = true;
+                    }
+                }
+                if let Some((v, page)) = self
+                    .update
+                    .as_ref()
+                    .map(|r| (r.version().to_string(), r.page()))
+                {
+                    let install = self.updater.install().clone();
+                    let (icon, label, hover, _) =
+                        update_button_text(&self.updater.stage, &v, &install);
+                    let r = nav::status_item(ui, Some(icon), &format!("{label} · v{v}"), p.accent)
+                        .on_hover_text(hover);
+                    if r.clicked() {
+                        self.update_clicked(&ctx);
+                    }
+                    r.context_menu(|ui| {
+                        if ui.button(format!("What's new in {v}")).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(&page));
+                            ui.close();
+                        }
+                    });
+                }
+                let working = ws.iter().filter(|w| w.group == ChatGroup::Working).count();
+                if working > 0
+                    && nav::status_item(ui, Some("●"), &format!("{working} working"), p.green)
+                        .on_hover_text("Agent chats working now")
+                        .clicked()
+                {
+                    ev.push(ShellEv::Go(Place::Home(HomeItem::Working)));
+                }
+                if let Some(r) = &self.running {
+                    let short: String = if r.chars().count() > 36 {
+                        format!("{}…", r.chars().take(35).collect::<String>())
+                    } else {
+                        r.clone()
+                    };
+                    ui.label(egui::RichText::new(short).size(11.5).color(p.subtext))
+                        .on_hover_text(r);
+                    ui.add(egui::Spinner::new().size(11.0));
+                }
+                right_w = full.right() - ui.min_rect().left();
+            },
+        );
+        let Place::Project(i, _) = place else {
+            for e in ev {
+                self.apply_shell_event(e, &ctx);
+            }
+            return;
+        };
+        let left = Rect::from_min_max(
+            pos2(full.left() + 6.0, full.top()),
+            pos2(
+                (full.right() - right_w - 12.0).max(full.left() + 60.0),
+                full.bottom(),
+            ),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(left)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                ui.set_clip_rect(left);
+                ui.spacing_mut().item_spacing.x = 2.0;
+                self.status_left(ui, i, actions, &mut ev);
+            },
+        );
+        for e in ev {
+            self.apply_shell_event(e, &ctx);
+        }
+    }
+
+    /// The project's part of the status bar.
+    fn status_left(
+        &mut self,
+        ui: &mut egui::Ui,
+        i: usize,
+        actions: &mut Vec<Action>,
+        ev: &mut Vec<ShellEv>,
+    ) {
+        let p = theme::pal(ui);
+        let t = &self.tabs[i];
+        let branch = if t.refs.head_detached {
+            t.refs
+                .head_oid
+                .map(|o| o.to_string()[..7].to_string())
+                .unwrap_or_else(|| "detached".into())
+        } else {
+            t.refs
+                .head_name
+                .clone()
+                .unwrap_or_else(|| "no branch".into())
+        };
+        let (ahead, behind) = t.head_branch().map_or((0, 0), |b| (b.ahead, b.behind));
+        let changes = t.status.staged.len() + t.status.unstaged.len();
+        let path = t.path.clone();
+        let (_, sync, fetched) = self.sync_status(i);
+        let r = nav::status_item(ui, Some("branch"), &branch, p.subtext).on_hover_text(format!(
+            "{sync}{}\nClick to switch branch",
+            if fetched.is_empty() {
+                String::new()
+            } else {
+                format!(" · {fetched}")
+            }
+        ));
+        egui::Popup::menu(&r)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.branch_popup(ui, i, actions));
+        if behind > 0
+            && nav::status_item(ui, Some("down"), &behind.to_string(), p.yellow)
+                .on_hover_text(format!("{behind} to pull — click to pull"))
+                .clicked()
+        {
+            actions.push(Action::Dialog(Dialog::Pull { rebase: false }));
+        }
+        if ahead > 0
+            && nav::status_item(ui, Some("up"), &ahead.to_string(), p.accent)
+                .on_hover_text(format!("{ahead} to push — click to push"))
+                .clicked()
+        {
+            actions.push(Action::Dialog(push_dialog_for(&self.tabs[i])));
+        }
+        if changes > 0
+            && nav::status_item(ui, Some("changes"), &format!("{changes} changed"), p.yellow)
+                .on_hover_text("Uncommitted changes in the project's folder — Git")
+                .clicked()
+        {
+            ev.push(ShellEv::Go(Place::Project(i, Item::Changes)));
+        }
+        // runs: the live scripts with their address, else Run ▸
+        let sessions = self.tabs[i].run.sessions();
+        let live: Vec<_> = sessions
+            .iter()
+            .filter(|s| s.alive && s.command.is_some())
+            .collect();
+        for s in &live {
+            let text = match s.url.as_deref() {
+                Some(u) => format!("{} · {}", s.title, super::chrome::short_url(u)),
+                None => s.title.clone(),
+            };
+            let r = nav::status_item(ui, Some("●"), &text, p.green).on_hover_text(match &s.url {
+                Some(u) => format!("Running — click to show it · right-click to open {u}"),
+                None => "Running — click to show it".into(),
+            });
+            if r.clicked() {
+                ev.push(ShellEv::Focus(s.index));
+            }
+            if let Some(u) = s.url.clone() {
+                r.context_menu(|ui| {
+                    if ui.button(format!("Open {u}")).clicked() {
+                        ev.push(ShellEv::Url(u.clone()));
+                        ui.close();
+                    }
+                });
+            }
+        }
+        let r = nav::status_item(ui, Some("play"), "Run", p.subtext)
+            .on_hover_text("The project's scripts and terminals — click to show / hide the run panel, right-click for every script");
+        if r.clicked() {
+            ev.push(ShellEv::ToggleRun);
+        }
+        r.context_menu(|ui| {
+            if let Some((title, cmd)) = crate::runner::menu(ui, &mut self.tabs[i].run, &path) {
+                match cmd {
+                    Some(c) => ev.push(ShellEv::RunTask(title, c)),
+                    None => ev.push(ShellEv::NewTerminal),
+                }
+            }
+        });
+        // CI of HEAD on GitHub
+        if let Some(ci) = self.head_ci(i) {
+            let (text, color) = match ci {
+                Ci::Passed => ("CI passed", p.green),
+                Ci::Failed => ("CI failing", p.red),
+                Ci::Running => ("CI running", p.yellow),
+            };
+            if nav::status_item(ui, Some("●"), text, color)
+                .on_hover_text(format!("GitHub Actions on {branch}"))
+                .clicked()
+            {
+                ev.push(ShellEv::Go(Place::Project(i, Item::Ci)));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ events
+
+    fn apply_shell_event(&mut self, e: ShellEv, ctx: &egui::Context) {
+        let i = self.active;
+        match e {
+            ShellEv::Go(p) => self.go(p, ctx),
+            ShellEv::Palette => self.open_palette(ctx),
+            ShellEv::Tasks => {
+                let in_project = !self.tabs.is_empty() && !self.show_home && !self.show_launcher;
+                if in_project {
+                    self.go(Place::Project(i, Item::Tasks), ctx);
+                } else {
+                    self.go_tasks(None, ctx);
+                }
+            }
+            ShellEv::NewChat(repo) => self.new_workspace(repo),
+            ShellEv::Select(k) => self.select_tab(k),
+            ShellEv::Main(path) => self.go_main(&path, ctx),
+            ShellEv::CloseTab(k, tab) => self.close_shell_tab(k, tab, ctx),
+            ShellEv::Project(k, m) => {
+                let Some(path) = self.tabs.get(k).map(|t| t.path.clone()) else {
+                    return;
+                };
+                match m {
+                    nav::RailMenu::Close => self.close_tab(k),
+                    nav::RailMenu::Reveal => crate::tabs::reveal_in_file_manager(&path),
+                    nav::RailMenu::Editor => {
+                        if let Err(e) = crate::desktop::open_in_editor(&path, None, None) {
+                            self.notify(e, false);
+                        }
+                    }
+                    nav::RailMenu::TerminalApp => {
+                        if let Err(e) = crate::desktop::open_terminal_app(&path) {
+                            self.notify(e, false);
+                        }
+                    }
+                    nav::RailMenu::CopyPath => ctx.copy_text(path.display().to_string()),
+                }
+            }
+            ShellEv::Move { from, to } => {
+                if from < self.tabs.len() && to < self.tabs.len() {
+                    let keep = self.active_id();
+                    let t = self.tabs.remove(from);
+                    self.tabs.insert(to, t);
+                    self.set_active_id(keep);
+                }
+            }
+            ShellEv::ToggleRun => {
+                let mut err = None;
+                if let Some(t) = self.tabs.get_mut(i) {
+                    t.run.open = !t.run.open;
+                    if t.run.open && t.run.is_empty() {
+                        let dir = t.path.clone();
+                        err = t.run.start(&dir, ctx, "Terminal", None).err();
+                    }
+                }
+                if let Some(e) = err {
+                    self.notify(format!("Could not start a terminal: {e}"), false);
+                }
+            }
+            ShellEv::RunTask(title, cmd) => {
+                let mut err = None;
+                if let Some(t) = self.tabs.get_mut(i) {
+                    let dir = t.path.clone();
+                    err = t.run.focus_or_start(&dir, ctx, &title, &cmd).err();
+                    t.run.open = true;
+                }
+                if let Some(e) = err {
+                    self.notify(format!("Could not start a terminal: {e}"), false);
+                }
+            }
+            ShellEv::NewTerminal => {
+                let mut err = None;
+                if let Some(t) = self.tabs.get_mut(i) {
+                    let dir = t.path.clone();
+                    err = t.run.start(&dir, ctx, "Terminal", None).err();
+                    t.run.open = true;
+                }
+                if let Some(e) = err {
+                    self.notify(format!("Could not start a terminal: {e}"), false);
+                }
+            }
+            ShellEv::Focus(k) => {
+                if let Some(t) = self.tabs.get_mut(i) {
+                    t.run.focus(k);
+                    t.run.open = true;
+                }
+            }
+            ShellEv::Url(u) => ctx.open_url(egui::OpenUrl::new_tab(u)),
+            ShellEv::Theme => {
+                self.dark = !self.dark;
+                self.theme_system = false;
+                self.apply_theme(ctx);
+            }
+        }
+    }
+
+    /// × on a tab: it closes; when it was shown, its neighbour shows (none left: the board).
+    fn close_shell_tab(&mut self, i: usize, tab: Tab, ctx: &egui::Context) {
+        let Some(key) = self.tabs.get(i).map(|t| t.path.display().to_string()) else {
+            return;
+        };
+        let shown =
+            matches!(self.place(ctx), Place::Project(a, item) if a == i && Tab::of(item) == tab);
+        let next = self.nav.entry(&key).close(tab, shown);
+        if !shown {
+            return;
+        }
+        let item = match next {
+            Some(t) => self.nav.get(&key).item_of(t),
+            None => Item::Board,
+        };
+        self.go(Place::Project(i, item), ctx);
+    }
+}
+
+/// A project's right-click menu in the tree.
+fn project_menu(ui: &mut egui::Ui, i: usize, path: &std::path::Path, ev: &mut Vec<ShellEv>) {
+    ui.set_min_width(220.0);
+    if ui
+        .button(format!("New chat   ({})", shell::new_workspace_shortcut()))
+        .clicked()
+    {
+        ev.push(ShellEv::NewChat(Some(path.to_path_buf())));
+        ui.close();
+    }
+    if ui.button("Git — changes, history, branches").clicked() {
+        ev.push(ShellEv::Main(path.to_path_buf()));
+        ui.close();
+    }
+    ui.separator();
+    let editor = crate::desktop::editor()
+        .map(|e| format!("Open in {}", e.0))
+        .unwrap_or_else(|| "Open in editor".into());
+    for (label, m) in [
+        (editor.as_str(), nav::RailMenu::Editor),
+        ("Open in Terminal app", nav::RailMenu::TerminalApp),
+        ("Show in file manager", nav::RailMenu::Reveal),
+        ("Copy path", nav::RailMenu::CopyPath),
+    ] {
+        if ui.button(label).clicked() {
+            ev.push(ShellEv::Project(i, m));
+            ui.close();
+        }
+    }
+    ui.separator();
+    if ui.button("Close project").clicked() {
+        ev.push(ShellEv::Project(i, nav::RailMenu::Close));
+        ui.close();
+    }
+}

@@ -1205,62 +1205,6 @@ impl Usage {
         parts
     }
 
-    /// Toolbar chip ("Claude 5h · 62% · resets 14:20 | Codex 41%"); click opens the window.
-    pub fn chip(&mut self, ui: &mut egui::Ui) {
-        // the rest of the toolbar's right side (account, settings, palette, log …) needs room
-        const REST: f32 = 340.0;
-        let fits = |ui: &egui::Ui, text: &str| {
-            let w = ui
-                .painter()
-                .layout_no_wrap(
-                    format!("◔ {text}"),
-                    egui::TextStyle::Small.resolve(ui.style()),
-                    egui::Color32::WHITE,
-                )
-                .size()
-                .x
-                + 24.0;
-            ui.available_width() - REST >= w
-        };
-        let join = |parts: &[(String, Option<f32>)]| {
-            parts
-                .iter()
-                .map(|x| x.0.clone())
-                .collect::<Vec<_>>()
-                .join("  │  ")
-        };
-        let mut parts = self.chip_parts(true);
-        if parts.is_empty() {
-            return;
-        }
-        if !fits(ui, &join(&parts)) {
-            parts = self.chip_parts(false);
-        }
-        let p = pal(ui);
-        let worst = parts.iter().filter_map(|x| x.1).fold(0.0f32, f32::max);
-        let color = level_color(worst, p);
-        // very narrow: the icon alone (the tooltip has it all)
-        let text = if fits(ui, &join(&parts)) {
-            join(&parts)
-        } else if worst > 0.0 {
-            format!("{worst:.0}%")
-        } else {
-            String::new()
-        };
-        let r = ui
-            .add(
-                egui::Button::new(RichText::new(format!("◔ {text}")).small().color(color))
-                    .fill(theme::alpha(color, 0.10))
-                    .stroke(egui::Stroke::new(1.0, theme::alpha(color, 0.35)))
-                    .corner_radius(12.0)
-                    .min_size(egui::vec2(0.0, 24.0)),
-            )
-            .on_hover_ui(|ui| self.details(ui, true));
-        if r.clicked() {
-            self.open = !self.open;
-        }
-    }
-
     /// Limits of every folder (chip tooltip and the window).
     fn details(&self, ui: &mut egui::Ui, compact: bool) {
         let p = pal(ui);

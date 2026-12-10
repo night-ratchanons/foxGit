@@ -365,33 +365,6 @@ impl ClickUp {
         }
     }
 
-    /// Open tasks loaded so far, every project (Home's menu).
-    pub fn count_all(&self) -> Option<usize> {
-        match &self.tasks {
-            Some((_, _, Load::Done(all))) => {
-                Some(all.iter().filter(|t| !t.status.finished()).count())
-            }
-            _ => None,
-        }
-    }
-
-    /// Open tasks loaded so far whose List is mapped to `project` (the menu's "CU 6").
-    pub fn count_for(&self, project: &std::path::Path) -> Option<usize> {
-        let Some((_, _, Load::Done(all))) = &self.tasks else {
-            return None;
-        };
-        Some(
-            all.iter()
-                .filter(|t| !t.status.finished())
-                .filter(|t| {
-                    self.cfg
-                        .repo_for(&t.list.id, &t.space)
-                        .is_some_and(|r| crate::shell::model::same(r, project))
-                })
-                .count(),
-        )
-    }
-
     /// Ticked tasks (in tick order) that are still in the loaded list.
     fn ticked_tasks(&mut self) -> Vec<Task> {
         let Some((_, _, Load::Done(all))) = &self.tasks else {
@@ -1288,6 +1261,7 @@ impl ClickUp {
         };
         let mut w = self.bar_write(&keys);
         let mut start: Option<bool> = None;
+        let mut add: Option<u64> = None;
         let mut chosen: Option<(AgentKind, String)> = None;
         let frame = egui::Frame::new()
             .fill(p.raised)
@@ -1720,6 +1694,26 @@ impl ClickUp {
                 }
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
+                    // the shown project's last chat can take them as its next steps
+                    if let Some((chat, title, repo)) = self.chat_target.clone() {
+                        let all_there =
+                            !mapped.is_empty() && mapped.iter().all(|(_, r)| *r == repo);
+                        if all_there
+                            && ui
+                                .add_enabled(
+                                    self.preparing.is_none(),
+                                    egui::Button::new(format!(
+                                        "＋  Add to “{}”",
+                                        crate::agents::first_line(&title, 28)
+                                    ))
+                                    .min_size(vec2(0.0, 28.0)),
+                                )
+                                .on_hover_text("Send them to that chat as its next steps — one by one, once it's free")
+                                .clicked()
+                        {
+                            add = Some(chat);
+                        }
+                    }
                     let ready = unmapped.is_none() && chosen.is_some() && self.preparing.is_none();
                     let one_repo = mapped
                         .iter()
@@ -1773,7 +1767,9 @@ impl ClickUp {
                 });
             });
         self.bar.height = frame.response.rect.height();
-        if let (Some(one_by_one), Some((kind, model))) = (start, chosen) {
+        if let Some(chat) = add {
+            self.add_ticked(chat, mapped);
+        } else if let (Some(one_by_one), Some((kind, model))) = (start, chosen) {
             self.start(one_by_one, kind, model, mapped);
         }
     }

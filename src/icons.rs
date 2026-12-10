@@ -137,6 +137,35 @@ const ICONS: &[(&str, &str)] = &[
     ),
     ("linear", r#"<path d="M12 3 21 12 12 21 3 12z"/>"#),
     ("x", r#"<path d="M6 6l12 12M18 6 6 18"/>"#),
+    ("left", r#"<path d="M19 12H5M11 18l-6-6 6-6"/>"#),
+    (
+        "monitor",
+        r#"<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>"#,
+    ),
+    (
+        "tablet",
+        r#"<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M11 18h2"/>"#,
+    ),
+    (
+        "phone",
+        r#"<rect x="7.5" y="3" width="9" height="18" rx="2"/><path d="M11 18h2"/>"#,
+    ),
+    (
+        "pointer",
+        r#"<path d="M5.5 3.5 18 10l-5.5 1.8L10.5 17.5z"/>"#,
+    ),
+    (
+        "moon",
+        r#"<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>"#,
+    ),
+    (
+        "sun",
+        r#"<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>"#,
+    ),
+    (
+        "sidebar",
+        r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>"#,
+    ),
     ("download", r#"<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>"#),
     ("upload", r#"<path d="M12 16V5M7 10l5-5 5 5M5 20h14"/>"#),
     (

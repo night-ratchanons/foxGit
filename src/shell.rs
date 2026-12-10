@@ -10,7 +10,7 @@ pub mod model;
 
 use crate::theme::{self, pal};
 use eframe::egui;
-use egui::{pos2, vec2, Color32, FontId, Rect, RichText, Sense, Stroke};
+use egui::{pos2, vec2, Color32, Rect, RichText, Sense};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
@@ -174,66 +174,6 @@ impl ShellState {
 // Top bar pieces
 // ---------------------------------------------------------------------------
 
-/// The jump bar in the middle of the top bar: looks like a search field, opens the palette.
-pub fn jump_bar(ui: &mut egui::Ui, width: f32) -> egui::Response {
-    let p = pal(ui);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
-    let painter = ui.painter();
-    let hover = resp.hovered();
-    painter.rect(
-        rect,
-        10.0,
-        if hover { p.raised } else { p.stripe },
-        Stroke::new(1.0, if hover { p.border_strong } else { p.border }),
-        egui::StrokeKind::Inside,
-    );
-    crate::icons::paint(
-        painter,
-        "search",
-        pos2(rect.left() + 18.0, rect.center().y),
-        15.0,
-        p.faint,
-    );
-    // the shortcut in a small key cap
-    let key = jump_shortcut();
-    let kg = painter.layout_no_wrap(key, FontId::proportional(11.0), p.subtext);
-    let kr = Rect::from_min_size(
-        pos2(
-            rect.right() - 10.0 - kg.size().x - 10.0,
-            rect.center().y - 10.0,
-        ),
-        vec2(kg.size().x + 10.0, 20.0),
-    );
-    painter.rect(
-        kr,
-        5.0,
-        p.raised,
-        Stroke::new(1.0, p.border),
-        egui::StrokeKind::Inside,
-    );
-    painter.galley(
-        pos2(kr.left() + 5.0, kr.center().y - kg.size().y / 2.0),
-        kg,
-        p.subtext,
-    );
-    let text = if width > 340.0 {
-        "Search files, chats, tasks and commands"
-    } else if width > 230.0 {
-        "Files, chats, tasks, commands…"
-    } else {
-        "Go to…"
-    };
-    let clip = Rect::from_min_max(rect.min, pos2(kr.left() - 6.0, rect.bottom()));
-    painter.with_clip_rect(clip).text(
-        pos2(rect.left() + 34.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        text,
-        FontId::proportional(13.0),
-        if hover { p.subtext } else { p.faint },
-    );
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// The bell's popup: review requests, then the notification log (newest first).
 /// Returns true when "Open inbox" was clicked.
 pub fn bell_popup(ui: &mut egui::Ui, st: &mut ShellState, reviews: usize) -> bool {
@@ -286,24 +226,6 @@ pub fn bell_popup(ui: &mut egui::Ui, st: &mut ShellState, reviews: usize) -> boo
         });
     st.unread = 0;
     inbox
-}
-
-/// A small spinning arc (a working chat), painted so it never depends on fonts.
-pub fn paint_spinner(ui: &egui::Ui, center: egui::Pos2, radius: f32, color: Color32) {
-    let t = ui.input(|i| i.time) as f32;
-    let start = t * 5.0;
-    let n = 16;
-    let pts: Vec<egui::Pos2> = (0..=n)
-        .map(|k| {
-            let a = start + k as f32 / n as f32 * std::f32::consts::PI * 1.4;
-            center + vec2(a.cos(), a.sin()) * radius
-        })
-        .collect();
-    ui.painter()
-        .circle_stroke(center, radius, Stroke::new(1.6, theme::alpha(color, 0.25)));
-    ui.painter()
-        .add(egui::Shape::line(pts, Stroke::new(1.8, color)));
-    ui.ctx().request_repaint_after(Duration::from_millis(60));
 }
 
 /// A thin progress bar; `None` = an animated "busy" stripe.

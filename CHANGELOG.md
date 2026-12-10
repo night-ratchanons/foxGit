@@ -5,6 +5,48 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
+A new FoxLayers: you open it into your work — a project and its chats — and everything else
+(Git, GitHub, tasks, a browser for your app) is a helper around the chat.
+
+### Changed
+- **FoxLayers opens on your work, not a dashboard.** The window is now a sidebar, tabs and a
+  status bar, the way agent chats want it. The sidebar lists every open project with its chats
+  under it — what needs you first, then what's working, what's ready — plus Search, Inbox (every
+  project's chats on one board), Tasks and Automations at the top; drag a project to reorder.
+  FoxLayers starts on the project and the chat you had open. A project's chats, Git, Files and
+  Tasks open as tabs over the page (closing one shows its neighbour). The status bar shows the
+  branch (click to switch), what's to pull / push, uncommitted changes, running scripts, CI and
+  your AI usage. The project rail, the five-group menu and the title bar are gone.
+- **The chat page is calmer.** The header is one line — the title, its status and the main
+  button —; the branch, model, ClickUp tasks and cost sit in a quiet line under the message box.
+  When a turn leaves work behind, its card has Review changes and Merge or open a PR right there.
+- **Git and GitHub share one tab.** A row along its top: Changes · History · Pull requests ·
+  Issues · Actions · CI · Releases. Branches, stashes, tags and remotes sit in Changes / History's
+  own column.
+- **The theme follows your system** (dark / light) — Settings → General → Theme picks System,
+  Dark or Light, and the moon / sun at the bottom of the sidebar switches it.
+
+### New
+- **A browser in the chat: Preview (macOS).** The inspector's new Preview tab shows the chat's
+  dev server — the address its run printed appears by itself — or any address you type, right
+  next to the conversation. Back, forward, reload, Desktop / Tablet / Phone widths. **Pick**
+  an element of the page and its selector, text and size go into the message box ("this button
+  is too close to the edge"). The page's console errors and warnings are counted under it —
+  **Send to chat** hands them to the agent. While a chat's run serves a page, a pill over the
+  message box takes you there. On Windows / Linux the tab offers Open in browser.
+- **Hand tasks to a chat that's already working.** Type **#** in a chat's message box to pick a
+  task: a ClickUp task joins the chat (status, ticks and the comment go back to ClickUp as when a
+  chat starts on it) and is sent as its next step; a GitHub issue or pull request assigned to you
+  goes in as text. On the Tasks page, ticked ClickUp tasks have **Add to “…”** — the chat you were
+  just in — next to Start.
+- **New chat is a page.** New chat (⌘N, the sidebar, `+` on the tabs) opens a page with a big
+  message box — agent, model, base branch, its own copy or right here, Plan first — and starting
+  points from what's going on in the project: CI failing on the branch (Fix it), a merge conflict
+  or uncommitted work in its folder (right here), review requests (Review it). More options… opens
+  the full dialog. The chat it starts takes the page's tab.
+
 ## [0.5.0] - 2026-12-10
 
 ### New

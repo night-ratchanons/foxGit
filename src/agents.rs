@@ -21,7 +21,7 @@ pub mod panes;
 pub mod remote;
 mod steps;
 mod tasklinks;
-mod workbench;
+pub mod workbench;
 pub mod workspace;
 
 pub use tasklinks::LinkedStart;
@@ -377,7 +377,7 @@ fn last_model(last: &[(AgentKind, String)], kind: AgentKind) -> String {
 /// Title of a chat started without a first message (renamed after the first one).
 const NEW_CHAT: &str = "New chat";
 
-fn first_line(t: &str, max: usize) -> String {
+pub(crate) fn first_line(t: &str, max: usize) -> String {
     let l = t.lines().next().unwrap_or("").trim();
     if l.chars().count() > max {
         format!("{}…", l.chars().take(max).collect::<String>())
@@ -778,6 +778,8 @@ pub enum Pane {
     Changes,
     Files,
     Terminal,
+    /// The inspector's Preview tab.
+    Preview,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -865,6 +867,13 @@ pub struct RowInfo {
 
 /// Something the app has to do for a task (needs the job queue, tabs or a confirmation).
 pub enum TaskAction {
+    /// `#` in the message box picked a ClickUp task: read it in full, link it to the chat and
+    /// send it as the chat's next step.
+    AddClickUpTask {
+        task: u64,
+        repo: PathBuf,
+        clickup: String,
+    },
     Review(PathBuf),
     Merge {
         task: u64,
@@ -1283,6 +1292,33 @@ impl Agents {
 
     pub fn has(&self, id: u64) -> bool {
         self.tasks.iter().any(|t| t.id == id)
+    }
+
+    /// Show a chat's Preview tab, on `url` when given (the menu bar's / a demo's request).
+    pub fn show_preview(&mut self, id: u64, url: Option<String>) {
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.pane = Pane::Preview;
+            if let Some(u) = url {
+                t.x.wb.preview.input = u.clone();
+                t.x.wb.preview.url = u;
+            }
+        }
+    }
+
+    /// A chat's title (None = no such chat).
+    pub fn title_of(&self, id: u64) -> Option<String> {
+        self.tasks
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.title.clone())
+    }
+
+    /// The chat's message box ends with `#…`: its task menu wants the tasks.
+    pub fn wants_tasks(&self, id: u64) -> bool {
+        self.tasks
+            .iter()
+            .find(|t| t.id == id)
+            .is_some_and(|t| workbench::model::trailing(&t.input, '#').is_some())
     }
 
     fn installed(&mut self) -> Vec<(AgentKind, bool)> {

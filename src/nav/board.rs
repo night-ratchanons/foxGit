@@ -36,7 +36,10 @@ pub fn page(
                     "Ready for review",
                     "Finished with changes — review, merge or open a PR",
                 ),
-                _ => ("Board — all projects", "Every agent chat of every project"),
+                _ => (
+                    "Inbox",
+                    "Every agent chat of every project — what needs you comes first",
+                ),
             };
             ui.label(
                 RichText::new(title)

@@ -527,6 +527,42 @@ pub fn snippet_hits<'a>(
         .collect()
 }
 
+/// A task `#` in the message box offers (the app hands them over every frame,
+/// `workbench::set_task_picks`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskPick {
+    /// "CU-86a1", "#12".
+    pub key: String,
+    pub name: String,
+    /// Where it's from and its state ("ClickUp · In progress").
+    pub detail: String,
+    pub act: PickAct,
+}
+
+/// What picking a task does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PickAct {
+    /// A ClickUp task (its id): read in full, linked to the chat and sent as its next step.
+    ClickUp(String),
+    /// Text put in the message box (a GitHub issue, a Linear issue).
+    Text(String),
+}
+
+/// Tasks matching what was typed after "#" (key or name, any case), at most `max`.
+pub fn task_hits<'a>(picks: &'a [TaskPick], q: &str, max: usize) -> Vec<&'a TaskPick> {
+    let q = q.to_lowercase();
+    let mut v: Vec<&TaskPick> = picks
+        .iter()
+        .filter(|t| {
+            q.is_empty() || t.key.to_lowercase().contains(&q) || t.name.to_lowercase().contains(&q)
+        })
+        .collect();
+    // keys that start with it first
+    v.sort_by_key(|t| !t.key.to_lowercase().trim_start_matches('#').starts_with(&q));
+    v.truncate(max);
+    v
+}
+
 /// Files matching what was typed after "@" (case-insensitive), at most `max`.
 pub fn file_hits<'a>(files: &'a [String], q: &str, max: usize) -> Vec<&'a str> {
     let q = q.to_lowercase();
@@ -547,6 +583,36 @@ pub fn file_hits<'a>(files: &'a [String], q: &str, max: usize) -> Vec<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hash_finds_tasks_by_key_or_name() {
+        let pick = |key: &str, name: &str| TaskPick {
+            key: key.into(),
+            name: name.into(),
+            detail: String::new(),
+            act: PickAct::ClickUp(key.into()),
+        };
+        let picks = vec![
+            pick("CU-91b2", "Coupon code field"),
+            pick("#12", "Fix checkout crash"),
+            pick("CU-12ab", "Wishlist button"),
+        ];
+        let keys = |q: &str| -> Vec<String> {
+            task_hits(&picks, q, 10)
+                .iter()
+                .map(|t| t.key.clone())
+                .collect()
+        };
+        assert_eq!(keys("").len(), 3);
+        assert_eq!(keys("coupon"), vec!["CU-91b2"]);
+        // a key that starts with it comes first: "#12" before "CU-12ab"
+        assert_eq!(keys("12"), vec!["#12", "CU-12ab"]);
+        assert_eq!(task_hits(&picks, "", 2).len(), 2);
+        // `#` is only a menu at a word's start and without spaces after it
+        assert_eq!(trailing("do #cou", '#'), Some("cou"));
+        assert_eq!(trailing("issue#12", '#'), None);
+        assert_eq!(trailing("#12 and more", '#'), None);
+    }
 
     fn line(role: Role, text: &str) -> Line {
         Line::new(role, text.into())
