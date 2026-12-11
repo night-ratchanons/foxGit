@@ -85,6 +85,110 @@ pub fn install_hint(k: AgentKind) -> &'static str {
     }
 }
 
+/// How to ask a CLI whether it's signed in, and how to sign in (`signin.rs`) — for the CLIs
+/// that have commands for it (checked on this machine: Claude Code 2.1, Codex 0.172).
+pub struct Auth {
+    /// Prints the state; exits 0 when signed in, 1 when not.
+    pub status: &'static [&'static str],
+    /// Signs in interactively (in a terminal; it may open the browser).
+    pub login: &'static [&'static str],
+}
+
+pub fn auth(k: AgentKind) -> Option<Auth> {
+    match k {
+        // `claude auth status --json` → {"loggedIn": true, "email": …, "orgName": …,
+        // "subscriptionType": "team"}
+        AgentKind::Claude => Some(Auth {
+            status: &["auth", "status", "--json"],
+            login: &["auth", "login"],
+        }),
+        // `codex login status` → "Logged in using ChatGPT" / "Not logged in" (exit 1)
+        AgentKind::Codex => Some(Auth {
+            status: &["login", "status"],
+            login: &["login"],
+        }),
+        _ => None,
+    }
+}
+
+/// What a CLI's status command said: `Some(who)` = signed in ("n@x.com · Team", may be
+/// empty), `None` = not signed in. An answer it can't read → `Err`.
+pub fn parse_auth(k: AgentKind, code: Option<i32>, out: &str) -> Result<Option<String>, String> {
+    let text = out.trim();
+    if k == AgentKind::Claude {
+        if let Ok(v) = serde_json::from_str::<Value>(text) {
+            if v["loggedIn"].as_bool() != Some(true) {
+                return Ok(None);
+            }
+            let mut who: Vec<String> = Vec::new();
+            for key in ["email", "orgName"] {
+                if let Some(x) = s(&v, key) {
+                    if !who.contains(&x) {
+                        who.push(x);
+                    }
+                }
+            }
+            if let Some(plan) = s(&v, "subscriptionType") {
+                let mut c = plan.chars();
+                who.push(
+                    c.next()
+                        .map(|f| f.to_uppercase().chain(c).collect())
+                        .unwrap_or_default(),
+                );
+            }
+            return Ok(Some(who.join(" · ")));
+        }
+    }
+    let lower = text.to_lowercase();
+    if lower.contains("not logged in") || lower.contains("not signed in") {
+        return Ok(None);
+    }
+    match code {
+        // "Logged in using ChatGPT" → "ChatGPT"
+        Some(0) => Ok(Some(
+            first_line(text, 80)
+                .trim_start_matches("Logged in using ")
+                .trim_start_matches("Logged in as ")
+                .to_string(),
+        )),
+        Some(1) if !text.is_empty() => Ok(None),
+        _ => Err(if text.is_empty() {
+            format!("{} didn't say", name(k))
+        } else {
+            first_line(text, 120)
+        }),
+    }
+}
+
+/// Slash commands only the agent's own full-screen interface has — the headless run answers
+/// "/x isn't available in this environment." (Claude Code 2.1, checked one by one), so
+/// FoxLayers opens that interface with the command instead. Others are found when the agent
+/// says so (`signin::terminal_only`).
+pub fn terminal_commands(k: AgentKind) -> &'static [&'static str] {
+    match k {
+        AgentKind::Claude => &[
+            "status",
+            "help",
+            "memory",
+            "permissions",
+            "hooks",
+            "resume",
+            "export",
+            "terminal-setup",
+            "ide",
+            "plugin",
+            "release-notes",
+            "upgrade",
+            "privacy-settings",
+            "add-dir",
+            "vim",
+            "bug",
+            "logout",
+        ],
+        _ => &[],
+    }
+}
+
 /// The variable a CLI reads its config folder from (profiles); "" = none.
 pub fn config_env(k: AgentKind) -> &'static str {
     match k {

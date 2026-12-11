@@ -7,8 +7,8 @@
 //! height (`ChatState::heights`).
 
 use super::model::{self, Activity, Meta, Outcome, Row, TurnStats};
-use super::{chip, Cx, Look};
-use crate::agents::{attach, overview, plan_steps, Role, Task};
+use super::{button, chip, Btn, Cx, Look, SignInAct};
+use crate::agents::{attach, overview, plan_steps, signin, Role, Task};
 use eframe::egui;
 use egui::{pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, RichText, Stroke};
 
@@ -123,6 +123,7 @@ fn line(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runni
         Role::You => you(ui, t, cx, lk, i, running),
         Role::Agent => {
             let text = l.text.clone();
+            let terminal_only = signin::terminal_only(&text);
             let max = ui.available_width();
             let r = ui
                 .scope(|ui| {
@@ -141,6 +142,30 @@ fn line(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runni
                     .clicked()
                 {
                     ui.ctx().copy_text(text);
+                }
+            }
+            // "/status isn't available in this environment." — its own interface has it
+            if let Some(cmd) = terminal_only {
+                let name = t.kind.name();
+                let label = if cmd == "/login" {
+                    "Sign in…".to_string()
+                } else {
+                    format!("Open {cmd} in {name}'s own interface")
+                };
+                if button(ui, &label, Btn::Plain, !running)
+                    .on_hover_text(if cmd == "/login" {
+                        format!("{name}'s own sign-in, in a window")
+                    } else {
+                        format!("{name} in the terminal, on this chat's conversation, with {cmd}")
+                    })
+                    .on_disabled_hover_text("Once the agent finishes")
+                    .clicked()
+                {
+                    if cmd == "/login" {
+                        cx.signin = Some(SignInAct::Open);
+                    } else if let Err(e) = t.open_agent_terminal(&ui.ctx().clone(), Some(&cmd)) {
+                        cx.notify(e);
+                    }
                 }
             }
         }
@@ -166,6 +191,7 @@ fn line(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runni
                 ui.add(egui::Label::new(RichText::new(&l.text).size(11.5).color(c)).wrap());
             }
         },
+        Role::Error if matches!(l.meta, Some(Meta::SignIn)) => signin_card(ui, t, cx, lk, i),
         Role::Error => {
             ui.add(
                 egui::Label::new(RichText::new(format!("⚠ {}", l.text)).color(p.red))
@@ -174,6 +200,168 @@ fn line(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runni
             );
         }
     }
+}
+
+/// "Claude Code isn't signed in": what it said, which settings FoxLayers runs it with, whether
+/// it's signed in now, and Sign in / a sign-in already on this computer / Send it again. Only the
+/// latest one, before a turn went well, has buttons.
+fn signin_card(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize) {
+    let p = lk.p;
+    let name = t.kind.name();
+    let text = t.log[i].text.clone();
+    let pending = model::sign_in_pending(&t.log);
+    if pending.as_ref().map(|(k, _)| *k) != Some(i) {
+        ui.label(
+            RichText::new(format!("⚠ {name} wasn't signed in — {text}"))
+                .size(11.5)
+                .color(p.faint),
+        );
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let exe = t.exe();
+    let state = exe
+        .as_deref()
+        .map(|e| signin::state(t.kind, e, &t.envs, &ctx))
+        .unwrap_or(signin::State::Unknown);
+    let current = signin::config_of(t.kind, &t.envs);
+    let place = signin::place_of(t.kind, t.profile.as_deref());
+    let running = t.runner.is_some();
+    egui::Frame::new()
+        .fill(lk.panel)
+        .stroke(Stroke::new(1.0, lk.card_line))
+        .corner_radius(10.0)
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(crate::theme::weighted_job(
+                &format!("{name} isn't signed in"),
+                14.5,
+                crate::theme::SEMIBOLD,
+                p.text_strong,
+            ));
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("It said “{}”.", text.trim().trim_end_matches('.')))
+                        .size(12.0)
+                        .color(p.subtext),
+                )
+                .wrap(),
+            );
+            let where_ = if current.is_empty() {
+                format!("FoxLayers runs it with {place}.")
+            } else {
+                format!("FoxLayers runs it with {place} ({current}).")
+            };
+            ui.add(
+                egui::Label::new(RichText::new(where_).size(12.0).color(p.subtext)).wrap(),
+            );
+            ui.add_space(8.0);
+            let signed_in = matches!(state, signin::State::In(_));
+            match &state {
+                signin::State::Checking => {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(12.0));
+                        ui.label(RichText::new("Checking…").size(12.0).color(p.faint));
+                    });
+                }
+                signin::State::In(who) => {
+                    let who = if who.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" as {who}")
+                    };
+                    ui.label(
+                        RichText::new(format!("✔ Signed in now{who}."))
+                            .size(12.5)
+                            .color(p.green),
+                    );
+                }
+                _ => {}
+            }
+            let others = match (&exe, signed_in) {
+                (Some(e), false) => signin::found(t.kind, e, &cx.profiles, &current, &ctx),
+                _ => Vec::new(),
+            };
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let retry = pending.as_ref().is_some_and(|(_, m)| !m.is_empty());
+                if signed_in {
+                    if retry
+                        && button(ui, "Send it again", Btn::Primary, !running)
+                            .on_hover_text("Send the message that failed again")
+                            .clicked()
+                    {
+                        cx.signin = Some(SignInAct::Retry);
+                    }
+                    // its status says yes, but the sign-in may have run out on the server
+                    if button(ui, "Sign in again…", Btn::Plain, true)
+                        .on_hover_text(format!(
+                            "If {name} still says it isn't signed in, its sign-in may have expired"
+                        ))
+                        .clicked()
+                    {
+                        cx.signin = Some(SignInAct::Open);
+                    }
+                } else {
+                    if button(ui, "Sign in…", Btn::Primary, true)
+                        .on_hover_text(format!(
+                            "{name}'s own sign-in, in a window — your message goes again once you're in"
+                        ))
+                        .clicked()
+                    {
+                        cx.signin = Some(SignInAct::Open);
+                    }
+                    let ready: Vec<&signin::Found> = others
+                        .iter()
+                        .filter(|f| matches!(f.state, signin::State::In(_)))
+                        .collect();
+                    if !ready.is_empty() {
+                        let r = button(ui, "Use a sign-in from this computer ▾", Btn::Plain, true)
+                            .on_hover_text(format!(
+                                "{name} is signed in elsewhere on this computer — run it with those settings"
+                            ));
+                        egui::Popup::menu(&r).show(|ui| {
+                            ui.set_min_width(280.0);
+                            for f in &ready {
+                                let hover = if f.dir.is_empty() {
+                                    format!("{name}'s own settings")
+                                } else {
+                                    f.dir.clone()
+                                };
+                                if ui.button(f.label()).on_hover_text(hover).clicked() {
+                                    cx.signin = Some(SignInAct::Use((*f).clone()));
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            ui.label(
+                                RichText::new(format!(
+                                    "New {name} chats use it too (Settings → Agents → Profiles)."
+                                ))
+                                .small()
+                                .color(p.faint),
+                            );
+                        });
+                    } else if others.iter().any(|f| f.state == signin::State::Checking) {
+                        ui.add(egui::Spinner::new().size(12.0));
+                        ui.label(
+                            RichText::new("Looking for a sign-in on this computer…")
+                                .size(11.5)
+                                .color(p.faint),
+                        );
+                    }
+                    if retry
+                        && button(ui, "Send it again", Btn::Plain, !running)
+                            .on_hover_text("Send the message that failed again")
+                            .clicked()
+                    {
+                        cx.signin = Some(SignInAct::Retry);
+                    }
+                }
+            });
+        });
 }
 
 /// One of your messages: a bubble on the right, with how it was sent over the text.

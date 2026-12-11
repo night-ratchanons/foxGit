@@ -60,6 +60,8 @@ pub enum HomeEvent {
     /// The Settings window (agent profiles, custom agents).
     Settings,
     SignIn,
+    /// Sign an agent CLI in (the Sign in window, for the settings new chats use).
+    AgentSignIn(AgentKind),
     /// Ticked tasks: one chat working through them (Steps), or a chat each.
     Batch {
         one_by_one: bool,
@@ -177,6 +179,9 @@ pub struct HomeData<'a> {
     pub branches: Option<(Vec<String>, String)>,
     /// Agent CLIs and whether they're installed (cached by `Agents`, never looked up here).
     pub installed: Vec<(AgentKind, bool)>,
+    /// Installed agents that aren't signed in with the settings new chats use
+    /// (`Agents::signed_out`, cached — never asked here).
+    pub signed_out: Vec<AgentKind>,
     pub last_kind: AgentKind,
     pub last_models: &'a [(AgentKind, String)],
     pub last_mode: StartMode,

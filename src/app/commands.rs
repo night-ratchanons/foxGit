@@ -618,6 +618,12 @@ impl FoxGitApp {
                     }
                 }
                 // an answer with a table and long list items in the open chat (after `agentsfake`)
+                // the open chat isn't signed in (after `agentsfake`); `window` = Sign in too
+                "signin" => {
+                    if let Some(id) = self.tabs[i].agent_chat {
+                        self.agents.demo_signin(id, arg);
+                    }
+                }
                 "chatmd" => {
                     if let Some(id) = self.tabs[i].agent_chat {
                         self.agents.demo_markdown(id);

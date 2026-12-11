@@ -91,6 +91,9 @@ pub struct Profile {
     pub name: String,
     pub kind: AgentKind,
     pub dir: PathBuf,
+    /// New chats of its agent use it when none is picked (one per agent).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
 }
 
 impl Profile {
@@ -170,7 +173,12 @@ mod tests {
             name: "work".into(),
             kind: AgentKind::Claude,
             dir: PathBuf::from("/x/claude-work"),
+            default: false,
         };
+        // saved before profiles had a default
+        let old: Profile =
+            serde_json::from_str(r#"{"name":"w","kind":"Claude","dir":"/x"}"#).unwrap();
+        assert!(!old.default);
         assert_eq!(
             p.env(),
             [(

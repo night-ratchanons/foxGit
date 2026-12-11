@@ -5,6 +5,31 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-11
+
+### Fixed
+- **An agent that isn't signed in no longer looks like it answered.** "Not logged in · Please
+  run /login" used to show as Claude Code's reply, and typing `/login` only got "isn't available
+  in this environment". Now the chat shows a card — what it said, which settings FoxLayers runs
+  it with — and the header says *Not signed in* with **Sign in…**. Sign in opens the agent's own
+  sign-in in a window (Claude Code: `claude auth login`, Codex: `codex login`); once you're in,
+  your message goes again by itself, the steps carry on, and anything you queued follows it.
+  Chats that already failed this way show the card when FoxLayers opens.
+- **Use a sign-in that's already on this computer.** When Claude Code is signed in somewhere else
+  here — another profile, or Orca's Claude Code profiles — one click runs the chat with those
+  settings, and new chats use them too (it becomes the default profile).
+- Codex without a sign-in stops at once (it used to retry for 10+ seconds with a red error line
+  for every try); its other reconnects are faint notes, not errors.
+
+### New
+- **`/login` works in a chat**, and so do Claude Code's commands that only its own interface has
+  (`/status`, `/memory`, `/permissions`, `/hooks` …): FoxLayers opens that interface in the
+  terminal, on the chat's conversation, with the command. `/` lists them with the snippets.
+- **Know before you start.** New chat, Home (under the message box, and the AI agents list) and
+  Settings → Agents → Sign-in say when an agent isn't signed in, with Sign in right there.
+- **A default profile per agent** (Settings → Agents → Profiles → Default): new chats use it when
+  none is picked.
+
 ## [0.6.4] - 2026-12-11
 
 ### Fixed

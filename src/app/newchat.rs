@@ -39,6 +39,7 @@ impl FoxGitApp {
         let ci = self.head_ci(i);
         let reviews = self.review_requests_for(&self.tabs[i].path.clone());
         let installed = self.agents.installed_kinds();
+        let signed_out = self.agents.signed_out(&ctx);
         #[allow(unused_mut)]
         let mut signed_in = self.github.login().is_some();
         #[cfg(debug_assertions)]
@@ -80,6 +81,7 @@ impl FoxGitApp {
             }],
             branches,
             installed,
+            signed_out,
             last_kind: self.agents.last_kind,
             last_models: &self.agents.last_models,
             last_mode: self.agents.last_mode,

@@ -107,6 +107,15 @@ pub fn advance(t: &mut Task, ctx: &egui::Context) {
 }
 
 impl Steps {
+    /// The step that failed was sent again (the agent wasn't signed in): once it's done, the
+    /// rest go on as before — unless you paused them yourself.
+    pub fn resume_after_retry(&mut self) {
+        if self.paused.take().is_some() {
+            self.running = true;
+            self.in_flight = true;
+        }
+    }
+
     /// ▶ / ⏸: send the steps (again, after a pause) or hold them.
     pub fn toggle_running(&mut self) {
         self.running = !self.running;
@@ -346,6 +355,22 @@ mod tests {
             next(&steps(&["c"], true, false), false, Status::Failed),
             Next::Send
         );
+    }
+
+    #[test]
+    fn steps_go_on_after_a_step_is_sent_again() {
+        // paused by a failed step (the agent wasn't signed in) …
+        let mut st = steps(&["c"], false, false);
+        st.paused = Some("Paused — the last step failed.".into());
+        st.resume_after_retry();
+        assert!(st.running && st.paused.is_none());
+        // … the step sent again is the one in flight: when it went well, the next one goes
+        assert_eq!(next(&st, true, Status::Running), Next::Wait);
+        assert_eq!(next(&st, false, Status::Idle), Next::Send);
+        // paused by you (no reason given by itself): stays paused
+        let mut held = steps(&["c"], false, false);
+        held.resume_after_retry();
+        assert!(!held.running);
     }
 
     #[test]

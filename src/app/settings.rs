@@ -98,7 +98,7 @@ impl Page {
                 "notifications sound sounds chime alert ding beep volume mute quiet finished needs you new work review ci"
             }
             Page::Agents => {
-                "agent claude codex default model profile account config custom snippet prompt chip"
+                "agent claude codex default model profile account config custom snippet prompt chip sign in login log in logged signed orca"
             }
             Page::Git => {
                 "author name email identity commit signing gpg ssh sign fetch auto-fetch custom actions commands template"
@@ -561,16 +561,103 @@ impl FoxGitApp {
             ui.end_row();
         });
 
+        heading(ui, "Sign-in");
+        ui.label(
+            RichText::new(
+                "Whether each agent is signed in with the settings new chats use (the default profile, else its own settings).",
+            )
+            .small()
+            .color(p.faint),
+        );
+        let ctx = ui.ctx().clone();
+        let mut sign_in: Option<(AgentKind, Option<String>)> = None;
+        let mut use_found: Option<(AgentKind, crate::agents::signin::Found)> = None;
+        for (kind, ok) in self.agents.installed_kinds() {
+            if !ok || crate::agents::clis::auth(kind).is_none() {
+                continue;
+            }
+            let state = self.agents.signin_state(kind, &ctx);
+            let default = self.agents.default_profile(kind).map(|d| d.name.clone());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(kind.name()).strong().color(p.text_strong));
+                use crate::agents::signin::State;
+                let (text, c) = match &state {
+                    State::In(who) if who.is_empty() => ("✔ signed in".to_string(), p.green),
+                    State::In(who) => (format!("✔ signed in as {who}"), p.green),
+                    State::Out => ("✗ not signed in".to_string(), p.red),
+                    State::Checking => ("checking…".to_string(), p.faint),
+                    State::Unknown => ("can't tell".to_string(), p.faint),
+                };
+                ui.label(RichText::new(text).color(c));
+                ui.label(
+                    RichText::new(format!(
+                        "· {}",
+                        crate::agents::signin::place_of(kind, default.as_deref())
+                    ))
+                    .small()
+                    .color(p.faint),
+                );
+                if ui.small_button("Sign in…").clicked() {
+                    sign_in = Some((kind, default.clone()));
+                }
+                if !matches!(state, State::In(_)) {
+                    let current = self
+                        .agents
+                        .default_profile(kind)
+                        .map(|d| d.dir.display().to_string())
+                        .unwrap_or_default();
+                    let others: Vec<_> = self
+                        .agents
+                        .exe_path(kind)
+                        .map(|e| {
+                            crate::agents::signin::found(
+                                kind,
+                                &e,
+                                &self.agents.profiles,
+                                &current,
+                                &ctx,
+                            )
+                        })
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|f| matches!(f.state, State::In(_)))
+                        .collect();
+                    if !others.is_empty() {
+                        ui.menu_button("Use a sign-in from this computer ▾", |ui| {
+                            for f in others {
+                                if ui
+                                    .button(f.label())
+                                    .on_hover_text(if f.dir.is_empty() {
+                                        format!("{}'s own settings", kind.name())
+                                    } else {
+                                        f.dir.clone()
+                                    })
+                                    .clicked()
+                                {
+                                    use_found = Some((kind, f.clone()));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                }
+            });
+        }
+        if let Some((kind, f)) = use_found {
+            self.agents.use_signin(kind, &f, None, &ctx);
+        }
+
         heading(ui, "Profiles");
         ui.label(
             RichText::new(
-                "Separate accounts / settings for an agent CLI (its own config folder). Pick one in New chat.",
+                "Separate accounts / settings for an agent CLI (its own config folder). Pick one in New chat; the default one is used when you don't.",
             )
             .small()
             .color(p.faint),
         );
         let mut remove = None;
         let mut login = None;
+        let mut make_default: Option<(usize, bool)> = None;
         for (i, pr) in self.agents.profiles.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&pr.name).strong().color(p.text_strong));
@@ -589,7 +676,15 @@ impl FoxGitApp {
                     if ui.small_button("Remove").clicked() {
                         remove = Some(i);
                     }
-                    if ui
+                    if crate::agents::clis::auth(pr.kind).is_some() {
+                        if ui
+                            .small_button("Sign in…")
+                            .on_hover_text("Sign the agent in with this profile's settings")
+                            .clicked()
+                        {
+                            sign_in = Some((pr.kind, Some(pr.name.clone())));
+                        }
+                    } else if ui
                         .small_button("Sign in…")
                         .on_hover_text(
                             "Open the agent with this profile in a terminal (Run panel) to log in",
@@ -598,8 +693,36 @@ impl FoxGitApp {
                     {
                         login = Some(pr.clone());
                     }
+                    if ui
+                        .selectable_label(pr.default, "Default")
+                        .on_hover_text(format!(
+                            "New {} chats use this profile when none is picked",
+                            pr.kind.name()
+                        ))
+                        .clicked()
+                    {
+                        make_default = Some((i, !pr.default));
+                    }
                 });
             });
+        }
+        if let Some((kind, profile)) = sign_in {
+            if let Err(e) = self
+                .agents
+                .open_signin(kind, None, profile.as_deref(), &ctx)
+            {
+                actions.push(Action::Notify(e, false));
+            }
+        }
+        if let Some((i, on)) = make_default {
+            let mut v = self.agents.profiles.clone();
+            let kind = v[i].kind;
+            for (k, pr) in v.iter_mut().enumerate() {
+                if pr.kind == kind {
+                    pr.default = on && k == i;
+                }
+            }
+            self.agents.set_profiles(v);
         }
         if let Some(i) = remove {
             let mut v = self.agents.profiles.clone();
@@ -667,6 +790,7 @@ impl FoxGitApp {
                     dir: crate::prompts::Profile::default_dir(kind, &name),
                     name,
                     kind,
+                    default: false,
                 });
                 self.agents.set_profiles(v);
                 self.settings.new_profile.clear();

@@ -133,12 +133,25 @@ fn agents_card(ui: &mut egui::Ui, d: &HomeData<'_>, out: &mut Vec<HomeEvent>) {
                     .layout(egui::Layout::right_to_left(egui::Align::Center))
                     .id_salt(("home_agent", kind.name())),
             );
-            let chip = if busy {
-                look::chip(&mut child, "Busy", p.blue)
+            if d.signed_out.contains(kind) {
+                let chip = look::chip(&mut child, "Sign in", p.orange)
+                    .interact(Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!(
+                        "{} isn't signed in on this computer — click to sign in",
+                        kind.name()
+                    ));
+                if chip.clicked() {
+                    out.push(HomeEvent::AgentSignIn(*kind));
+                }
             } else {
-                look::chip(&mut child, "Ready", p.green)
-            };
-            chip.on_hover_text(&line);
+                let chip = if busy {
+                    look::chip(&mut child, "Busy", p.blue)
+                } else {
+                    look::chip(&mut child, "Ready", p.green)
+                };
+                chip.on_hover_text(&line);
+            }
             let max_w = child.min_rect().left() - 12.0 - area.left();
             let name = line_job(ui, kind.name(), 13.5, theme::SEMIBOLD, p.text_strong, max_w);
             let meta = line_job(ui, &line, 12.0, 400.0, p.faint, max_w);

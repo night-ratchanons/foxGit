@@ -235,6 +235,20 @@ pub(super) struct Cx {
     pub modal: bool,
     /// The inspector is on screen.
     pub inspector: bool,
+    /// Agent profiles (a sign-in card offers the sign-ins found with them).
+    pub profiles: Vec<crate::prompts::Profile>,
+    /// A sign-in card's button (`convo::signin_card`).
+    pub signin: Option<SignInAct>,
+}
+
+/// What a sign-in card asks for.
+pub(super) enum SignInAct {
+    /// The Sign in window, for this chat's settings.
+    Open,
+    /// Run the agent with a sign-in that's already on this computer.
+    Use(crate::agents::signin::Found),
+    /// Send the message that failed again.
+    Retry,
 }
 
 impl Cx {
@@ -281,7 +295,19 @@ pub(super) fn task_view(a: &mut Agents, ui: &mut egui::Ui, id: u64) -> Vec<TaskA
         modal: a.new_task.is_some() || a.restore_ask.is_some(),
         ..Default::default()
     };
-    cx.snippets = crate::prompts::builtin();
+    cx.profiles = a.profiles.clone();
+    // `/login` and the agent's commands first, then the snippets
+    let kind = a.tasks.iter().find(|t| t.id == id).map(|t| t.kind);
+    cx.snippets = kind
+        .map(crate::agents::signin::commands)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(c, _)| crate::prompts::Snippet {
+            name: c.to_string(),
+            text: c.to_string(),
+        })
+        .collect();
+    cx.snippets.extend(crate::prompts::builtin());
     cx.snippets.extend(a.snippets.iter().cloned());
     // the `@` menu needs the copy's files (cached a few seconds)
     let wants_files = a.tasks.iter().find(|t| t.id == id).and_then(|t| {
@@ -593,6 +619,20 @@ fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
 
 /// What needs `Agents` again, after the task was drawn.
 fn after(a: &mut Agents, id: u64, mut cx: Cx) -> Vec<TaskAction> {
+    if let Some(act) = cx.signin.take() {
+        let ctx = a.ctx.clone();
+        let kind = a.tasks.iter().find(|t| t.id == id).map(|t| t.kind);
+        match (act, kind) {
+            (SignInAct::Open, Some(k)) => {
+                if let Err(e) = a.open_signin(k, Some(id), None, &ctx) {
+                    cx.notify(e);
+                }
+            }
+            (SignInAct::Use(f), Some(k)) => a.use_signin(k, &f, Some(id), &ctx),
+            (SignInAct::Retry, Some(_)) => a.after_sign_in(id, &ctx),
+            (_, None) => {}
+        }
+    }
     if let Some(k) = cx.restore {
         a.restore_ask = Some((id, k));
     }
@@ -717,7 +757,7 @@ impl Task {
         }
     }
 
-    fn push_meta(&mut self, role: Role, text: String, meta: Meta) {
+    pub(in crate::agents) fn push_meta(&mut self, role: Role, text: String, meta: Meta) {
         self.push(role, text);
         if let Some(l) = self.log.last_mut() {
             l.meta = Some(meta);

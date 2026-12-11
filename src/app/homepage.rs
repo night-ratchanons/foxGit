@@ -127,6 +127,7 @@ impl FoxGitApp {
         let github = self.github_rows(signed_in, p);
         let linear = self.linear_rows(p);
         let installed = self.agents.installed_kinds();
+        let signed_out = self.agents.signed_out(&ctx);
         let repos = self.clickup_repos();
         let choice = crate::clickup::AgentChoice {
             installed: installed.clone(),
@@ -142,6 +143,7 @@ impl FoxGitApp {
             pickable,
             branches,
             installed,
+            signed_out,
             last_kind: self.agents.last_kind,
             last_models: &self.agents.last_models,
             last_mode: self.agents.last_mode,
@@ -429,6 +431,11 @@ impl FoxGitApp {
                 HomeEvent::Usage => self.usage.open = true,
                 HomeEvent::Settings => self.settings.show(super::settings::Page::Agents),
                 HomeEvent::SignIn => self.github.open_signin(),
+                HomeEvent::AgentSignIn(kind) => {
+                    if let Err(e) = self.agents.open_signin(kind, None, None, ctx) {
+                        self.notify(e, false);
+                    }
+                }
                 HomeEvent::Ask(pick) => self.ask_on_task(pick),
                 HomeEvent::Batch { one_by_one, picks } => self.start_picks(one_by_one, picks),
             }

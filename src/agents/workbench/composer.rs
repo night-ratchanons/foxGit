@@ -259,14 +259,14 @@ fn card_body(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
     // ---- the text
     let hint = if running {
         format!(
-            "Message {} — queued until this step finishes  ·  @ a file  ·  / snippets",
+            "Message {} — queued until this step finishes  ·  @ a file  ·  / commands",
             t.kind.name()
         )
     } else if t.creating.is_some() {
         "Type your message — it's sent once its copy of the repository is ready".into()
     } else {
         format!(
-            "Message {}…  ·  @ attach a file  ·  / snippets  ·  paste images",
+            "Message {}…  ·  @ attach a file  ·  / commands & snippets  ·  paste images",
             t.kind.name()
         )
     };
@@ -647,13 +647,25 @@ fn menu_popup(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, m: Menu, 
     let mut clicked = None;
     let sel = t.x.wb.menu_sel;
     let (title, items): (&str, Vec<(String, String)>) = match &m {
-        Menu::Snippets(q) => (
-            "Snippets",
-            model::snippet_hits(&cx.snippets, q)
-                .into_iter()
-                .map(|s| (s.name.clone(), super::super::first_line(&s.text, 70)))
-                .collect(),
-        ),
+        Menu::Snippets(q) => {
+            let notes = crate::agents::signin::commands(t.kind);
+            (
+                "Commands and snippets",
+                model::snippet_hits(&cx.snippets, q)
+                    .into_iter()
+                    .map(|s| {
+                        let note = notes
+                            .iter()
+                            .find(|(c, _)| *c == s.name)
+                            .map(|(_, n)| n.clone());
+                        (
+                            s.name.clone(),
+                            note.unwrap_or_else(|| super::super::first_line(&s.text, 70)),
+                        )
+                    })
+                    .collect(),
+            )
+        }
         Menu::Files(q) => (
             "Files in the agent's copy",
             model::file_hits(&cx.files, q, 10)

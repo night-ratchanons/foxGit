@@ -19,6 +19,9 @@ pub enum Meta {
     Via(String),
     /// The summary card after a turn.
     Turn(TurnStats),
+    /// On an error line: the agent isn't signed in — drawn as a card with Sign in
+    /// (`signin.rs`).
+    SignIn,
 }
 
 /// How a turn ended.
@@ -340,7 +343,50 @@ pub enum Primary {
     Review,
     /// Answer — it waits for you.
     Answer,
+    /// Sign in… — the agent isn't signed in ([`sign_in_pending`]).
+    SignIn,
     None,
+}
+
+/// Chats saved before sign-in cards (0.6.5) kept the agent's "Not logged in · Please run /login"
+/// as an answer: a short line that says so, right before a failed turn's card, becomes the card.
+pub fn upgrade_sign_in_lines(log: &mut [Line]) {
+    for i in 0..log.len().saturating_sub(1) {
+        let failed_next =
+            matches!(&log[i + 1].meta, Some(Meta::Turn(s)) if s.outcome == Outcome::Failed);
+        let l = &log[i];
+        if failed_next
+            && l.meta.is_none()
+            && matches!(l.role, Role::Agent | Role::Error)
+            && l.text.len() < 120
+            && crate::agents::signin::failed_text(&l.text)
+        {
+            log[i].role = Role::Error;
+            log[i].meta = Some(Meta::SignIn);
+        }
+    }
+}
+
+/// The last turn failed because the agent isn't signed in — a [`Meta::SignIn`] line with
+/// nothing sent after it but commands (`/login` …): its index, and the message that failed (to
+/// send again). From the log, so it holds after a restart.
+pub fn sign_in_pending(log: &[Line]) -> Option<(usize, String)> {
+    let i = log
+        .iter()
+        .rposition(|l| matches!(l.meta, Some(Meta::SignIn)))?;
+    let sent_since = log[i + 1..]
+        .iter()
+        .any(|l| l.role == Role::You && !l.text.trim_start().starts_with('/'));
+    if sent_since {
+        return None;
+    }
+    let msg = log[..i]
+        .iter()
+        .rev()
+        .find(|l| l.role == Role::You && !l.text.trim_start().starts_with('/'))
+        .map(|l| split_queued(&l.text).0.trim().to_string())
+        .unwrap_or_default();
+    Some((i, msg))
 }
 
 /// `running` = a headless turn runs now (only that can be stopped).
@@ -984,5 +1030,65 @@ mod tests {
             ["src/orders.rs", "tests/orders.rs", "src/word.rs"]
         );
         assert_eq!(file_hits(&files, "", 2).len(), 2);
+    }
+
+    #[test]
+    fn a_turn_that_failed_on_sign_in_waits_for_it() {
+        let you = |t: &str| Line::new(Role::You, t.into());
+        let mut card = Line::new(Role::Error, "Not logged in · Please run /login".into());
+        card.meta = Some(Meta::SignIn);
+        let mut log = vec![you("fix the bug"), card];
+        assert_eq!(sign_in_pending(&log), Some((1, "fix the bug".to_string())));
+        // `/login` typed after it doesn't count as a new message
+        log.push(you("/login"));
+        assert_eq!(sign_in_pending(&log), Some((1, "fix the bug".to_string())));
+        // sent again: no longer waiting
+        log.push(you("fix the bug"));
+        assert_eq!(sign_in_pending(&log), None);
+        assert_eq!(sign_in_pending(&[you("hi")]), None);
+    }
+
+    #[test]
+    fn older_chats_get_their_sign_in_card() {
+        let failed = || {
+            let s = TurnStats {
+                outcome: Outcome::Failed,
+                files: 0,
+                secs: 67,
+                cost: 0.0,
+                tests: None,
+            };
+            let mut l = Line::new(Role::Info, s.text());
+            l.meta = Some(Meta::Turn(s));
+            l
+        };
+        // the chat from the screenshot: saved by 0.6.4
+        let mut log = vec![
+            Line::new(Role::You, "ทำ livechat แบบ askmepagev2 เสร็จหรือยัง".into()),
+            Line::new(Role::Agent, "Not logged in · Please run /login".into()),
+            failed(),
+            Line::new(Role::You, "/login".into()),
+            Line::new(
+                Role::Agent,
+                "/login isn't available in this environment.".into(),
+            ),
+        ];
+        upgrade_sign_in_lines(&mut log);
+        assert_eq!(log[1].role, Role::Error);
+        assert!(matches!(log[1].meta, Some(Meta::SignIn)));
+        assert_eq!(
+            sign_in_pending(&log),
+            Some((1, "ทำ livechat แบบ askmepagev2 เสร็จหรือยัง".to_string()))
+        );
+        // an answer that only mentions logging in, in a turn that went well, stays an answer
+        let mut ok = vec![
+            Line::new(
+                Role::Agent,
+                "Users must log in first; please log in via /auth".into(),
+            ),
+            Line::new(Role::Info, "Turn done".into()),
+        ];
+        upgrade_sign_in_lines(&mut ok);
+        assert_eq!(ok[0].role, Role::Agent);
     }
 }

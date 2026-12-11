@@ -16,7 +16,12 @@ use egui::{vec2, Align, Color32, Layout, RichText};
 pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, inspector: bool) {
     let running = t.runner.is_some();
     let group = classify(t.signals());
-    let prim = model::primary(running, group);
+    let signin = !running && model::sign_in_pending(&t.log).is_some();
+    let prim = if signin {
+        Primary::SignIn
+    } else {
+        model::primary(running, group)
+    };
     egui::Panel::top("agent_wb_header")
         .frame(egui::Frame::new().fill(lk.bg).inner_margin(egui::Margin {
             left: 16,
@@ -31,6 +36,7 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, insp
                 Primary::Stop => button_width(ui, "■ Stop  Esc", Btn::Stop),
                 Primary::Review => button_width(ui, "Review & merge ▾", Btn::Primary) + 14.0,
                 Primary::Answer => button_width(ui, "Answer", Btn::Primary),
+                Primary::SignIn => button_width(ui, "Sign in…", Btn::Primary),
                 Primary::None => 0.0,
             } + 8.0;
             if !inspector {
@@ -194,7 +200,11 @@ fn status_pill(ui: &mut egui::Ui, t: &Task, lk: &Look, group: overview::Group, r
         testing: t.x.testing.is_some(),
         creating: t.creating.is_some(),
     };
-    let (text, tone) = model::status(group, t.status, doing);
+    let (text, tone) = if t.runner.is_none() && model::sign_in_pending(&t.log).is_some() {
+        ("Not signed in".to_string(), model::Tone::Attention)
+    } else {
+        model::status(group, t.status, doing)
+    };
     let (fg, fill, line) = tone_colors(tone, lk);
     let r = pill(ui, &text, fg, fill, line);
     let why = match &t.x.hook {
@@ -376,6 +386,17 @@ fn primary(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, prim: Primar
             }
             let more = more.on_hover_text("Merge, push, open, discard");
             egui::Popup::menu(&more).show(|ui| merge_menu(ui, t, cx, true));
+        }
+        Primary::SignIn => {
+            if button(ui, "Sign in…", Btn::Primary, true)
+                .on_hover_text(format!(
+                    "{} isn't signed in — sign in, and your message goes again",
+                    t.kind.name()
+                ))
+                .clicked()
+            {
+                cx.signin = Some(super::SignInAct::Open);
+            }
         }
         Primary::Answer => {
             if button(ui, "Answer", Btn::Primary, true)

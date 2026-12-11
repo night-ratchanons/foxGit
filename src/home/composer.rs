@@ -188,6 +188,25 @@ impl Composer {
                 self.controls(ui, d, repo.as_ref(), &base, kind, mode, shot);
             });
         }
+        // the agent can't work until it's signed in: say so before it starts
+        if let Some(k) = kind.filter(|k| d.signed_out.contains(k)) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "⚠ {} isn't signed in on this computer — it can't work until it is.",
+                        k.name()
+                    ))
+                    .size(12.5)
+                    .color(p.orange),
+                );
+                if look::link(ui, "Sign in…")
+                    .on_hover_text(format!("{}'s own sign-in, in a window", k.name()))
+                    .clicked()
+                {
+                    out.push(HomeEvent::AgentSignIn(k));
+                }
+            });
+        }
         // Start, then idea chips
         ui.horizontal_wrapped(|ui| {
             let has_text = !self.text.trim().is_empty();

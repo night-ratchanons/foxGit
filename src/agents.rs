@@ -19,6 +19,7 @@ mod meter;
 pub mod overview;
 pub mod panes;
 pub mod remote;
+pub mod signin;
 mod steps;
 mod tasklinks;
 pub mod workbench;
@@ -289,6 +290,9 @@ impl AgentKind {
     }
 }
 
+/// Each agent CLI and where it is (`None` = not installed).
+type Installed = Vec<(AgentKind, Option<PathBuf>)>;
+
 /// Quote for POSIX shells (and good enough for PowerShell when there are no quotes inside).
 pub fn shell_quote(s: &str) -> String {
     if !s.is_empty()
@@ -341,6 +345,9 @@ pub enum Ev {
         cost: Option<f64>,
     },
     Fail(String),
+    /// The agent can't work: it isn't signed in (its message). Shown as a card with Sign in
+    /// (`signin.rs`).
+    SignIn(String),
     /// Tokens / cost of the turn (from the agent's result or usage event).
     Usage(crate::usage::Turn),
     /// A plan-limit window the agent reported (Claude Code `rate_limit_event`).
@@ -439,11 +446,14 @@ fn parse_claude(v: &Value, cwd: &str) -> Vec<Ev> {
             }
         }
         "assistant" => {
+            // Claude Code's own message when it can't reach the model: "Not logged in · Please
+            // run /login" with `"error": "authentication_failed"` — not an answer
+            let signin = v["error"].as_str() == Some("authentication_failed");
             for b in v["message"]["content"].as_array().into_iter().flatten() {
                 match b["type"].as_str() {
                     Some("text") => {
                         if let Some(t) = s(b, "text") {
-                            out.push(Ev::Say(t));
+                            out.push(if signin { Ev::SignIn(t) } else { Ev::Say(t) });
                         }
                     }
                     Some("tool_use") => out.push(Ev::Act(describe_tool(
@@ -524,7 +534,15 @@ fn parse_codex(v: &Value, cwd: &str) -> Vec<Ev> {
                         }
                     }
                 }
-                ("error", _) => out.push(Ev::Fail(s(item, "message").unwrap_or_default())),
+                ("error", _) => {
+                    let m = s(item, "message").unwrap_or_default();
+                    // "Falling back from WebSockets to HTTPS transport." — it carries on
+                    if m.starts_with("Falling back from") && !signin::failed_text(&m) {
+                        out.push(Ev::Note(first_line(&m, 160)));
+                    } else {
+                        out.push(Ev::Fail(m));
+                    }
+                }
                 _ => {}
             }
         }
@@ -532,7 +550,16 @@ fn parse_codex(v: &Value, cwd: &str) -> Vec<Ev> {
         "turn.failed" => out.push(Ev::Fail(
             s(&v["error"], "message").unwrap_or_else(|| "The turn failed".into()),
         )),
-        "error" => out.push(Ev::Fail(s(v, "message").unwrap_or_else(|| v.to_string()))),
+        "error" => {
+            let m = s(v, "message").unwrap_or_else(|| v.to_string());
+            // "Reconnecting... 2/5 (…)": it tries again by itself — unless it's a sign-in
+            // problem, which no retry fixes (`Task::apply` turns that into a card)
+            if m.starts_with("Reconnecting...") && !signin::failed_text(&m) {
+                out.push(Ev::Note(m));
+            } else {
+                out.push(Ev::Fail(m));
+            }
+        }
         _ => {}
     }
     out
@@ -769,6 +796,14 @@ struct Extra {
     links: Vec<crate::clickup::Link>,
     /// The chat page's own state (`workbench.rs`).
     wb: workbench::ChatState,
+    /// This turn failed because the agent isn't signed in: its card is in the chat (once).
+    signin_card: bool,
+    /// The message to send again once it's signed in (`signin.rs`).
+    signin_retry: Option<String>,
+    /// `/login` was typed: `Agents::poll` opens the Sign in window.
+    signin_request: bool,
+    /// The agent's session before this turn — a turn that never reached the model keeps it.
+    session_before: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -1088,8 +1123,10 @@ pub struct Agents {
     pub opened: Option<(PathBuf, u64)>,
     /// Where agents' worktrees go (`<app data>/worktrees`).
     worktree_root: PathBuf,
-    /// Which agent CLIs are installed (re-checked every few seconds while shown).
-    installed: Option<(Instant, Vec<(AgentKind, bool)>)>,
+    /// Which agent CLIs are installed, and where (re-checked every few seconds while shown).
+    installed: Option<(Instant, Installed)>,
+    /// The Sign in window (`signin.rs`).
+    signin: Option<signin::Flow>,
     /// Scheduled agent runs (`automations.rs`).
     pub auto: automations::Automations,
     /// Branch name for the next chat of an issue (Linear's `branchName`, `remote.rs`).
@@ -1113,6 +1150,8 @@ impl Agents {
             .into_iter()
             .map(|t| {
                 let mut log = t.log;
+                // chats from before 0.6.5 kept "Not logged in · Please run /login" as an answer
+                workbench::model::upgrade_sign_in_lines(&mut log);
                 let status = match t.status {
                     Status::Running => {
                         log.push(Line::new(
@@ -1207,6 +1246,7 @@ impl Agents {
             notes: Vec::new(),
             opened: None,
             installed: None,
+            signin: None,
             auto: Default::default(),
             branch_hint: None,
             link_events: Vec::new(),
@@ -1351,16 +1391,203 @@ impl Agents {
             .as_ref()
             .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(5));
         if stale {
-            let found = AgentKind::all()
-                .iter()
-                .map(|k| (*k, k.find().is_some()))
-                .collect();
+            let found = AgentKind::all().iter().map(|k| (*k, k.find())).collect();
             self.installed = Some((Instant::now(), found));
         }
         self.installed
             .as_ref()
-            .map(|(_, v)| v.clone())
+            .map(|(_, v)| v.iter().map(|(k, e)| (*k, e.is_some())).collect())
             .unwrap_or_default()
+    }
+
+    /// Where `kind`'s CLI is (cached with `installed`).
+    pub fn exe_path(&mut self, kind: AgentKind) -> Option<PathBuf> {
+        self.exe_of(kind)
+    }
+
+    fn exe_of(&mut self, kind: AgentKind) -> Option<PathBuf> {
+        self.installed();
+        self.installed
+            .as_ref()
+            .and_then(|(_, v)| v.iter().find(|(k, _)| *k == kind))
+            .and_then(|(_, e)| e.clone())
+    }
+
+    /// The profile new `kind` chats use when none is picked (Settings → Profiles → Default, or
+    /// "Use this sign-in").
+    pub fn default_profile(&self, kind: AgentKind) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.kind == kind && p.default)
+    }
+
+    /// Is `kind` signed in with the settings new chats use? (`Unknown` when it can't tell or
+    /// isn't installed; never blocks.)
+    pub fn signin_state(&mut self, kind: AgentKind, ctx: &egui::Context) -> signin::State {
+        let Some(exe) = self.exe_of(kind) else {
+            return signin::State::Unknown;
+        };
+        let envs = self
+            .default_profile(kind)
+            .map(Profile::env)
+            .unwrap_or_default();
+        signin::state(kind, &exe, &envs, ctx)
+    }
+
+    /// Installed agents that aren't signed in with the settings new chats use (New chat, Home).
+    pub fn signed_out(&mut self, ctx: &egui::Context) -> Vec<AgentKind> {
+        self.installed()
+            .into_iter()
+            .filter(|(k, ok)| {
+                *ok && clis::auth(*k).is_some() && self.signin_state(*k, ctx) == signin::State::Out
+            })
+            .map(|(k, _)| k)
+            .collect()
+    }
+
+    /// The Sign in window for `kind` — for a chat (its settings; it sends its message again
+    /// once signed in), a profile, or the settings new chats use.
+    pub fn open_signin(
+        &mut self,
+        kind: AgentKind,
+        chat: Option<u64>,
+        profile: Option<&str>,
+        ctx: &egui::Context,
+    ) -> Result<(), String> {
+        let (exe, envs, place) = match chat.and_then(|id| self.tasks.iter().find(|t| t.id == id)) {
+            Some(t) => (
+                t.exe(),
+                t.envs.clone(),
+                signin::place_of(t.kind, t.profile.as_deref()),
+            ),
+            None => {
+                let p = match profile {
+                    Some(n) => self.profiles.iter().find(|p| p.kind == kind && p.name == n),
+                    None => self.default_profile(kind),
+                };
+                let (envs, name) = p
+                    .map(|p| (p.env(), Some(p.name.clone())))
+                    .unwrap_or_default();
+                (
+                    self.exe_of(kind),
+                    envs,
+                    signin::place_of(kind, name.as_deref()),
+                )
+            }
+        };
+        let exe = exe.ok_or_else(|| format!("{} isn't installed", kind.name()))?;
+        if clis::auth(kind).is_none() {
+            return Err(format!(
+                "{} signs in from its own interface: start a chat in Terminal mode and type /login",
+                kind.name()
+            ));
+        }
+        self.signin = Some(signin::Flow::start(kind, &exe, envs, place, chat, ctx));
+        Ok(())
+    }
+
+    /// Run `kind` with the settings in `found` (a sign-in already on this computer): a profile
+    /// for that folder (made if needed) becomes the default for new chats, and `chat` switches
+    /// to it and sends its message again.
+    pub fn use_signin(
+        &mut self,
+        kind: AgentKind,
+        found: &signin::Found,
+        chat: Option<u64>,
+        ctx: &egui::Context,
+    ) {
+        let mut v = self.profiles.clone();
+        let name = if found.dir.is_empty() {
+            None
+        } else {
+            let existing = v
+                .iter()
+                .find(|p| p.kind == kind && p.dir.display().to_string() == found.dir)
+                .map(|p| p.name.clone());
+            Some(existing.unwrap_or_else(|| {
+                let taken: Vec<String> = v
+                    .iter()
+                    .filter(|p| p.kind == kind)
+                    .map(|p| p.name.clone())
+                    .collect();
+                let name = signin::profile_name(found, &taken);
+                v.push(Profile {
+                    name: name.clone(),
+                    kind,
+                    dir: PathBuf::from(&found.dir),
+                    default: false,
+                });
+                name
+            }))
+        };
+        for p in v.iter_mut().filter(|p| p.kind == kind) {
+            p.default = Some(&p.name) == name.as_ref();
+        }
+        let place = signin::place_of(kind, name.as_deref());
+        if let Some(t) = chat.and_then(|id| self.tasks.iter_mut().find(|t| t.id == id)) {
+            if t.profile != name {
+                // another settings folder: its sessions aren't there
+                let had_turns = t.session.is_some();
+                t.profile = name.clone();
+                t.session = None;
+                t.x.session_before = None;
+                t.push(
+                    Role::Info,
+                    if had_turns {
+                        format!("This chat now runs {} with {place} — the agent starts a fresh conversation (it can't see the earlier one).", kind.name())
+                    } else {
+                        format!("This chat now runs {} with {place}.", kind.name())
+                    },
+                );
+            }
+        }
+        self.set_profiles(v);
+        self.notes
+            .push((format!("New {} chats use {place}", kind.name()), true));
+        if let Some(t) = chat.and_then(|id| self.tasks.iter_mut().find(|t| t.id == id)) {
+            t.resend_after_sign_in(ctx);
+        }
+    }
+
+    /// Signed in from a chat's card or `/login`: send its message again.
+    fn after_sign_in(&mut self, chat: u64, ctx: &egui::Context) {
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == chat) {
+            t.resend_after_sign_in(ctx);
+        }
+    }
+
+    fn signin_dialog(&mut self, ctx: &egui::Context) {
+        let Some(f) = &self.signin else {
+            return;
+        };
+        let (kind, chat) = (f.kind, f.chat);
+        let current = chat
+            .and_then(|id| self.tasks.iter().find(|t| t.id == id))
+            .map(|t| signin::config_of(t.kind, &t.envs))
+            .unwrap_or_else(|| {
+                self.default_profile(kind)
+                    .map(|p| p.dir.display().to_string())
+                    .unwrap_or_default()
+            });
+        let others = match self.exe_of(kind) {
+            Some(exe) => signin::found(kind, &exe, &self.profiles, &current, ctx),
+            None => Vec::new(),
+        };
+        let Some(f) = &mut self.signin else {
+            return;
+        };
+        match f.ui(ctx, &others) {
+            signin::FlowOut::Nothing => {}
+            signin::FlowOut::Close => self.signin = None,
+            signin::FlowOut::SignedIn => {
+                self.signin = None;
+                if let Some(id) = chat {
+                    self.after_sign_in(id, ctx);
+                }
+            }
+            signin::FlowOut::Use(found) => {
+                self.signin = None;
+                self.use_signin(kind, &found, chat, ctx);
+            }
+        }
     }
 
     /// The Agents view when no chat is open. Returns true when "New chat" is clicked.
@@ -1920,9 +2147,13 @@ impl Agents {
     }
 
     pub fn dialog_ui(&mut self, ctx: &egui::Context) {
-        self.restore_dialog(ctx);
-        self.new_chat_dialog(ctx);
-        self.workspace_dialog(ctx);
+        self.signin_dialog(ctx);
+        // a dialog's backdrop would cover the Sign in window: they wait (keeping what was typed)
+        if self.signin.is_none() {
+            self.restore_dialog(ctx);
+            self.new_chat_dialog(ctx);
+            self.workspace_dialog(ctx);
+        }
     }
 
     fn new_chat_dialog(&mut self, ctx: &egui::Context) {
@@ -1935,6 +2166,7 @@ impl Agents {
         let mut start = false;
         let mut save = false;
         let mut edit_ws = false;
+        let mut sign_in: Option<(AgentKind, Option<String>)> = None;
         let last_models = &self.last_models;
         egui::Modal::new(egui::Id::unique("agent_new_task")).show(ctx, |ui| {
             ui.set_width(560.0);
@@ -2068,11 +2300,16 @@ impl Agents {
                         });
                     let mine: Vec<&Profile> = profiles.iter().filter(|x| x.kind == f.kind).collect();
                     if !mine.is_empty() {
+                        let default = mine.iter().find(|x| x.default).map(|x| x.name.clone());
+                        let default_label = match &default {
+                            Some(n) => format!("Default ({n})"),
+                            None => "Default profile".to_string(),
+                        };
                         egui::ComboBox::from_id_salt("new_chat_profile")
-                            .selected_text(f.profile.clone().map(|n| format!("Profile: {n}")).unwrap_or_else(|| "Default profile".into()))
+                            .selected_text(f.profile.clone().map(|n| format!("Profile: {n}")).unwrap_or_else(|| default_label.clone()))
                             .width(170.0)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut f.profile, None, "Default profile");
+                                ui.selectable_value(&mut f.profile, None, default_label);
                                 for pr in mine {
                                     ui.selectable_value(&mut f.profile, Some(pr.name.clone()), &pr.name);
                                 }
@@ -2085,6 +2322,28 @@ impl Agents {
             let exe = f.installed.iter().find(|(k, _)| *k == f.kind).and_then(|(_, p)| p.clone());
             if exe.is_none() {
                 clis::install_note(ui, f.kind);
+            } else if let Some(e) = &exe {
+                // not signed in with the settings it would use: say so before it starts
+                let pname = f
+                    .profile
+                    .clone()
+                    .or_else(|| profiles.iter().find(|x| x.kind == f.kind && x.default).map(|x| x.name.clone()));
+                let envs = profile_env(profiles, pname.as_deref(), f.kind);
+                if signin::state(f.kind, e, &envs, ctx) == signin::State::Out {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "⚠ {} isn't signed in with {} — it can't work until it is.",
+                                f.kind.name(),
+                                signin::place_of(f.kind, pname.as_deref())
+                            ))
+                            .color(pal(ui).orange),
+                        );
+                        if ui.button("Sign in…").clicked() {
+                            sign_in = Some((f.kind, pname.clone()));
+                        }
+                    });
+                }
             }
             ui.add_space(8.0);
             let r = ui.add(
@@ -2185,6 +2444,11 @@ impl Agents {
         if edit_ws {
             let repo = f.repo.clone();
             self.open_workspace_dialog(&repo);
+        }
+        if let Some((kind, profile)) = sign_in {
+            if let Err(e) = self.open_signin(kind, None, profile.as_deref(), ctx) {
+                self.notes.push((e, false));
+            }
         }
         if start {
             self.start_new();
@@ -2526,6 +2790,70 @@ impl Agents {
         }
     }
 
+    /// Dev only (`FOXGIT_DEMO=…,agentsfake,signin[:window]`): the open chat's message failed —
+    /// Claude Code isn't signed in — with a made-up profile "work" signed in elsewhere; `window`
+    /// = the Sign in window too (a stand-in command, nothing signs in). No CLI runs.
+    #[cfg(debug_assertions)]
+    pub fn demo_signin(&mut self, id: u64, arg: &str) {
+        let ctx = self.ctx.clone();
+        let kind = AgentKind::Claude;
+        let dir = std::env::temp_dir().join("foxgit-demo-claude-work");
+        if !self.profiles.iter().any(|p| p.name == "work") {
+            let mut v = self.profiles.clone();
+            v.push(Profile {
+                name: "work".into(),
+                kind,
+                dir: dir.clone(),
+                default: false,
+            });
+            self.set_profiles(v);
+        }
+        signin::learn(
+            kind,
+            &signin::envs_for(kind, &dir.display().to_string()),
+            signin::State::In("ann@example.com · Team".into()),
+        );
+        signin::learn(kind, &[], signin::State::Out);
+        let msg = "ทำ livechat แบบ askmepagev2 เสร็จหรือยัง";
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.kind = kind;
+            t.runner = None;
+            t.push(Role::You, msg.into());
+            t.push(
+                Role::Info,
+                "Copied .env into the agent's copy. Setup `yarn install` done in 64 s.".into(),
+            );
+            t.push_meta(
+                Role::Error,
+                "Not logged in · Please run /login".into(),
+                workbench::model::Meta::SignIn,
+            );
+            let stats = workbench::model::TurnStats {
+                outcome: workbench::model::Outcome::Failed,
+                files: 0,
+                secs: 67,
+                cost: 0.0,
+                tests: None,
+            };
+            t.push_meta(
+                Role::Info,
+                stats.text(),
+                workbench::model::Meta::Turn(stats),
+            );
+            t.status = Status::Failed;
+            t.x.signin_card = true;
+            t.x.signin_retry = Some(msg.into());
+        }
+        if arg == "window" {
+            self.signin = Some(signin::Flow::demo(
+                kind,
+                signin::place_of(kind, None),
+                Some(id),
+                &ctx,
+            ));
+        }
+    }
+
     /// Dev only (`FOXGIT_DEMO=…,chatinput:<text>`): text typed in the open chat's message box,
     /// focused with the cursor at its end.
     #[cfg(debug_assertions)]
@@ -2733,7 +3061,12 @@ impl Agents {
         };
     }
 
-    fn create(&mut self, f: NewTask, exe: PathBuf) -> u64 {
+    fn create(&mut self, mut f: NewTask, exe: PathBuf) -> u64 {
+        // no profile picked: the agent's default one (kept by the chat — its sessions live in
+        // that profile's folder)
+        if f.profile.is_none() {
+            f.profile = self.default_profile(f.kind).map(|p| p.name.clone());
+        }
         let id = self.next_id;
         self.next_id += 1;
         let slug = slug(&f.prompt, id);
@@ -2889,6 +3222,19 @@ impl Agents {
     pub fn poll(&mut self) -> Vec<(String, bool)> {
         automations::tick(self);
         let ctx = self.ctx.clone();
+        // `/login` typed in a chat (or Sign in on its card)
+        let wants: Vec<(u64, AgentKind)> = self
+            .tasks
+            .iter_mut()
+            .filter_map(|t| std::mem::take(&mut t.x.signin_request).then_some((t.id, t.kind)))
+            .collect();
+        for (id, kind) in wants {
+            if let Err(e) = self.open_signin(kind, Some(id), None, &ctx) {
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    t.push(Role::Error, e);
+                }
+            }
+        }
         for t in &mut self.tasks {
             if let Some(rx) = &t.creating {
                 if let Ok(r) = rx.try_recv() {
@@ -2986,7 +3332,7 @@ impl Agents {
                     Msg::Exited(code) => {
                         t.worktree_ready = t.worktree.exists();
                         let got_result = t.runner.as_ref().is_some_and(|r| r.got_result);
-                        if t.status == Status::Stopped {
+                        if t.status == Status::Stopped || t.x.signin_card {
                             finished = Some(false);
                         } else if got_result {
                             finished = Some(t.status != Status::Failed);
@@ -3017,8 +3363,9 @@ impl Agents {
                 }
                 // the turn's summary card (files, time, cost; Auto-test adds its result)
                 t.turn_ends(ok);
-                // messages typed meanwhile go next
-                if let Some(next) = t.queue.pop_front() {
+                // messages typed meanwhile go next — not into an agent that isn't signed in:
+                // they wait for the sign-in (the message that failed goes first)
+                if let Some(next) = (!t.x.signin_card).then(|| t.queue.pop_front()).flatten() {
                     if let Some(exe) = t.exe() {
                         t.send(next, exe, &ctx);
                         continue;
@@ -3389,8 +3736,28 @@ impl Task {
     }
 
     fn apply(&mut self, ev: Ev) {
+        // whatever the agent's wording, an error that means "sign in first" is the card
+        let ev = match ev {
+            Ev::Fail(e) if signin::failed_text(&e) => Ev::SignIn(e),
+            Ev::Result {
+                ok: false,
+                text: Some(t),
+                cost,
+            } if signin::failed_text(&t) => {
+                self.apply(Ev::SignIn(t));
+                Ev::Result {
+                    ok: false,
+                    text: None,
+                    cost,
+                }
+            }
+            ev => ev,
+        };
         match ev {
+            // a turn that never reached the model started nothing worth resuming
+            Ev::Session(_) if self.x.signin_card => {}
             Ev::Session(id) => self.session = Some(id),
+            Ev::SignIn(msg) => self.sign_in_needed(msg),
             Ev::Say(t) => self.push(Role::Agent, t),
             Ev::SayDelta(d) => match self.log.last_mut() {
                 Some(l) if l.role == Role::Agent => l.text.push_str(&d),
@@ -3433,6 +3800,8 @@ impl Task {
     /// Run the agent with this message (creating the worktree first if needed).
     fn send(&mut self, prompt: String, exe: PathBuf, ctx: &egui::Context) {
         let log_len = self.log.len();
+        self.x.session_before = self.session.clone();
+        self.x.signin_card = false;
         self.push(Role::You, prompt.clone());
         self.status = Status::Running;
         self.x.hook = hooks::State::Unknown;
@@ -3703,6 +4072,12 @@ impl Task {
 
     /// Send a message now, or queue it while the agent is busy.
     fn say(&mut self, msg: String, ctx: &egui::Context) {
+        // `/login`, and commands only the agent's own interface has: FoxLayers does them
+        if let Some(l) = signin::local(self.kind, &msg) {
+            if self.local_command(&msg, l, ctx) {
+                return;
+            }
+        }
         // an empty chat is named after its first message
         if self.title == NEW_CHAT && !self.log.iter().any(|l| l.role == Role::You) {
             let t = first_line(&msg, 60);
@@ -3730,6 +4105,90 @@ impl Task {
                 Role::Error,
                 format!("{} isn't installed any more.", self.kind.name()),
             );
+        }
+    }
+
+    /// A message FoxLayers answers itself (`signin::local`). False = send it as usual after all
+    /// (a terminal-only command while a turn runs waits its turn; the agent's answer then
+    /// offers its interface).
+    fn local_command(&mut self, msg: &str, l: signin::Local, ctx: &egui::Context) -> bool {
+        let name = self.kind.name();
+        match l {
+            signin::Local::Login if clis::auth(self.kind).is_some() => {
+                self.push(Role::You, msg.trim().to_string());
+                self.push(
+                    Role::Info,
+                    format!("Signing in to {name} — finish it in the Sign in window."),
+                );
+                self.x.signin_request = true;
+                ctx.request_repaint();
+                true
+            }
+            // no login command we know: its own interface has `/login`
+            signin::Local::Login | signin::Local::Terminal(_) => {
+                if self.runner.is_some() || self.creating.is_some() || !self.worktree.exists() {
+                    return false;
+                }
+                let cmd = match l {
+                    signin::Local::Terminal(c) => c,
+                    signin::Local::Login => "/login".to_string(),
+                };
+                self.push(Role::You, msg.trim().to_string());
+                if cmd.starts_with("/logout") {
+                    signin::forget(self.kind, &self.envs);
+                }
+                match self.open_agent_terminal(ctx, Some(&cmd)) {
+                    Ok(()) => self.push(
+                        Role::Info,
+                        format!(
+                            "{cmd} only works in {name}'s own interface — it's open in the terminal, on this chat's conversation."
+                        ),
+                    ),
+                    Err(e) => self.push(Role::Error, e),
+                }
+                true
+            }
+        }
+    }
+
+    /// The agent isn't signed in: say so once a turn — a card with Sign in (`convo.rs`) —, keep
+    /// the session it had, remember what to send again, and stop a CLI that keeps retrying.
+    fn sign_in_needed(&mut self, msg: String) {
+        self.status = Status::Failed;
+        if self.x.signin_card {
+            return;
+        }
+        self.x.signin_card = true;
+        self.session = self.x.session_before.clone();
+        self.x.signin_retry = self
+            .log
+            .iter()
+            .rev()
+            .find(|l| l.role == Role::You)
+            .map(|l| workbench::model::split_queued(&l.text).0.trim().to_string())
+            .filter(|m| !m.is_empty());
+        signin::learn(self.kind, &self.envs, signin::State::Out);
+        self.push_meta(Role::Error, msg, workbench::model::Meta::SignIn);
+        // Codex tries five times over ten seconds or more — no retry fixes this
+        if let Some(r) = &self.runner {
+            if let Ok(mut c) = r.child.lock() {
+                if let Some(child) = c.as_mut() {
+                    let _ = child.kill();
+                }
+            }
+        }
+    }
+
+    /// Signed in now: send the message that failed again.
+    fn resend_after_sign_in(&mut self, ctx: &egui::Context) {
+        let msg = self.x.signin_retry.take().or_else(|| {
+            workbench::model::sign_in_pending(&self.log)
+                .map(|(_, m)| m)
+                .filter(|m| !m.is_empty())
+        });
+        if let Some(msg) = msg {
+            self.x.steps.resume_after_retry();
+            self.say_via(msg, "sent again after signing in".into(), ctx);
         }
     }
 
@@ -5061,10 +5520,10 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
         );
     }
 
-    #[test]
-    fn deltas_join_into_one_message() {
-        let mut t = Task {
-            id: 1,
+    /// A chat with nothing in it, for tests that don't run anything.
+    fn new_task(id: u64) -> Task {
+        Task {
+            id,
             kind: AgentKind::Hermes,
             title: "t".into(),
             repo: PathBuf::new(),
@@ -5095,7 +5554,13 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
             launch: None,
             creating: None,
             x: Extra::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn deltas_join_into_one_message() {
+        let mut t = new_task(1);
+        t.status = Status::Running;
         t.apply(Ev::SayDelta("Hel".into()));
         t.apply(Ev::SayDelta("lo".into()));
         t.apply(Ev::Result {
@@ -5110,5 +5575,171 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
         );
         assert_eq!(t.log[0].text, "Hello");
         assert!((t.cost - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn not_signed_in_is_a_card_not_an_answer() {
+        let cwd = Path::new("/tmp");
+        // Claude Code 2.1.330 without a sign-in (stream-json, as it printed it)
+        let a = r#"{"type":"assistant","message":{"id":"x","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Not logged in · Please run /login"}]},"session_id":"s1","error":"authentication_failed"}"#;
+        assert!(matches!(
+            parse_line(AgentKind::Claude, a, cwd).as_slice(),
+            [Ev::SignIn(t)] if t == "Not logged in · Please run /login"
+        ));
+        // other synthetic messages stay what they were
+        let b = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hi"}]}}"#;
+        assert!(matches!(
+            parse_line(AgentKind::Claude, b, cwd).as_slice(),
+            [Ev::Say(_)]
+        ));
+        // Codex 0.172 without a sign-in: its retries say 401 — no retry fixes that
+        let c = r#"{"type":"error","message":"Reconnecting... 2/5 (unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: wss://api.openai.com/v1/responses, cf-ray: a1)"}"#;
+        let ev = parse_line(AgentKind::Codex, c, cwd);
+        assert!(matches!(ev.as_slice(), [Ev::Fail(m)] if signin::failed_text(m)));
+        // any other reconnect is a faint note, not an error that fails the turn
+        let d = r#"{"type":"error","message":"Reconnecting... 1/5 (stream disconnected before completion)"}"#;
+        assert!(matches!(
+            parse_line(AgentKind::Codex, d, cwd).as_slice(),
+            [Ev::Note(_)]
+        ));
+        let e = r#"{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Falling back from WebSockets to HTTPS transport. stream closed"}}"#;
+        assert!(matches!(
+            parse_line(AgentKind::Codex, e, cwd).as_slice(),
+            [Ev::Note(_)]
+        ));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_chat_that_isnt_signed_in_asks_and_sends_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let git = |args: &[&str]| {
+            let out = git::run_git(
+                r,
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                None,
+            );
+            assert!(out.ok, "{}", out.text);
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.com"]);
+        std::fs::write(r.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        // a fake `claude`: the first time not signed in (Claude Code 2.1's own lines, exit 1),
+        // then signed in
+        let bin = tempfile::tempdir().unwrap();
+        let mark = bin.path().join("signed-in");
+        let exe = bin.path().join("claude");
+        std::fs::write(
+            &exe,
+            format!(
+                r#"#!/bin/sh
+cat >/dev/null
+if [ ! -f '{mark}' ]; then
+  touch '{mark}'
+  echo '{{"type":"system","subtype":"init","session_id":"s-out"}}'
+  echo '{{"type":"assistant","message":{{"model":"<synthetic>","content":[{{"type":"text","text":"Not logged in · Please run /login"}}]}},"session_id":"s-out","error":"authentication_failed"}}'
+  echo '{{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","session_id":"s-out"}}'
+  exit 1
+fi
+echo '{{"type":"system","subtype":"init","session_id":"s-in"}}'
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s-in"}}'
+"#,
+                mark = mark.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = egui::Context::default();
+        let mut agents = Agents::new(
+            &ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            Vec::new(),
+        );
+        let wt_root = tempfile::tempdir().unwrap();
+        agents.worktree_root = wt_root.path().to_path_buf();
+        let id = agents.create(
+            NewTask {
+                here: false,
+                repo: r.to_path_buf(),
+                repo_name: "demo".into(),
+                base: "main".into(),
+                prompt: "make a file".into(),
+                kind: AgentKind::Claude,
+                also: Vec::new(),
+                copies: 1,
+                mode: StartMode::Chat,
+                run_commands: false,
+                model: String::new(),
+                plan: false,
+                profile: None,
+                auto_pr: false,
+                installed: Vec::new(),
+                focus: false,
+                target: None,
+            },
+            exe.clone(),
+        );
+        let wait = |agents: &mut Agents| {
+            for _ in 0..800 {
+                agents.poll();
+                if !agents.any_running() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("the fake agent did not finish");
+        };
+        wait(&mut agents);
+        let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(t.status, Status::Failed);
+        // one card (the assistant line and the result say the same), no "answer", no exit code
+        let cards: Vec<&Line> = t
+            .log
+            .iter()
+            .filter(|l| matches!(l.meta, Some(workbench::model::Meta::SignIn)))
+            .collect();
+        assert_eq!(cards.len(), 1, "{:?}", t.log);
+        assert_eq!(cards[0].text, "Not logged in · Please run /login");
+        assert!(!t.log.iter().any(|l| l.role == Role::Agent), "{:?}", t.log);
+        assert!(!t.log.iter().any(|l| l.text.contains("exited with code")));
+        // nothing reached the model: no session to resume; the message waits to go again
+        assert_eq!(t.session, None);
+        assert_eq!(t.x.signin_retry.as_deref(), Some("make a file"));
+        // signed in (the window says so): it goes again, by itself
+        agents.after_sign_in(id, &ctx);
+        wait(&mut agents);
+        let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(t.status, Status::Idle, "{:?}", t.log);
+        assert_eq!(t.session.as_deref(), Some("s-in"));
+        assert!(t.x.signin_retry.is_none());
+        let again = t.log.iter().rev().find(|l| l.role == Role::You).unwrap();
+        assert_eq!(again.text, "make a file");
+        assert_eq!(
+            workbench::model::via(again).as_deref(),
+            Some("sent again after signing in")
+        );
+    }
+
+    #[test]
+    fn login_typed_in_a_chat_opens_the_sign_in_instead() {
+        let mut t = new_task(1);
+        t.kind = AgentKind::Claude;
+        let ctx = egui::Context::default();
+        t.say("/login".into(), &ctx);
+        assert!(t.x.signin_request);
+        assert!(t.runner.is_none(), "nothing goes to the headless agent");
+        assert_eq!(t.log[0].role, Role::You);
+        assert_eq!(t.log[0].text, "/login");
+        // `/compact` runs headless as usual (not a local command)
+        assert_eq!(signin::local(AgentKind::Claude, "/compact"), None);
     }
 }
