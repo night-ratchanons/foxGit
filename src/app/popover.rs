@@ -427,7 +427,7 @@ fn popover_footer(ui: &mut egui::Ui, acts: &mut Vec<Act>) {
             {
                 acts.push(Act::Quit);
             }
-            if button(ui, "sliders", "", Kind::Secondary, true, true)
+            if button(ui, "gear", "", Kind::Secondary, true, true)
                 .on_hover_text("Settings")
                 .clicked()
             {

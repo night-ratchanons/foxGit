@@ -453,7 +453,7 @@ impl FoxGitApp {
     /// Settings · notifications · theme · the GitHub account.
     fn side_foot(&mut self, ui: &mut egui::Ui, ev: &mut Vec<ShellEv>) {
         let ctx = ui.ctx().clone();
-        if nav::icon_button(ui, "sliders", 0, self.settings.open, 30.0)
+        if nav::icon_button(ui, "gear", 0, self.settings.open, 30.0)
             .on_hover_text(format!("Settings   {}", theme::shortcut(",")))
             .clicked()
         {
