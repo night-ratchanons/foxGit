@@ -1951,9 +1951,13 @@ impl ClickUp {
         let h = (screen.height() - 120.0).max(260.0);
         let r = egui::Modal::new(egui::Id::unique("clickup_task_popup")).show(ctx, |ui| {
             ui.set_width(w);
+            // An Area lays its content out in last frame's size, so a window opened while the
+            // task was still loading (one line) would keep a 64 pt scroll area for good: up to
+            // `h`, as tall as its content, whatever it was before.
             egui::ScrollArea::vertical()
                 .id_salt("clickup_task_popup_scroll")
                 .max_height(h)
+                .min_scrolled_height(h)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.add_space(2.0);

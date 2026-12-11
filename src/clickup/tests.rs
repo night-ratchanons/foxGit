@@ -1771,3 +1771,48 @@ fn watch_alerts_are_told_per_project() {
     let old: watch::WatchList = serde_json::from_str(r#"{"id": "l1", "name": "Bugs"}"#).unwrap();
     assert!(old.space.is_empty());
 }
+
+#[test]
+fn the_task_window_grows_when_its_task_arrives() {
+    // opened while the task is still loading (one line), then the task arrives: the window must
+    // grow to fit it — an egui Area lays its content out in last frame's size, which once kept
+    // the scroll area at its 64 pt minimum
+    let ctx = egui::Context::default();
+    let mut c = ClickUp::new(&ctx, Config::default());
+    let repos = vec![(
+        std::path::PathBuf::from("/w/shop-api"),
+        "shop-api".to_string(),
+    )];
+    c.demo("detail", &repos);
+    let id = c.selected.clone().expect("the demo opens a task");
+    let done = c
+        .details
+        .insert(id.clone(), Load::Busy)
+        .expect("its details");
+    let frame = |c: &mut ClickUp| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| c.detail_popup(ui.ctx(), &repos))
+            .drop_without_applying_deltas();
+        ctx.memory(|m| m.area_rect(egui::Id::unique("clickup_task_popup")))
+            .expect("the window is shown")
+    };
+    for _ in 0..3 {
+        frame(&mut c);
+    }
+    let loading = frame(&mut c).height();
+    c.details.insert(id, done);
+    for _ in 0..3 {
+        frame(&mut c);
+    }
+    let shown = frame(&mut c).height();
+    assert!(
+        shown > loading + 300.0,
+        "loading {loading} pt, then {shown} pt with the task in it"
+    );
+}

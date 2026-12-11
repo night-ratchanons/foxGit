@@ -5,6 +5,12 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-11
+
+### Fixed
+- **A ClickUp task's window opened as a thin strip** (one line with a scroll bar) when the task
+  was still loading as it opened; it now grows to fit the task, up to the height of the window.
+
 ## [0.6.3] - 2026-12-11
 
 ### Changed
