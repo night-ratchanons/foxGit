@@ -5,6 +5,8 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-11
+
 ### Changed
 - Settings has a gear icon (sidebar and the menu bar panel) instead of sliders.
 
