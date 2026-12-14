@@ -2062,7 +2062,7 @@ impl ClickUp {
                                 None => ("ClickUp".to_string(), line),
                             };
                             if self.cfg.watch.system {
-                                crate::desktop::notify(&title, &line);
+                                crate::notifications::send(&title, &line, None);
                             }
                             notes.push((line, true));
                         }

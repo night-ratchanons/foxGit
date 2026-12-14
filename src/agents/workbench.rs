@@ -284,6 +284,11 @@ pub(super) struct Cx {
     pub profiles: Vec<crate::prompts::Profile>,
     /// A sign-in card's button (`convo::signin_card`).
     pub signin: Option<SignInAct>,
+    /// Drawn in the Dashboard's chat dialog (`Agents::task_peek`): no inspector — what would
+    /// open it asks for the chat's own page instead (`full`).
+    pub peek: bool,
+    /// The dialog should give way to the chat's page (its inspector was asked for).
+    pub full: bool,
 }
 
 /// What a sign-in card asks for.
@@ -334,10 +339,17 @@ pub(super) fn input_id(task: u64) -> egui::Id {
     egui::Id::unique(("agent_wb_input", task))
 }
 
-/// `Agents::task_view`.
-pub(super) fn task_view(a: &mut Agents, ui: &mut egui::Ui, id: u64) -> Vec<TaskAction> {
+/// `Agents::task_view` (`peek` = `Agents::task_peek`, the Dashboard's dialog). The flag in the
+/// answer: the chat's page was asked for (only in `peek`).
+pub(super) fn task_view(
+    a: &mut Agents,
+    ui: &mut egui::Ui,
+    id: u64,
+    peek: bool,
+) -> (Vec<TaskAction>, bool) {
     let mut cx = Cx {
         modal: a.new_task.is_some() || a.restore_ask.is_some(),
+        peek,
         ..Default::default()
     };
     cx.profiles = a.profiles.clone();
@@ -382,10 +394,11 @@ pub(super) fn task_view(a: &mut Agents, ui: &mut egui::Ui, id: u64) -> Vec<TaskA
                 ui.label(egui::RichText::new("This agent chat was removed.").weak())
             });
         });
-        return Vec::new();
+        return (Vec::new(), false);
     };
     draw(ui, t, &mut cx);
-    after(a, id, cx)
+    let full = cx.full;
+    (after(a, id, cx), full)
 }
 
 fn draw(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx) {
@@ -421,22 +434,33 @@ fn draw(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx) {
         pr.term_open = true;
         if !t.run.is_empty() || t.mode == StartMode::Chat {
             pr.open = true;
+            // the dialog has no terminal: the chat's page shows it
+            cx.full |= cx.peek;
         }
     }
 
     // the markup editor takes the keys (Esc, ⌘Z) and pasted images while it's open
     cx.modal |= t.x.wb.markup.is_some();
-    shortcuts(&ctx, t, cx, running);
+    shortcuts(&ctx, ui.layer_id(), t, cx, running);
 
     let full = ui.available_rect_before_wrap();
-    let wide = full.width() >= NARROW;
+    // the Dashboard's dialog never has the inspector (`reveal` opens the chat's page instead)
+    let wide = !cx.peek && full.width() >= NARROW;
     let mut forced = ctx.data(|d| d.get_temp::<bool>(forced_id()).unwrap_or(false));
     if wide {
         forced = false;
     }
-    let shown = if wide { pr.open } else { forced };
+    let shown = if cx.peek {
+        false
+    } else if wide {
+        pr.open
+    } else {
+        forced
+    };
     cx.inspector = shown;
     let terminal_main = t.pane == Pane::Terminal;
+    // the agent's own interface is a terminal: the chat's page has it, the dialog doesn't
+    cx.full |= cx.peek && terminal_main;
 
     // ---- inspector (full height, right)
     if shown {
@@ -496,11 +520,7 @@ fn draw(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx) {
     }
     if let Some(tab) = cx.show_tab.take() {
         pr.tab = tab;
-        if wide {
-            pr.open = true;
-        } else {
-            forced = true;
-        }
+        reveal(&mut pr, &mut forced, wide, cx);
         match tab {
             Tab::Changes => t.review.invalidate(),
             Tab::Files => t.x.files.invalidate(),
@@ -518,15 +538,13 @@ fn draw(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx) {
             let wt = t.worktree.clone();
             t.x.files.show_file(&wt, &f, &ctx);
         }
-        if wide {
-            pr.open = true;
-        } else {
-            forced = true;
-        }
+        reveal(&mut pr, &mut forced, wide, cx);
         ctx.request_repaint();
     }
     if std::mem::take(&mut cx.toggle_inspector) {
-        if wide {
+        if cx.peek {
+            reveal(&mut pr, &mut forced, wide, cx);
+        } else if wide {
             pr.open = !pr.open;
         } else {
             forced = !forced;
@@ -534,6 +552,19 @@ fn draw(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx) {
     }
     ctx.data_mut(|d| d.insert_temp(forced_id(), forced));
     set_prefs(&ctx, pr);
+}
+
+/// Bring the inspector up: a wide page keeps it open (saved), a narrow one shows it for now.
+/// The Dashboard's dialog has none — the chat's page opens on it instead.
+fn reveal(pr: &mut Prefs, forced: &mut bool, wide: bool, cx: &mut Cx) {
+    if cx.peek {
+        pr.open = true;
+        cx.full = true;
+    } else if wide {
+        pr.open = true;
+    } else {
+        *forced = true;
+    }
 }
 
 /// The terminal as the main area (Terminal-mode chats, ⤢, Continue in …): the agent's own
@@ -643,13 +674,17 @@ fn main_terminal(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, runnin
     }
 }
 
-/// ⌘B inspector · ⌘L composer (with the Changes tab's picked lines added) · ⌘F find · ⌘⌥1–6
-/// tabs · Esc closes the find bar, else stops a running turn.
-fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
+/// ⌘B inspector · ⌘L composer (with the text selected in the conversation / the Changes tab's
+/// picked lines added) · ⌘F find · ⌘⌥1–6 tabs · Esc closes the find bar, else stops a running
+/// turn (not in the Dashboard's dialog, where Esc closes the dialog).
+fn shortcuts(ctx: &egui::Context, layer: egui::LayerId, t: &mut Task, cx: &mut Cx, running: bool) {
     use egui::{Key, Modifiers as M};
     // a dialog / a window of egui's own over the page (the quote picker, the picture viewer)
-    // takes its keys
-    if cx.modal || t.x.wb.quote.is_some() || ctx.memory(|m| m.top_modal_layer().is_some()) {
+    // takes its keys — not the Dashboard's dialog this chat is drawn in (`layer`)
+    let over = ctx
+        .memory(|m| m.top_modal_layer())
+        .is_some_and(|l| l != layer);
+    if cx.modal || t.x.wb.quote.is_some() || over {
         return;
     }
     let (toggle, focus, tab) = ctx.input_mut(|i| {
@@ -673,7 +708,14 @@ fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
         cx.toggle_inspector = true;
     }
     if focus {
-        // lines picked in the Changes tab go into the message (⌘L = add to chat)
+        // text selected in the conversation goes in as a quote, lines picked in the Changes
+        // tab as they are (⌘L = add to chat)
+        if let Some(s) = crate::markdown::selected_text(ctx) {
+            quote::append(&mut t.input, &quote::snippet(&s, false, ""));
+            ctx.plugin::<egui::text_selection::LabelSelectionState>()
+                .lock()
+                .clear_selection();
+        }
         if let Some(s) = t.review.selection_text() {
             quote::append(&mut t.input, &s);
             t.review.clear_selection();
@@ -699,8 +741,10 @@ fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
     if find::keys(ctx, t) {
         return;
     }
-    // Esc: stop — unless a menu / popup / rename / another text field wants it
-    if running && ctx.input(|i| i.key_pressed(Key::Escape)) {
+    // Esc: stop — unless a menu / popup / rename / another text field wants it, or it only
+    // clears selected text (egui does that itself); in the Dashboard's dialog it closes that
+    let selecting = crate::markdown::selected_text(ctx).is_some();
+    if running && !cx.peek && !selecting && ctx.input(|i| i.key_pressed(Key::Escape)) {
         let focused = ctx.memory(|m| m.focused());
         let free = focused.is_none() || focused == Some(input_id(t.id));
         let menu = composer::menu_open(ctx, t);

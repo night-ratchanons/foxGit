@@ -1238,7 +1238,8 @@ pub struct Agents {
     pending: Vec<TaskAction>,
     new_task: Option<NewTask>,
     ctx: egui::Context,
-    notes: Vec<(String, bool)>,
+    /// Toasts for the app: (text, ok, the chat it's about — a notification click opens it).
+    notes: Vec<(String, bool, Option<u64>)>,
     /// A task created this frame that the app should show.
     pub opened: Option<(PathBuf, u64)>,
     /// Where agents' worktrees go (`<app data>/worktrees`).
@@ -1675,7 +1676,7 @@ impl Agents {
         }
         self.set_profiles(v);
         self.notes
-            .push((format!("New {} chats use {place}", kind.name()), true));
+            .push((format!("New {} chats use {place}", kind.name()), true, None));
         if let Some(t) = chat.and_then(|id| self.tasks.iter_mut().find(|t| t.id == id)) {
             t.resend_after_sign_in(ctx);
         }
@@ -2545,7 +2546,7 @@ impl Agents {
             let submit = r.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
             // images: ⌘V, drop, 📷 Screenshot (copied into the new copy when it starts)
             if let Some(e) = attach::strip(ui, &mut f.prompt, None, true) {
-                self.notes.push((e, false));
+                self.notes.push((e, false, None));
             }
             ui.add_space(6.0);
             if f.mode == StartMode::Chat {
@@ -2629,7 +2630,7 @@ impl Agents {
         }
         if let Some((kind, profile)) = sign_in {
             if let Err(e) = self.open_signin(kind, None, profile.as_deref(), ctx) {
-                self.notes.push((e, false));
+                self.notes.push((e, false, None));
             }
         }
         if start {
@@ -3499,8 +3500,8 @@ impl Agents {
 
     // ------------------------------------------------------------------ background results
 
-    /// Read what the agents printed. Returns toasts (text, ok).
-    pub fn poll(&mut self) -> Vec<(String, bool)> {
+    /// Read what the agents printed. Returns toasts (text, ok, the chat it's about).
+    pub fn poll(&mut self) -> Vec<(String, bool, Option<u64>)> {
         automations::tick(self);
         let ctx = self.ctx.clone();
         // `/login` typed in a chat (or Sign in on its card)
@@ -3599,8 +3600,11 @@ impl Agents {
                                 "Tests still fail after 3 tries — over to you.".into(),
                             );
                             t.x.auto_tries = 0;
-                            self.notes
-                                .push((format!("“{}”: tests still fail", t.title), false));
+                            self.notes.push((
+                                format!("“{}”: tests still fail", t.title),
+                                false,
+                                Some(t.id),
+                            ));
                         }
                     }
                 }
@@ -3762,6 +3766,7 @@ impl Agents {
                         format!("{} stopped on “{}” — see the chat", t.kind.name(), t.title)
                     },
                     ok,
+                    Some(t.id),
                 ));
             }
         }
@@ -3791,7 +3796,13 @@ impl Agents {
     /// The chat with one agent (shown in the main area of the repository tab): the workbench
     /// (`workbench.rs`).
     pub fn task_view(&mut self, ui: &mut egui::Ui, id: u64) -> Vec<TaskAction> {
-        workbench::task_view(self, ui, id)
+        workbench::task_view(self, ui, id, false).0
+    }
+
+    /// The same chat in the Dashboard's dialog: no inspector, no terminal. The flag = something
+    /// in it asked for the chat's own page (Changes, Files, Preview, the terminal …).
+    pub fn task_peek(&mut self, ui: &mut egui::Ui, id: u64) -> (Vec<TaskAction>, bool) {
+        workbench::task_view(self, ui, id, true)
     }
 
     /// Files of a worktree for the attach picker (cached a few seconds).

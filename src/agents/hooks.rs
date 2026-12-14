@@ -456,12 +456,15 @@ impl Task {
 }
 
 impl Agents {
-    /// What the agents' hooks reported: chat states, and notifications (title, text).
-    pub fn poll_hooks(&mut self) -> Vec<(String, String)> {
+    /// What the agents' hooks reported: chat states, and notifications (title, text, chat).
+    pub fn poll_hooks(&mut self) -> Vec<(String, String, u64)> {
         let events = take_events();
         let mut out = Vec::new();
         for ev in events {
-            out.extend(self.on_hook(ev));
+            let id = ev.task;
+            if let Some((title, text)) = self.on_hook(ev) {
+                out.push((title, text, id));
+            }
         }
         out
     }

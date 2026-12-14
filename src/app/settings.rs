@@ -72,7 +72,7 @@ impl Page {
         match self {
             Page::General => "How FoxLayers looks and behaves, and the editor it opens files in.",
             Page::Notifications => {
-                "A sound when an agent finishes or needs you, and when new work comes in."
+                "A notification and a sound when an agent finishes or needs you, and when new work comes in."
             }
             Page::Agents => {
                 "The agent new chats start with, separate accounts, your own agents and prompt chips."
@@ -95,7 +95,7 @@ impl Page {
                 "appearance theme dark light tabs project menu bar wolf keep running window close terminal font size editor vscode cursor zed open"
             }
             Page::Notifications => {
-                "notifications sound sounds chime alert ding beep volume mute quiet finished needs you new work review ci"
+                "notifications notification banner system allow permission sound sounds chime alert ding beep volume mute quiet finished needs you new work review ci"
             }
             Page::Agents => {
                 "agent claude codex default model profile account config custom snippet prompt chip sign in login log in logged signed orca"
@@ -314,11 +314,86 @@ impl FoxGitApp {
         }
     }
 
-    /// Notifications: sounds on / off, volume, in front or not, and a sound per event (a list of
-    /// the system's sounds + a file of your own; picking one plays it).
+    /// Notifications: the system's (on / off, in front or not, whether macOS allows them, a test),
+    /// then sounds on / off, volume, in front or not, and a sound per event (a list of the
+    /// system's sounds + a file of your own; picking one plays it).
     fn settings_notifications(&mut self, ui: &mut egui::Ui) {
+        use crate::notifications::{self as notes, Permission};
         use crate::sound::{self, Event, Sound};
         let p = pal(ui);
+        heading(ui, "System notifications");
+        // read again now and then while this is open: it may change in System Settings
+        let now = ui.input(|i| i.time);
+        let seen = egui::Id::unique("settings_notify_read");
+        if ui
+            .data(|d| d.get_temp::<f64>(seen))
+            .is_none_or(|t| now - t > 3.0)
+        {
+            ui.data_mut(|d| d.insert_temp(seen, now));
+            notes::refresh();
+        }
+        let perm = notes::permission();
+        let np = &mut self.notify_prefs;
+        grid(ui, "settings_notify", |ui| {
+            ui.label("Notifications");
+            ui.checkbox(
+                &mut np.on,
+                "When an agent finishes or needs you, CI, review requests, updates",
+            );
+            ui.end_row();
+            ui.label("When");
+            ui.add_enabled(
+                np.on,
+                egui::Checkbox::new(&mut np.in_front, "Also while FoxLayers is in front"),
+            )
+            .on_hover_text(
+                "Off: only while you're in another app, or FoxLayers is closed into the menu bar",
+            );
+            ui.end_row();
+            ui.label("macOS");
+            ui.horizontal_wrapped(|ui| {
+                let (text, color) = match perm {
+                    Permission::Allowed => (
+                        "Allowed — they show as FoxLayers; a click opens the chat",
+                        p.green,
+                    ),
+                    Permission::NotAsked => (
+                        "Not asked yet — macOS asks the first time one is sent",
+                        p.subtext,
+                    ),
+                    Permission::Denied => ("Turned off for FoxLayers in System Settings", p.yellow),
+                    Permission::Unknown => ("Checking…", p.subtext),
+                    Permission::Fallback if cfg!(target_os = "macos") => (
+                        "Not run from FoxLayers.app (cargo run): shown through Script Editor, \
+                         a click doesn't open the chat",
+                        p.subtext,
+                    ),
+                    Permission::Fallback => ("Shown by the system", p.subtext),
+                };
+                ui.label(RichText::new(text).color(color));
+                match perm {
+                    Permission::NotAsked if ui.button("Allow…").clicked() => notes::ask(),
+                    Permission::Denied if ui.link("Open System Settings…").clicked() => {
+                        notes::open_system_settings()
+                    }
+                    _ => {}
+                }
+            });
+            ui.end_row();
+            ui.label("");
+            if ui
+                .add_enabled(np.on, egui::Button::new("Send a test notification"))
+                .on_hover_text("Shows one now, even with FoxLayers in front")
+                .clicked()
+            {
+                notes::send(
+                    "FoxLayers",
+                    "Notifications work — this is how an agent tells you it's done.",
+                    None,
+                );
+            }
+            ui.end_row();
+        });
         heading(ui, "Sounds");
         let prefs = &mut self.sounds.prefs;
         grid(ui, "settings_sounds", |ui| {
@@ -427,11 +502,11 @@ impl FoxGitApp {
         ui.label(
             RichText::new(if cfg!(target_os = "macos") {
                 "The list has macOS' alert sounds and the ones in ~/Library/Sounds. Several \
-                 things at once ring once — the most urgent. A system notification also shows \
-                 while FoxLayers isn't in front."
+                 things at once ring once — the most urgent. System notifications are silent \
+                 themselves: these sounds are theirs."
             } else {
                 "The list has the system's own sounds. Several things at once ring once — the \
-                 most urgent. A system notification also shows while FoxLayers isn't in front."
+                 most urgent."
             })
             .small()
             .color(p.faint),

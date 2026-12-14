@@ -1,6 +1,6 @@
 [package]
 name = "foxlayers"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2021"
 rust-version = "1.95"
 description = "FoxLayers — a workspace for AI agents with Git built in (Sourcetree-style), written in Rust"
@@ -52,8 +52,10 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 wry = { version = "0.58", default-features = false }
 block2 = "0.6"
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "WKWebView", "WKSnapshotConfiguration"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSBundle", "NSString"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+# System notifications in FoxLayers' own name (`notifications.rs`; only from FoxLayers.app)
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationTrigger"] }
 
 [profile.release]
 opt-level = 3

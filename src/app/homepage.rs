@@ -189,6 +189,7 @@ impl FoxGitApp {
         for e in events {
             match e {
                 crate::mission::Event::OpenChat(repo, id) => self.go_chat(&repo, id, ctx),
+                crate::mission::Event::PeekChat(repo, id) => self.navui.peek = Some((repo, id)),
                 crate::mission::Event::Project(repo) => {
                     if let Some(i) = self.tab_of(&repo) {
                         self.go(
@@ -206,6 +207,124 @@ impl FoxGitApp {
                     self.new_workspace(repo);
                 }
             }
+        }
+        self.peek_ui(ctx);
+    }
+
+    /// The chat clicked on the Dashboard, in a dialog over it: read it, answer, Stop / Review /
+    /// Answer from its header — the map stays behind. Esc / a click beside it closes it (what was
+    /// typed stays in the chat); Open full page, or anything that needs the chat's inspector or
+    /// terminal (Changes, Files, Preview, PR & CI …), goes to the chat's own page.
+    fn peek_ui(&mut self, ctx: &egui::Context) {
+        let Some((repo, id)) = self.navui.peek.clone() else {
+            return;
+        };
+        if !self.agents.has(id) {
+            self.navui.peek = None;
+            return;
+        }
+        // `#` in the message box: the project's tasks (when it's open)
+        let tab = self.tabs.iter().position(|t| model::same(&t.path, &repo));
+        let picks = match tab {
+            Some(i) if self.agents.wants_tasks(id) => self.task_picks(i),
+            _ => Vec::new(),
+        };
+        crate::agents::workbench::set_task_picks(ctx, picks);
+        let screen = ctx.content_rect();
+        let size = egui::vec2(
+            (screen.width() - 120.0).clamp(420.0, 960.0),
+            (screen.height() - 80.0).clamp(360.0, 1100.0),
+        );
+        let name = repo
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut page = false;
+        let mut close = false;
+        let mut acts = Vec::new();
+        let resp = egui::Modal::new(egui::Id::unique("dashboard_chat_peek"))
+            .backdrop_color(egui::Color32::from_black_alpha(110))
+            .frame(egui::Frame::new())
+            .show(ctx, |ui| {
+                let p = theme::pal(ui);
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                ui.painter().rect(
+                    rect,
+                    12.0,
+                    p.base,
+                    egui::Stroke::new(1.0, p.border_strong),
+                    egui::StrokeKind::Outside,
+                );
+                let mut ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rect.shrink(1.0))
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                ui.set_clip_rect(rect.shrink(1.0));
+                // the dialog's own row: whose chat, the chat's page, close
+                egui::Panel::top("dashboard_chat_peek_bar")
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 8)))
+                    .show(&mut ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("Dashboard · {name}"))
+                                    .size(11.5)
+                                    .color(p.faint),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if crate::look::button(
+                                        ui,
+                                        "x",
+                                        "",
+                                        crate::look::Kind::Secondary,
+                                        true,
+                                        true,
+                                    )
+                                    .on_hover_text("Close (Esc)")
+                                    .clicked()
+                                    {
+                                        close = true;
+                                    }
+                                    if crate::look::button(
+                                        ui,
+                                        "upright",
+                                        "Open full page",
+                                        crate::look::Kind::Secondary,
+                                        true,
+                                        true,
+                                    )
+                                    .on_hover_text(format!(
+                                        "The chat's page — Changes, Files, Preview, its terminal \
+                                         ({}-click a card goes there at once)",
+                                        theme::shortcut("").trim_end_matches('+')
+                                    ))
+                                    .clicked()
+                                    {
+                                        page = true;
+                                    }
+                                },
+                            );
+                        });
+                    });
+                let (a, full) = self.agents.task_peek(&mut ui, id);
+                acts = a;
+                page |= full;
+            });
+        // Esc with text selected only clears the selection
+        let selecting = crate::markdown::selected_text(ctx).is_some();
+        close |= if selecting {
+            resp.backdrop_response.clicked()
+        } else {
+            resp.should_close()
+        };
+        self.apply_agent_actions(acts);
+        if page {
+            self.navui.peek = None;
+            self.go_chat(&repo, id, ctx);
+        } else if close {
+            self.navui.peek = None;
         }
     }
 

@@ -544,9 +544,11 @@ pub(super) fn tick_at(
     for (id, r) in gone {
         match r {
             Ok(()) => a.remove(id),
-            Err(e) => a
-                .notes
-                .push((format!("Could not discard an automation run: {e}"), false)),
+            Err(e) => a.notes.push((
+                format!("Could not discard an automation run: {e}"),
+                false,
+                None,
+            )),
         }
     }
     // wake up for the next run (logic() runs even while the window is hidden)
@@ -575,8 +577,11 @@ pub(super) fn start(
 ) -> Option<u64> {
     let au = a.auto.list.iter().find(|x| x.id == id)?.clone();
     let skip = |a: &mut Agents, why: String| {
-        a.notes
-            .push((format!("Automation “{}” didn't run: {why}", au.name), false));
+        a.notes.push((
+            format!("Automation “{}” didn't run: {why}", au.name),
+            false,
+            None,
+        ));
         if let Some(x) = a.auto.list.iter_mut().find(|x| x.id == id) {
             x.record(RunRecord {
                 task: 0,
@@ -718,6 +723,7 @@ fn follow(a: &mut Agents, now_s: i64) {
                     a.notes.push((
                         format!("Automation “{name}” stopped after {max} min"),
                         false,
+                        Some(t.id),
                     ));
                 }
                 continue;

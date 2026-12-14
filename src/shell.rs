@@ -176,9 +176,18 @@ impl ShellState {
 
 /// The bell's popup: review requests, then the notification log (newest first).
 /// Returns true when "Open inbox" was clicked.
-pub fn bell_popup(ui: &mut egui::Ui, st: &mut ShellState, reviews: usize) -> bool {
+/// What the bell's popup asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BellAct {
+    /// The review requests (the inbox).
+    Inbox,
+    /// Settings → Notifications (system notifications and sounds).
+    Settings,
+}
+
+pub fn bell_popup(ui: &mut egui::Ui, st: &mut ShellState, reviews: usize) -> Option<BellAct> {
     let p = pal(ui);
-    let mut inbox = false;
+    let mut act = None;
     ui.set_min_width(360.0);
     ui.set_max_width(420.0);
     ui.horizontal(|ui| {
@@ -197,7 +206,7 @@ pub fn bell_popup(ui: &mut egui::Ui, st: &mut ShellState, reviews: usize) -> boo
             ))
             .clicked()
     {
-        inbox = true;
+        act = Some(BellAct::Inbox);
         ui.close();
     }
     if st.notes.is_empty() {
@@ -224,8 +233,17 @@ pub fn bell_popup(ui: &mut egui::Ui, st: &mut ShellState, reviews: usize) -> boo
                 ui.add_space(4.0);
             }
         });
+    ui.separator();
+    if ui
+        .link(RichText::new("Notifications & sounds settings…").color(p.subtext))
+        .on_hover_text("System notifications (allow, in front too, a test) and the sounds")
+        .clicked()
+    {
+        act = Some(BellAct::Settings);
+        ui.close();
+    }
     st.unread = 0;
-    inbox
+    act
 }
 
 /// A thin progress bar; `None` = an animated "busy" stripe.

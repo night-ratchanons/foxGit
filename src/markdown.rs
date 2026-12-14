@@ -330,6 +330,9 @@ pub struct Style {
     pub gap: f32,
     /// Line height, as a multiple of the text size.
     pub line: f32,
+    /// Prose wraps at most this wide (from the text's left edge; 0 = the whole width) — long
+    /// lines are hard to follow. Code blocks, tables and diagrams still take the whole width.
+    pub measure: f32,
 }
 
 impl Style {
@@ -338,30 +341,127 @@ impl Style {
         body: 13.5,
         gap: 6.0,
         line: 1.35,
+        measure: 0.0,
     };
-    /// An agent's answer in a chat: bigger and airier, for reading at length.
+    /// An agent's answer in a chat: bigger and airier, for reading at length (≈ 48 em a line,
+    /// like the usual chat apps).
     pub const CHAT: Style = Style {
         body: 15.0,
         gap: 11.0,
         line: 1.55,
+        measure: 720.0,
     };
 }
 
-/// One wrapped paragraph with clickable links.
-fn paragraph(ui: &mut egui::Ui, text: &str, size: f32, color: Color32, line: f32) {
-    let (job, links) = inline_job(
+/// How wide prose may wrap here: the room left, but never past `right` (`Style::measure`).
+fn wrap_width(ui: &egui::Ui, right: f32) -> f32 {
+    ui.available_width()
+        .min(right - ui.cursor().min.x)
+        .max(60.0)
+}
+
+/// What selectable text senses: drag to select, click (links, a double-click's word) — never
+/// the keyboard focus (Tab skips it, like egui's labels).
+fn text_sense() -> Sense {
+    let mut s = Sense::click_and_drag();
+    s -= Sense::FOCUSABLE;
+    s
+}
+
+/// A laid-out text at `resp`'s rect, selectable like a label — drag, double-click a word,
+/// triple-click a line, ⌘C copies, across paragraphs, list items and table cells too — with
+/// its links opening on a click.
+fn text_at(
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    galley: std::sync::Arc<egui::Galley>,
+    color: Color32,
+    links: &Links,
+) {
+    egui::text_selection::LabelSelectionState::label_text_selection(
         ui,
-        text,
-        size,
+        resp,
+        resp.rect.min,
+        galley.clone(),
         color,
-        ui.available_width().max(60.0),
-        false,
-        line,
+        Stroke::NONE,
+    );
+    // after the selection, so a link's hand wins over the text cursor
+    links_at(ui, resp, resp.rect, &galley, links);
+}
+
+/// The text selected in labels / rendered Markdown, as egui reports it once a drag (or a
+/// double-click …) settles — `OutputCommand::TextSelectionSettled`; any new press forgets it,
+/// so a plain click that only leaves a cursor never brings an older selection back.
+#[derive(Default)]
+struct Settled(String);
+
+impl egui::Plugin for Settled {
+    fn debug_name(&self) -> &'static str {
+        "foxlayers::markdown::Settled"
+    }
+
+    fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        let pressed = input
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::PointerButton { pressed: true, .. }));
+        if pressed {
+            self.0.clear();
+        }
+    }
+
+    fn output_hook(&mut self, _ctx: &egui::Context, out: &mut egui::FullOutput) {
+        for c in &out.platform_output.commands {
+            if let egui::OutputCommand::TextSelectionSettled(s) = c {
+                self.0.clone_from(s);
+            }
+        }
+    }
+}
+
+/// Start remembering selections (once per context; `show_hooked` calls it).
+fn track_selection(ctx: &egui::Context) {
+    ctx.plugin_or_default::<Settled>();
+}
+
+/// What's selected in an agent's answer (any label / Markdown text) right now — ⌘L puts it in
+/// the chat's message. None when nothing is (a text field's selection isn't this).
+pub fn selected_text(ctx: &egui::Context) -> Option<String> {
+    let label = ctx
+        .plugin::<egui::text_selection::LabelSelectionState>()
+        .lock()
+        .has_selection();
+    if !label {
+        return None;
+    }
+    let s = ctx.plugin_opt::<Settled>()?.lock().0.clone();
+    (!s.trim().is_empty()).then_some(s)
+}
+
+/// One wrapped paragraph (at most to `right`), selectable, with clickable links.
+fn paragraph(ui: &mut egui::Ui, text: &str, size: f32, color: Color32, line: f32, right: f32) {
+    let (job, links) = inline_job(ui, text, size, color, wrap_width(ui, right), false, line);
+    let galley = ui.painter().layout_job(job);
+    let (_, resp) = ui.allocate_exact_size(galley.size(), text_sense());
+    text_at(ui, &resp, galley, color, &links);
+}
+
+/// A list item's "3." / "•", on its text's first line (same line height, so the same
+/// baseline), selectable with it.
+fn marker(ui: &mut egui::Ui, text: &str, size: f32, color: Color32, line: f32) {
+    let mut job = LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        TextFormat {
+            line_height: (line > 0.0).then_some((size * line).round()),
+            ..TextFormat::simple(FontId::proportional(size), color)
+        },
     );
     let galley = ui.painter().layout_job(job);
-    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
-    links_at(ui, &resp, rect, &galley, &links);
-    ui.painter().galley(rect.min, galley, color);
+    let (_, resp) = ui.allocate_exact_size(galley.size(), text_sense());
+    text_at(ui, &resp, galley, color, &Vec::new());
 }
 
 /// Char ranges of the links in a laid-out text, with their URLs.
@@ -424,7 +524,9 @@ fn inline_job(
             Span::Code(t) => (
                 t,
                 TextFormat {
-                    font_id: FontId::monospace(size - 1.0),
+                    // a monospace's letters run big: ~88 % of the text keeps it from
+                    // shouting over the words around it (GitHub uses 85 %)
+                    font_id: FontId::monospace(size * 0.88),
                     background: theme::alpha(p.text, 0.10),
                     coords: Default::default(),
                     ..base.clone()
@@ -560,7 +662,7 @@ fn table(ui: &mut egui::Ui, rows: &[Vec<String>]) {
                 })
                 .collect();
             let h = cells.iter().map(|(g, _)| g.size().y).fold(0.0, f32::max) + 2.0 * CELL_Y;
-            let (rect, resp) = ui.allocate_exact_size(vec2(table_w, h), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(vec2(table_w, h), Sense::hover());
             if r == 0 {
                 ui.painter().rect_filled(
                     rect,
@@ -587,8 +689,9 @@ fn table(ui: &mut egui::Ui, rows: &[Vec<String>]) {
             for (c, (g, links)) in cells.into_iter().enumerate() {
                 let at = egui::pos2(x + CELL_X, rect.top() + CELL_Y);
                 let crect = egui::Rect::from_min_size(at, g.size());
-                links_at(ui, &resp, crect, &g, &links);
-                ui.painter().galley(at, g, p.text);
+                // each cell its own selectable text (the row's id + its column)
+                let cell = ui.interact(crect, resp.id.with(c), text_sense());
+                text_at(ui, &cell, g, p.text, &links);
                 x += widths[c] + 2.0 * CELL_X;
             }
         }
@@ -731,6 +834,7 @@ pub fn show_hooked(
     hook: &mut dyn FnMut(&mut egui::Ui, &CodeInfo),
 ) {
     let p = pal(ui);
+    track_selection(ui.ctx());
     let blocks = parse(text);
     if blocks.is_empty() {
         return;
@@ -739,6 +843,12 @@ pub fn show_hooked(
     let mut code_n = 0;
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = st.gap;
+        // prose never wraps past this (`Style::measure`)
+        let right = if st.measure > 0.0 {
+            ui.cursor().min.x + st.measure
+        } else {
+            f32::INFINITY
+        };
         for (k, b) in blocks.iter().enumerate() {
             match b {
                 Block::Heading(level, t) => {
@@ -758,21 +868,20 @@ pub fn show_hooked(
                         t,
                         size,
                         p.text_strong,
-                        ui.available_width().max(60.0),
+                        wrap_width(ui, right),
                         true,
                         1.25,
                     );
                     let g = ui.painter().layout_job(job);
-                    let (r, resp) = ui.allocate_exact_size(g.size(), Sense::click());
-                    links_at(ui, &resp, r, &g, &links);
-                    ui.painter().galley(r.min, g, p.text_strong);
+                    let (_, resp) = ui.allocate_exact_size(g.size(), text_sense());
+                    text_at(ui, &resp, g, p.text_strong, &links);
                     if *level <= 2 {
                         let w = ui.available_width();
                         let (r, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
                         ui.painter().rect_filled(r, 0.0, p.border);
                     }
                 }
-                Block::Para(t) => paragraph(ui, t, body, p.text, st.line),
+                Block::Para(t) => paragraph(ui, t, body, p.text, st.line, right),
                 Block::Item(level, num, task, t) => {
                     // the items of one list sit closer than paragraphs
                     if matches!(blocks.get(k.wrapping_sub(1)), Some(Block::Item(..))) {
@@ -786,17 +895,11 @@ pub fn show_hooked(
                                 ui.add_enabled(false, egui::Checkbox::without_text(&mut d));
                             }
                             (None, Some(n)) => {
-                                ui.label(
-                                    egui::RichText::new(format!("{n}."))
-                                        .size(body)
-                                        .color(p.subtext),
-                                );
+                                marker(ui, &format!("{n}."), body, p.subtext, st.line);
                             }
-                            (None, None) => {
-                                ui.label(egui::RichText::new("•").size(body).color(p.subtext));
-                            }
+                            (None, None) => marker(ui, "•", body, p.subtext, st.line),
                         }
-                        ui.vertical(|ui| paragraph(ui, t, body, p.text, st.line));
+                        ui.vertical(|ui| paragraph(ui, t, body, p.text, st.line, right));
                     });
                 }
                 Block::Quote(t) => {
@@ -812,7 +915,7 @@ pub fn show_hooked(
                             let top = ui.cursor().min;
                             ui.vertical(|ui| {
                                 for l in t.lines() {
-                                    paragraph(ui, l, body - 0.5, p.subtext, st.line);
+                                    paragraph(ui, l, body - 0.5, p.subtext, st.line, right);
                                 }
                             });
                             let bottom = ui.min_rect().bottom();
@@ -965,5 +1068,78 @@ mod tests {
     fn html_comments_and_tags_are_hidden() {
         let s = "<!-- hidden\nlines -->Shown <details><summary>Sum</summary>body</details> a < b\n```\n<keep>\n```\n";
         assert_eq!(strip_html(s), "Shown Sumbody a < b\n```\n<keep>\n```\n");
+    }
+
+    /// An agent's answer is text you can use: a drag from the heading into the last paragraph
+    /// selects across the blocks (list markers and table cells too) and ⌘C copies it; prose
+    /// wraps at `Style::CHAT`'s measure on a wide screen.
+    #[test]
+    fn answers_can_be_selected_and_copied() {
+        use egui::{Event, Modifiers, OutputCommand, PointerButton, Pos2, Rect};
+        let text = "### ผลตรวจ\n\nตารางแทงด่วน **ล้นกรอบ** บนเดสก์ท็อป `lotto-bet.css:222`\n\n\
+                    1. แถบดูโพย\n\n| เรื่อง | สถานะ |\n|---|---|\n| แปลภาษา | ครบแล้ว |\n\n\
+                    The last paragraph is long enough to wrap: "
+            .to_string()
+            + &"words and more words ".repeat(40);
+        let ctx = egui::Context::default();
+        // what ⌘C copied this frame, and where the answer was drawn
+        let frame = |events: Vec<Event>| {
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))),
+                ..Default::default()
+            };
+            let mut shown = Rect::NOTHING;
+            let out = ctx.run_ui(input, |ui| {
+                show_with(ui, &text, Style::CHAT);
+                shown = ui.min_rect();
+            });
+            let copied = out.platform_output.commands.iter().find_map(|c| match c {
+                OutputCommand::CopyText(s) => Some(s.clone()),
+                _ => None,
+            });
+            out.drop_without_applying_deltas();
+            (copied, shown)
+        };
+        frame(vec![]);
+        let (_, shown) = frame(vec![]);
+        assert!(
+            shown.width() <= Style::CHAT.measure + 1.0,
+            "prose wraps at the measure: {shown:?}"
+        );
+        let start = shown.min + vec2(2.0, 8.0);
+        let end = Pos2::new(shown.min.x + 40.0, shown.max.y - 8.0);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(start)]);
+        frame(vec![button(start, true)]);
+        frame(vec![Event::PointerMoved(start + vec2(30.0, 40.0))]);
+        frame(vec![Event::PointerMoved(end)]);
+        frame(vec![button(end, false)]);
+        // what the chat's ⌘L would put in the message
+        let picked = selected_text(&ctx).expect("the settled selection is known");
+        assert!(picked.contains("ผลตรวจ") && picked.contains("The last paragraph"));
+        let copied = frame(vec![Event::Copy]).0.expect("⌘C copied the selection");
+        for part in [
+            "ผลตรวจ",
+            "ล้นกรอบ",
+            "lotto-bet.css:222",
+            "1.",
+            "แถบดูโพย",
+            "แปลภาษา",
+            "ครบแล้ว",
+            "The last paragraph",
+        ] {
+            assert!(copied.contains(part), "{part:?} missing from {copied:?}");
+        }
+        // a plain click leaves only a cursor: nothing to add any more
+        frame(vec![button(start, true)]);
+        frame(vec![button(start, false)]);
+        frame(vec![]);
+        assert_eq!(selected_text(&ctx), None);
     }
 }

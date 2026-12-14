@@ -49,6 +49,7 @@ mod mergecheck;
 mod mermaid;
 mod mission;
 mod nav;
+mod notifications;
 mod palette;
 mod partial;
 mod preview;

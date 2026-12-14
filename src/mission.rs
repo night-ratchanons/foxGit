@@ -39,7 +39,10 @@ pub struct Data<'a> {
 /// What a click asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// The chat's own page (⌘-click on its card, Open full page in the dialog).
     OpenChat(PathBuf, u64),
+    /// The chat in a dialog over the Dashboard (a click on its card).
+    PeekChat(PathBuf, u64),
     Project(PathBuf),
     /// The Inbox board (a tile).
     Inbox,
@@ -711,8 +714,20 @@ fn live_map(ui: &mut egui::Ui, d: &Data<'_>, w: f32, time: f64, out: &mut Vec<Ev
                     );
                 }
                 let r = ui.interact(cr, egui::Id::unique(("mission_chat", w.id)), Sense::click());
-                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    out.push(Event::OpenChat(w.repo.clone(), w.id));
+                let r = r
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!(
+                        "Open here · {}-click: the chat's page",
+                        crate::theme::shortcut("").trim_end_matches('+')
+                    ));
+                if r.clicked() {
+                    // ⌘-click: the whole page, else a dialog over the map
+                    let page = ui.input(|i| i.modifiers.command);
+                    out.push(if page {
+                        Event::OpenChat(w.repo.clone(), w.id)
+                    } else {
+                        Event::PeekChat(w.repo.clone(), w.id)
+                    });
                 }
             }
         }

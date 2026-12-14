@@ -695,6 +695,9 @@ struct Saved {
     /// Notification sounds (Settings → Notifications).
     #[serde(default)]
     sounds: crate::sound::Prefs,
+    /// System notifications (Settings → Notifications).
+    #[serde(default)]
+    notifications: crate::notifications::Prefs,
 }
 
 /// Result of looking for `git` at startup.
@@ -805,6 +808,8 @@ pub struct FoxGitApp {
     skip_version: Option<String>,
     /// Notification sounds: prefs (`Saved::sounds`) + what rings this frame.
     pub(crate) sounds: crate::sound::Sounds,
+    /// System notifications: on, also while in front (`Saved::notifications`).
+    pub(crate) notify_prefs: crate::notifications::Prefs,
     /// The menu bar wolf; closing the window keeps FoxLayers running there (`keep_running`)
     /// unless it's quitting for real (Quit in its menu, an update's restart).
     menubar: crate::menubar::MenuBar,
@@ -877,6 +882,7 @@ impl FoxGitApp {
         crate::theme::install_fonts(&cc.egui_ctx);
         agents::custom::set(saved.custom_agents.clone());
         agents::hooks::start(&cc.egui_ctx); // before the chats get their environment
+        crate::notifications::install(&cc.egui_ctx); // their clicks open chats
         std::thread::spawn(agents::attach::prune_staging);
         let mut app = Self {
             tabs: Vec::new(),
@@ -969,6 +975,7 @@ impl FoxGitApp {
             update_notes: false,
             skip_version: saved.skip_version.clone(),
             sounds: crate::sound::Sounds::new(saved.sounds.clone()),
+            notify_prefs: saved.notifications.clone(),
             menubar: Default::default(),
             keep_running: saved.menu_bar.unwrap_or(true),
             quitting: false,
@@ -1114,11 +1121,13 @@ impl FoxGitApp {
                                 self.update_offer = true;
                                 os_notify(
                                     ctx,
+                                    &self.notify_prefs,
                                     "FoxLayers update",
                                     &format!(
                                         "FoxLayers {} is downloading in the background — keep working",
                                         rel.version()
                                     ),
+                                    None,
                                 );
                             } else {
                                 // the update window: release notes, Install / Skip / Later
@@ -1154,7 +1163,13 @@ impl FoxGitApp {
                 let text = format!(
                     "FoxLayers {v} is ready — it installs when you quit, or click Restart to update"
                 );
-                os_notify(ctx, "FoxLayers update ready", &text);
+                os_notify(
+                    ctx,
+                    &self.notify_prefs,
+                    "FoxLayers update ready",
+                    &text,
+                    None,
+                );
                 self.notify(text, true);
                 self.update_offer = true;
                 // Dev only: FOXGIT_DEMO=updatenow restarts into the update right away.
@@ -1462,13 +1477,13 @@ impl FoxGitApp {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.menubar.hide_window(ctx);
-            if !self.told_menubar {
+            if !self.told_menubar && self.notify_prefs.on {
                 self.told_menubar = true;
                 let working = ws
                     .iter()
                     .filter(|w| w.group == crate::agents::overview::Group::Working)
                     .count();
-                crate::desktop::notify(
+                crate::notifications::send(
                     "FoxLayers is still running",
                     &if working > 0 {
                         format!("{working} agent(s) keep working — the wolf in the menu bar brings the window back or quits")
@@ -1476,6 +1491,7 @@ impl FoxGitApp {
                         "In the menu bar — the wolf there brings the window back or quits"
                             .to_string()
                     },
+                    None,
                 );
             }
         }
@@ -1747,8 +1763,10 @@ impl FoxGitApp {
                     .unwrap_or("");
                 os_notify(
                     ctx,
+                    &self.notify_prefs,
                     &format!("{} {}", done.title, if done.ok { "done" } else { "failed" }),
                     if done.ok { "" } else { first },
+                    None,
                 );
             }
             if done.ok {
@@ -4900,7 +4918,7 @@ impl eframe::App for FoxGitApp {
         }
         self.poll_publish();
         for (title, text) in self.usage.poll(&self.agents.profiles) {
-            os_notify(ctx, &title, &text);
+            os_notify(ctx, &self.notify_prefs, &title, &text, None);
             self.notify(text, false);
         }
         // open projects, for the automations' repository picker
@@ -4913,24 +4931,42 @@ impl eframe::App for FoxGitApp {
         // a sound when a chat finishes / starts asking (from the groups, so Steps, Auto-test and
         // terminal chats ring once, when they're really done)
         self.sounds.agents(&self.agents.workspaces());
-        for (text, ok) in agents_notes {
+        for (text, ok, chat) in agents_notes {
             self.usage.refresh(); // a turn ended: read the limits again
                                   // an agent finished or stopped: tell the user even when FoxLayers is in the background
             os_notify(
                 ctx,
+                &self.notify_prefs,
                 if ok {
                     "Agent finished"
                 } else {
                     "Agent needs you"
                 },
                 &text,
+                chat,
             );
             self.notify(text, ok);
         }
         // the agents' own hooks: "needs your input" / finished in its terminal
-        for (title, text) in self.agents.poll_hooks() {
-            os_notify(ctx, &title, &text);
+        for (title, text, chat) in self.agents.poll_hooks() {
+            os_notify(ctx, &self.notify_prefs, &title, &text, Some(chat));
             self.notify(text, true);
+        }
+        // a notification clicked: FoxLayers comes forward, on the chat it was about
+        for c in crate::notifications::take_clicks() {
+            self.menubar.show_window(ctx);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if let crate::notifications::Click::Chat(id) = c {
+                let repo = self
+                    .agents
+                    .workspaces()
+                    .into_iter()
+                    .find(|w| w.id == id)
+                    .map(|w| w.repo);
+                if let Some(repo) = repo {
+                    self.go_chat(&repo, id, ctx);
+                }
+            }
         }
         let acts = self.agents.take_actions();
         if !acts.is_empty() {
@@ -4945,12 +4981,18 @@ impl eframe::App for FoxGitApp {
         self.clickup_logic();
         let tokens = self.github.tokens();
         for text in self.inbox.tick(ctx, &tokens) {
-            os_notify(ctx, "Review requested", &text);
+            os_notify(ctx, &self.notify_prefs, "Review requested", &text, None);
             self.notify(text, true);
             self.sounds.queue(crate::sound::Event::NewWork);
         }
         for (text, ok) in self.hub.take_alerts() {
-            os_notify(ctx, if ok { "CI passed" } else { "CI failed" }, &text);
+            os_notify(
+                ctx,
+                &self.notify_prefs,
+                if ok { "CI passed" } else { "CI failed" },
+                &text,
+                None,
+            );
             self.notify(text, ok);
             self.sounds.queue(crate::sound::Event::Ci);
         }
@@ -5216,6 +5258,7 @@ impl eframe::App for FoxGitApp {
             show_project_tabs: self.show_tabs,
             nav: self.nav.clone(),
             sounds: self.sounds.prefs.clone(),
+            notifications: self.notify_prefs.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
@@ -5294,15 +5337,25 @@ fn update_status_text(stage: &update::Stage, v: &str) -> String {
     }
 }
 
-/// A system notification + dock bounce, only while FoxLayers is not the focused window.
-fn os_notify(ctx: &egui::Context, title: &str, body: &str) {
-    if ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
+/// A system notification (a click opens `chat`) + a Dock bounce — while FoxLayers isn't the
+/// focused window, or also then with Settings → Notifications → Also while FoxLayers is in front.
+fn os_notify(
+    ctx: &egui::Context,
+    prefs: &crate::notifications::Prefs,
+    title: &str,
+    body: &str,
+    chat: Option<u64>,
+) {
+    let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+    if !prefs.on || (focused && !prefs.in_front) {
         return;
     }
-    crate::desktop::notify(title, body);
-    ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-        egui::UserAttentionType::Informational,
-    ));
+    crate::notifications::send(title, body, chat);
+    if !focused {
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+            egui::UserAttentionType::Informational,
+        ));
+    }
 }
 
 /// Open THIRD-PARTY-LICENSES.txt shipped next to the program (or the copy in the source tree).
@@ -5431,6 +5484,8 @@ mod tests {
         assert!(!s.show_project_tabs);
         // sounds: on, with the defaults (CI off)
         assert_eq!(s.sounds, crate::sound::Prefs::default());
+        // system notifications: on, not while FoxLayers is in front
+        assert_eq!(s.notifications, crate::notifications::Prefs::default());
         // the theme: older saves (look < 2) follow the system once — nothing saved yet
         assert_eq!(s.theme_system, None);
         assert!(s.look < super::LOOK);

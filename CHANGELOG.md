@@ -5,6 +5,29 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-14
+
+### New
+- **Select and copy an agent's answer.** Drag across an answer — paragraphs, list items and
+  table cells together — double-click a word or triple-click a line, and ⌘C copies it. **⌘L**
+  puts what you selected into your message as a quote, to ask about it. Esc with text selected
+  only clears the selection (it no longer stops the agent).
+- **Open a chat right on the Dashboard.** Click a chat on the Dashboard and it opens in a window
+  over the map: read it, answer it, Stop / Review / Answer — the map stays behind. Esc or a click
+  beside it closes it, and what you typed stays. **Open full page** (or ⌘-click a chat) goes to
+  its page, and so does anything that needs its Changes, Files, Preview or terminal.
+- **Notifications in FoxLayers' name.** On macOS, notifications now come from FoxLayers itself
+  — they used to go out as Script Editor's, which macOS usually kept quiet. macOS asks once
+  whether FoxLayers may send them, and a click on one opens the chat it's about. Settings →
+  Notifications has a new **System notifications** section: on / off, also while FoxLayers is
+  in front, whether macOS allows them (with the way to System Settings when it doesn't) and
+  **Send a test notification**. The 🔔 in the sidebar links there.
+
+### Changed
+- **Answers are easier to read.** An agent's text wraps at a comfortable width (code, tables and
+  diagrams still take the whole column), `code` in a sentence is a little smaller so it doesn't
+  shout over the words around it, and list numbers sit on their item's line.
+
 ## [0.7.1] - 2026-12-14
 
 ### New

@@ -652,6 +652,17 @@ impl FoxGitApp {
                         self.agents.demo_markdown(id);
                     }
                 }
+                // the Dashboard with the open chat in its dialog (after `agentsfake`)
+                "peek" => {
+                    if let Some(id) = self.tabs[i].agent_chat {
+                        let repo = self.tabs[i].path.clone();
+                        self.go(
+                            crate::nav::model::Place::Home(crate::nav::model::HomeItem::Dashboard),
+                            ctx,
+                        );
+                        self.navui.peek = Some((repo, id));
+                    }
+                }
                 // the open chat's find bar on <query> (after `agentsfake`)
                 "chatfind" => {
                     if let Some(id) = self.tabs[i].agent_chat {

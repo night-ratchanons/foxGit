@@ -40,6 +40,8 @@ pub struct NavUi {
     pub demo_github: bool,
     /// The jump bar's chat search and a discarded chat's transcript (`app/chatsearch.rs`).
     pub chat_search: crate::agents::chatsearch::Search,
+    /// The chat open in the Dashboard's dialog (`app/homepage.rs::peek_ui`).
+    pub peek: Option<(PathBuf, u64)>,
 }
 
 /// Dev only: a chat's state in a demo.

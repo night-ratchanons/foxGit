@@ -5,7 +5,7 @@ FoxLayers is MIT licensed (see LICENSE). It includes the open-source components 
 including libgit2 (GPLv2 with linking exception), the fonts bundled by egui and FoxLayers's own
 fonts (Inter, Noto Sans Thai, JetBrains Mono).
 
-Components (553):
+Components (554):
 
   accesskit 0.25.2                                 MIT OR Apache-2.0
   adler2 2.0.1                                     0BSD OR MIT OR Apache-2.0
@@ -289,6 +289,7 @@ Components (553):
   objc2-uniform-type-identifiers 0.2.2             MIT
   objc2-uniform-type-identifiers 0.3.2             Zlib OR Apache-2.0 OR MIT
   objc2-user-notifications 0.2.2                   MIT
+  objc2-user-notifications 0.3.2                   Zlib OR Apache-2.0 OR MIT
   objc2-web-kit 0.3.2                              Zlib OR Apache-2.0 OR MIT
   once_cell 1.21.4                                 MIT OR Apache-2.0
   option-ext 0.2.0                                 MPL-2.0

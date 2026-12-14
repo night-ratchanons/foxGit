@@ -548,15 +548,19 @@ impl FoxGitApp {
             } else {
                 "Notifications".to_string()
             });
-        let mut inbox = false;
+        let mut act = None;
         egui::Popup::menu(&bell)
             .id(popup_id)
             .align(egui::RectAlign::TOP_START)
             .show(|ui| {
-                inbox = shell::bell_popup(ui, &mut self.shell, reviews);
+                act = shell::bell_popup(ui, &mut self.shell, reviews);
             });
-        if inbox {
-            self.go_tasks(Some(0), &ctx);
+        match act {
+            Some(shell::BellAct::Inbox) => self.go_tasks(Some(0), &ctx),
+            Some(shell::BellAct::Settings) => {
+                self.settings.show(super::settings::Page::Notifications)
+            }
+            None => {}
         }
         let (icon, tip) = if self.dark {
             ("sun", "Light theme")
