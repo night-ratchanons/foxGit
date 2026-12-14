@@ -1,7 +1,8 @@
 //! A small GitHub-flavoured Markdown renderer for PR / issue text: headings, paragraphs, lists,
 //! task lists, quotes, code blocks, tables, rules; **bold**, *italic*, `code`, ~~strike~~,
 //! [links](…) and bare URLs. HTML comments are hidden and other tags are dropped (bots like
-//! CodeRabbit wrap their reports in them).
+//! CodeRabbit wrap their reports in them). ```` ```mermaid ```` blocks are drawn as diagrams
+//! (`mermaid.rs`); `show_hooked` lets a caller add to each code block (▶ Run in agent chats).
 
 use crate::theme::{self, pal};
 use eframe::egui;
@@ -679,6 +680,37 @@ fn code_job(ui: &egui::Ui, code: &str, lang: &str, p: &theme::Palette) -> Layout
     j
 }
 
+/// A fenced code block in a frame (syntax colours by its language); its rect.
+fn code_block(ui: &mut egui::Ui, c: &str, lang: &str, p: &theme::Palette) -> egui::Rect {
+    let job = code_job(ui, c, lang, p);
+    egui::Frame::new()
+        .fill(p.crust)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::ScrollArea::horizontal()
+                .id_salt(c.len() as u64 ^ 0x5eed)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(job).extend());
+                });
+        })
+        .response
+        .rect
+}
+
+/// A code block of the text, just drawn — what [`show_hooked`]'s hook gets.
+pub struct CodeInfo<'a> {
+    /// Its number among the text's code blocks (0, 1, …).
+    pub index: usize,
+    /// The fence's language as written ("" = none).
+    pub lang: &'a str,
+    pub code: &'a str,
+    /// Where it was drawn (its frame — a Mermaid block's diagram card).
+    pub rect: egui::Rect,
+}
+
 /// Render Markdown into the remaining width.
 pub fn show(ui: &mut egui::Ui, text: &str) {
     show_with(ui, text, Style::DEFAULT);
@@ -686,12 +718,25 @@ pub fn show(ui: &mut egui::Ui, text: &str) {
 
 /// Render Markdown with this type size and spacing (`Style::CHAT` in agent chats).
 pub fn show_with(ui: &mut egui::Ui, text: &str, st: Style) {
+    show_hooked(ui, text, st, &mut |_, _| {});
+}
+
+/// [`show_with`], calling `hook` right after each code block is drawn (agent chats put ▶ Run
+/// over shell blocks and their output under them). ```` ```mermaid ```` blocks are drawn as
+/// diagrams (`mermaid::show`); the ones it can't draw show as code with a note.
+pub fn show_hooked(
+    ui: &mut egui::Ui,
+    text: &str,
+    st: Style,
+    hook: &mut dyn FnMut(&mut egui::Ui, &CodeInfo),
+) {
     let p = pal(ui);
     let blocks = parse(text);
     if blocks.is_empty() {
         return;
     }
     let body = st.body;
+    let mut code_n = 0;
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = st.gap;
         for (k, b) in blocks.iter().enumerate() {
@@ -782,20 +827,35 @@ pub fn show_with(ui: &mut egui::Ui, text: &str, st: Style) {
                         });
                 }
                 Block::Code(c, lang) => {
-                    let job = code_job(ui, c, lang, p);
-                    egui::Frame::new()
-                        .fill(p.crust)
-                        .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(6.0)
-                        .inner_margin(egui::Margin::same(8))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            egui::ScrollArea::horizontal()
-                                .id_salt(c.len() as u64 ^ 0x5eed)
-                                .show(ui, |ui| {
-                                    ui.add(egui::Label::new(job).extend());
-                                });
-                        });
+                    let rect = if lang.eq_ignore_ascii_case("mermaid") {
+                        match crate::mermaid::show(ui, c) {
+                            crate::mermaid::Shown::Drawn(r) => r,
+                            crate::mermaid::Shown::Unsupported(kind) => {
+                                let r = code_block(ui, c, lang, p);
+                                let note = if kind.is_empty() {
+                                    "This Mermaid diagram can't be drawn here — shown as text."
+                                        .to_string()
+                                } else {
+                                    format!("Mermaid “{kind}” diagrams aren't drawn here — shown as text.")
+                                };
+                                ui.add_space(-st.gap * 0.6);
+                                ui.label(egui::RichText::new(note).size(11.0).color(p.faint));
+                                r
+                            }
+                        }
+                    } else {
+                        code_block(ui, c, lang, p)
+                    };
+                    hook(
+                        ui,
+                        &CodeInfo {
+                            index: code_n,
+                            lang,
+                            code: c,
+                            rect,
+                        },
+                    );
+                    code_n += 1;
                 }
                 Block::Table(rows) => table(ui, rows),
                 Block::Rule => {

@@ -131,7 +131,13 @@ fn line(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runni
             let r = ui
                 .scope(|ui| {
                     ui.set_max_width(max);
-                    crate::markdown::show_with(ui, &text, crate::markdown::Style::CHAT);
+                    // shell blocks get ▶ Run, their output under them
+                    crate::markdown::show_hooked(
+                        ui,
+                        &text,
+                        crate::markdown::Style::CHAT,
+                        &mut |ui, code| super::coderun::hook(ui, t, lk, i, code),
+                    );
                 })
                 .response;
             if ui.rect_contains_pointer(r.rect.expand(4.0)) {

@@ -635,6 +635,13 @@ impl FoxGitApp {
                         self.agents.demo_markdown(id);
                     }
                 }
+                // Mermaid diagrams / charts and shell blocks with ▶ Run in the open chat (after
+                // `agentsfake`); `flow|seq|charts|run` = only that answer
+                "chatviz" => {
+                    if let Some(id) = self.tabs[i].agent_chat {
+                        self.agents.demo_viz(id, arg);
+                    }
+                }
                 // text in the open chat's message box (after `agentsfake`), cursor at its end
                 "chatinput" => {
                     ctx.all_styles_mut(|s| s.visuals.text_cursor.blink = false);

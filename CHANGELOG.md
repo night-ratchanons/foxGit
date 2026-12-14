@@ -5,6 +5,20 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+### New
+- **Diagrams and charts in answers.** When an agent answers with a ```` ```mermaid ```` block,
+  FoxLayers draws it, right in the chat — no browser, nothing sent anywhere: flowcharts (every
+  direction, the usual node shapes, labelled and dotted / thick links, subgraphs as boxes),
+  sequence diagrams (participants and actors, notes, `loop` / `alt` / `opt` boxes, numbered
+  messages), pie charts and bar / line charts (`xychart-beta`). Wide diagrams scroll sideways;
+  **Source** shows the text and **Copy** copies it. Other diagram types show as text with a
+  note. PR and issue text draws them too.
+- **▶ Run on shell blocks.** A `bash`, `sh`, `zsh`, `shell` or `console` block in an agent's
+  answer has **▶ Run** at its top right: it runs in the chat's folder (prompts and output
+  lines of a `console` block are left out), and its output shows under the block with the exit
+  status and how long it took. **■ Stop** ends it and anything it started; it stops by itself
+  after 10 minutes. **Send to chat** puts the command and its output in the message box.
+
 ## [0.6.6] - 2026-12-14
 
 ### New

@@ -195,3 +195,58 @@ pub(in crate::agents) fn fill(a: &mut Agents, id: u64, which: &str) -> Option<u6
     set_prefs(&ctx, prefs);
     Some(id)
 }
+
+const VIZ_FLOW: &str = "Here's the checkout flow as it is on `main`:\n\n\
+```mermaid\nflowchart TD\n    A([Customer opens cart]) --> B{Signed in?}\n    B -- No --> C[Sign-in page]\n    C --> B\n    B -- Yes --> D[Review cart]\n    subgraph pay [Payment service]\n        D --> E[[Create payment intent]]\n        E --> F{Card OK?}\n    end\n    F -->|declined| G>Show the error]\n    G -.-> D\n    F -->|approved| H[(orders DB)]\n    H ==> I((Done))\n```\n\n\
+And how the services talk to each other:\n\n\
+```mermaid\ngraph LR\n    web[เว็บ · Web app] --> api(API)\n    api --> db[(Postgres)]\n    api -.-> q[[Queue]]\n    q --> worker{{Worker}}\n    worker --> db\n```\n";
+
+const VIZ_SEQ: &str = "The payment round trip, step by step:\n\n\
+```mermaid\nsequenceDiagram\n    autonumber\n    actor U as ลูกค้า\n    participant W as Web app\n    participant A as API\n    participant P as Payment\n    U->>W: Click \"Pay now\"\n    W->>+A: POST /orders\n    A->>P: Create intent\n    alt card approved\n        P-->>A: approved\n        A-->>W: 201 Created\n    else declined\n        P--xA: declined\n        A-->>W: 402 Payment Required\n    end\n    Note over W,A: retries are idempotent\n    loop every 2 s until paid\n        W->>A: GET /orders/42\n    end\n    A->>A: write the audit log\n    W-->>U: Receipt\n```\n";
+
+const VIZ_CHARTS: &str = "Where the test time goes, and this week's latency:\n\n\
+```mermaid\npie showData title Test time by suite (s)\n    \"orders\" : 42.5\n    \"payments\" : 27\n    \"cart\" : 18\n    \"auth\" : 9\n```\n\n\
+```mermaid\nxychart-beta\n    title \"Checkout p95 latency (ms)\"\n    x-axis [Mon, Tue, Wed, Thu, Fri, Sat, Sun]\n    y-axis \"ms\" 0 --> 500\n    bar \"p95\" [320, 290, 410, 380, 260, 180, 200]\n    line \"target\" [300, 300, 300, 300, 300, 300, 300]\n```\n\n\
+A class diagram isn't drawn — it shows as text:\n\n\
+```mermaid\nclassDiagram\n    Order <|-- PaidOrder\n```\n";
+
+const VIZ_RUN: &str = "One test fails on `main` too, so it isn't from this change. Run it yourself:\n\n\
+```bash\ncargo test orders\n```\n\n\
+or just the one that fails:\n\n\
+```console\n$ cargo test orders::totals_add_up -- --nocapture\nrunning 1 test\ntest orders::totals_add_up ... FAILED\n```\n";
+
+const VIZ_OUTPUT: &str = "   Compiling shop v0.1.0 (/tmp/foxgit-demo/Projects/shop-api)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.42s\n     Running unittests src/lib.rs\n\nrunning 4 tests\ntest orders::page_zero_is_the_first_page ... ok\ntest orders::per_page_is_clamped ... ok\ntest orders::list_uses_the_offset ... ok\ntest orders::totals_add_up ... FAILED\n\nfailures:\n\n---- orders::totals_add_up stdout ----\nthread 'orders::totals_add_up' panicked at src/orders.rs:41:9:\nassertion `left == right` failed\n  left: 1249\n right: 1250\n\ntest result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n";
+
+impl Agents {
+    /// Dev only (`FOXGIT_DEMO=agentsfake:chat,chatviz[:flow|seq|charts|run]`): answers with
+    /// Mermaid flowcharts, a sequence diagram, a pie and a bar / line chart, and shell blocks —
+    /// the bash one with a finished run's output under it (made up: nothing runs).
+    pub fn demo_viz(&mut self, id: u64, which: &str) {
+        let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        let all = which.is_empty() || which == "all";
+        let parts = [
+            ("flow", "How does checkout work now?", VIZ_FLOW),
+            ("seq", "What happens when someone pays?", VIZ_SEQ),
+            (
+                "charts",
+                "Any numbers on the tests and latency?",
+                VIZ_CHARTS,
+            ),
+            ("run", "Do the tests pass?", VIZ_RUN),
+        ];
+        for (key, ask, answer) in parts {
+            if !all && which != key {
+                continue;
+            }
+            t.log.push(line(Role::You, ask));
+            t.log.push(line(Role::Agent, answer));
+            if key == "run" {
+                let at = t.log.len() - 1;
+                let run = super::coderun::Run::finished("cargo test orders", VIZ_OUTPUT, 101, 4.1);
+                t.x.wb.runs.insert((at, 0), run);
+            }
+        }
+    }
+}

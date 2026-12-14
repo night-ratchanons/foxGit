@@ -14,6 +14,7 @@
 //! Terminal-mode chats (the agent's own interface in the terminal) show the terminal as their
 //! main area; the inspector still has Changes / Files / Steps / Info.
 
+mod coderun;
 mod composer;
 mod convo;
 mod header;
@@ -91,6 +92,8 @@ pub struct ChatState {
     /// Files the agent's answers name that can be shown (answer's log line → when looked,
     /// the text's length, the files there): looked at again now and then, not every frame.
     pics: HashMap<usize, AnswerPics>,
+    /// ▶ Run on shell code blocks in answers: (answer's log line, block number) → its run.
+    runs: HashMap<(usize, usize), coderun::Run>,
 }
 
 /// When an answer's files were looked at, the text's length then, and the files that are there
