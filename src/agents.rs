@@ -1020,6 +1020,10 @@ pub struct RowInfo {
 
 /// Something the app has to do for a task (needs the job queue, tabs or a confirmation).
 pub enum TaskAction {
+    /// Merged chats to take off the list: (chat, repo, its copy, its branch). Their work is in
+    /// the base already, so no question is asked; the copy and branch go, the chat is kept in
+    /// the history (⌘K finds it).
+    RemoveDone(Vec<(u64, PathBuf, PathBuf, String)>),
     /// `#` in the message box picked a ClickUp task: read it in full, link it to the chat and
     /// send it as the chat's next step.
     AddClickUpTask {
@@ -1790,6 +1794,7 @@ impl Agents {
         let mut start_draft = None;
         let mut edit_draft = None;
         let mut drop_draft = None;
+        let mut clear_done: Option<Vec<u64>> = None;
         let mut workspace = false;
         egui::CentralPanel::default()
             .frame(theme::panel(pal(ui).base, 28, 4))
@@ -1903,6 +1908,18 @@ impl Agents {
                                             ui.horizontal(|ui| {
                                                 ui.label(RichText::new(*name).small().strong().color(p.subtext)).on_hover_text(tips[ci]);
                                                 ui.label(RichText::new(n.to_string()).small().color(p.faint));
+                                                // merged ones: off the list in one go
+                                                if ci == 4 && n > 0 {
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        if ui
+                                                            .small_button("Clear")
+                                                            .on_hover_text("Take the merged chats off the list — their work is merged; ⌘K still finds them")
+                                                            .clicked()
+                                                        {
+                                                            clear_done = Some(cards.iter().map(|t| t.id).collect());
+                                                        }
+                                                    });
+                                                }
                                             });
                                             ui.add_space(4.0);
                                             ui.spacing_mut().item_spacing.y = 8.0;
@@ -1940,6 +1957,9 @@ impl Agents {
         }
         if let Some(id) = drop_draft {
             self.drafts.retain(|d| d.id != id);
+        }
+        if let Some(ids) = clear_done {
+            out.extend(self.remove_done_action(&ids).map(BoardAction::Act));
         }
         out
     }
@@ -2173,6 +2193,29 @@ impl Agents {
             t.envs.extend(workspace::env(&t.repo, &t.worktree, t.id));
             t.run.envs = t.envs.clone();
         }
+    }
+
+    /// The merged chats of a project.
+    pub fn done_ids(&self, repo: &Path) -> Vec<u64> {
+        self.tasks
+            .iter()
+            .filter(|t| t.status == Status::Merged && crate::shell::model::same(&t.repo, repo))
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// Take merged chats off the list (`ids`): only the ones whose copy has nothing left that
+    /// isn't merged — the others stay. None = none to remove.
+    pub fn remove_done_action(&self, ids: &[u64]) -> Option<TaskAction> {
+        let list: Vec<(u64, PathBuf, PathBuf, String)> = self
+            .tasks
+            .iter()
+            .filter(|t| ids.contains(&t.id) && t.status == Status::Merged)
+            .filter(|t| t.runner.is_none())
+            .filter(|t| t.worktree == t.repo || !t.worktree.exists() || t.uncommitted() == 0)
+            .map(|t| (t.id, t.repo.clone(), t.worktree.clone(), t.branch.clone()))
+            .collect();
+        (!list.is_empty()).then_some(TaskAction::RemoveDone(list))
     }
 
     pub fn mark_merged(&mut self, id: u64) {
@@ -3436,6 +3479,8 @@ impl Agents {
             );
             let (setup, envs) = (task.x.setup.take(), task.envs.clone());
             std::thread::spawn(move || {
+                // start from the base as it is on the remote now
+                let (base, _) = refresh_base(&repo, &base);
                 let r = create_worktree(&repo, &wt, &branch, &base).map(|_| {
                     if let Some(s) = setup {
                         let _ = s.apply(&wt, &envs);
@@ -4021,6 +4066,20 @@ fn board_card(ui: &mut egui::Ui, t: &Task, compare: bool, width: f32, out: &mut 
                         // Kanban columns are narrow: the rest goes in a menu
                         let more = ui.small_button("⋯");
                         egui::Popup::menu(&more).show(|ui| {
+                            if t.status == Status::Merged
+                                && ui
+                                    .add_enabled(!running, egui::Button::new("Remove from the list"))
+                                    .on_hover_text("Its work is merged — the copy and branch go; ⌘K still finds the chat")
+                                    .clicked()
+                            {
+                                out.push(BoardAction::Act(TaskAction::RemoveDone(vec![(
+                                    t.id,
+                                    t.repo.clone(),
+                                    t.worktree.clone(),
+                                    t.branch.clone(),
+                                )])));
+                                ui.close();
+                            }
                             if ui
                                 .add_enabled(
                                     can_merge,
@@ -4923,6 +4982,102 @@ fn head_of(repo: &Path) -> (String, Option<String>) {
     (name, h.target().map(|o| o.to_string()))
 }
 
+/// Bring the branch a chat starts from up to date with its remote first, so a chat (and the
+/// pull request it opens) never starts on a stale `develop`: fetch it, then fast-forward the
+/// local branch without checking it out — or, where it's checked out, pull it when that folder
+/// is clean. Returns the ref to start from and a note for the chat. Offline, without an
+/// upstream, or with local commits not pushed: the local branch as it is.
+fn refresh_base(repo: &Path, base: &str) -> (String, Option<String>) {
+    let git = |args: &[&str]| {
+        let out = git::run_git_ext(
+            repo,
+            &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+            None,
+            true,
+        );
+        let text: String = out
+            .text
+            .lines()
+            .filter(|l| !l.starts_with("$ "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        (out.ok, text.trim().to_string())
+    };
+    let keep = || (base.to_string(), None);
+    // a local branch with an upstream ("origin/develop")
+    let (ok, upstream) = git(&[
+        "rev-parse",
+        "--abbrev-ref",
+        "--symbolic-full-name",
+        &format!("{base}@{{upstream}}"),
+    ]);
+    if !ok || upstream.is_empty() || !upstream.contains('/') {
+        return keep();
+    }
+    let (remote, branch) = upstream.split_once('/').unwrap_or(("origin", base));
+    let (fetched, _) = git(&["fetch", "--quiet", remote, branch]);
+    if !fetched {
+        return (
+            base.to_string(),
+            Some(format!(
+                "Couldn't fetch {upstream} (offline?) — started from your local {base}."
+            )),
+        );
+    }
+    let (_, counts) = git(&[
+        "rev-list",
+        "--left-right",
+        "--count",
+        &format!("{base}...{upstream}"),
+    ]);
+    let mut it = counts
+        .split_whitespace()
+        .map(|n| n.parse::<usize>().unwrap_or(0));
+    let (ahead, behind) = (it.next().unwrap_or(0), it.next().unwrap_or(0));
+    if behind == 0 {
+        return keep();
+    }
+    let newer = if behind == 1 {
+        "1 newer commit".to_string()
+    } else {
+        format!("{behind} newer commits")
+    };
+    if ahead > 0 {
+        return (
+            base.to_string(),
+            Some(format!(
+                "Your {base} has commits that aren't on {upstream} (and {upstream} has {newer}) — started from your local {base}."
+            )),
+        );
+    }
+    // not checked out: move the local branch on (fast-forward only)
+    let (moved, _) = git(&["fetch", "--quiet", ".", &format!("{upstream}:{base}")]);
+    if moved {
+        return (
+            base.to_string(),
+            Some(format!("Pulled {base} first — {newer} from {upstream}.")),
+        );
+    }
+    // checked out here: pull it when the folder is clean, else start from the remote's
+    let (_, head) = git(&["rev-parse", "--abbrev-ref", "HEAD"]);
+    let (_, dirty) = git(&["status", "--porcelain", "--untracked-files=no"]);
+    if head == base && dirty.is_empty() {
+        let (pulled, _) = git(&["merge", "--ff-only", "--quiet", &upstream]);
+        if pulled {
+            return (
+                base.to_string(),
+                Some(format!("Pulled {base} first — {newer} from {upstream}.")),
+            );
+        }
+    }
+    (
+        upstream.clone(),
+        Some(format!(
+            "{base} is checked out with changes — started from {upstream} ({newer} than yours)."
+        )),
+    )
+}
+
 /// `git worktree add -b <branch> <dir> <base>` for an agent's copy of the repository.
 fn create_worktree(repo: &Path, dir: &Path, branch: &str, base: &str) -> Result<(), String> {
     if let Some(parent) = dir.parent() {
@@ -4964,7 +5119,12 @@ fn spawn_run(spec: RunSpec, ctx: egui::Context) -> Runner {
             ctx.request_repaint();
         };
         if spec.create {
-            if let Err(e) = create_worktree(&spec.repo, &spec.worktree, &spec.branch, &spec.base) {
+            // start from the base as it is on the remote now
+            let (base, note) = refresh_base(&spec.repo, &spec.base);
+            if let Some(n) = note {
+                send(&tx, Msg::Ev(Ev::Note(n)));
+            }
+            if let Err(e) = create_worktree(&spec.repo, &spec.worktree, &spec.branch, &base) {
                 send(&tx, Msg::Failed(e));
                 return;
             }
@@ -5666,6 +5826,112 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","ses
             delete_branch: true,
         }
         .run(r);
+    }
+
+    /// A chat starts from its base as it is on the remote: the local branch is moved on
+    /// (not checked out) or pulled (checked out, clean); local commits keep it as it is.
+    #[test]
+    fn the_base_is_pulled_before_a_chat_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "T")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "T")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let remote = dir.path().join("remote.git");
+        let me = dir.path().join("me");
+        let other = dir.path().join("other");
+        sh(
+            dir.path(),
+            &[
+                "init",
+                "-q",
+                "--bare",
+                "-b",
+                "main",
+                remote.to_str().unwrap(),
+            ],
+        );
+        sh(
+            dir.path(),
+            &[
+                "clone",
+                "-q",
+                remote.to_str().unwrap(),
+                me.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(me.join("a.txt"), "a\n").unwrap();
+        sh(&me, &["add", "."]);
+        sh(&me, &["commit", "-q", "-m", "first"]);
+        sh(&me, &["push", "-q", "origin", "main"]);
+        sh(&me, &["branch", "develop"]);
+        sh(&me, &["push", "-q", "-u", "origin", "develop"]);
+        // someone else moves develop and main on
+        sh(
+            dir.path(),
+            &[
+                "clone",
+                "-q",
+                remote.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
+        sh(&other, &["checkout", "-q", "develop"]);
+        std::fs::write(other.join("b.txt"), "b\n").unwrap();
+        sh(&other, &["add", "."]);
+        sh(&other, &["commit", "-q", "-m", "new on develop"]);
+        sh(&other, &["push", "-q", "origin", "develop"]);
+        sh(&other, &["checkout", "-q", "main"]);
+        std::fs::write(other.join("c.txt"), "c\n").unwrap();
+        sh(&other, &["add", "."]);
+        sh(&other, &["commit", "-q", "-m", "new on main"]);
+        sh(&other, &["push", "-q", "origin", "main"]);
+        let theirs = |b: &str| sh(&other, &["rev-parse", b]);
+        // develop isn't checked out here: moved on in place
+        let (base, note) = refresh_base(&me, "develop");
+        assert_eq!(base, "develop");
+        assert!(note
+            .unwrap()
+            .starts_with("Pulled develop first — 1 newer commit"));
+        assert_eq!(sh(&me, &["rev-parse", "develop"]), theirs("develop"));
+        // main is checked out and clean: pulled
+        let (base, note) = refresh_base(&me, "main");
+        assert_eq!(base, "main");
+        assert!(note.is_some());
+        assert_eq!(sh(&me, &["rev-parse", "HEAD"]), theirs("main"));
+        // up to date: nothing to say
+        assert_eq!(refresh_base(&me, "main"), ("main".to_string(), None));
+        // a branch without an upstream: as it is
+        sh(&me, &["branch", "local-only"]);
+        assert_eq!(
+            refresh_base(&me, "local-only"),
+            ("local-only".to_string(), None)
+        );
+        // local commits not pushed: kept, with a note
+        std::fs::write(other.join("d.txt"), "d\n").unwrap();
+        sh(&other, &["add", "."]);
+        sh(&other, &["commit", "-q", "-m", "more"]);
+        sh(&other, &["push", "-q", "origin", "main"]);
+        std::fs::write(me.join("e.txt"), "e\n").unwrap();
+        sh(&me, &["add", "."]);
+        sh(&me, &["commit", "-q", "-m", "mine"]);
+        let (base, note) = refresh_base(&me, "main");
+        assert_eq!(base, "main");
+        assert!(note.unwrap().contains("aren't on origin/main"));
     }
 
     /// Claude Code as FoxLayers' host sees it (host.rs): a permission prompt answered from the

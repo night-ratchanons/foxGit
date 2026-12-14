@@ -256,6 +256,29 @@ impl Agents {
         }
     }
 
+    /// What each working chat is doing right now, for the Dashboard's live map.
+    pub fn pulses(&self) -> std::collections::HashMap<u64, crate::mission::Pulse> {
+        self.tasks
+            .iter()
+            .filter(|t| t.runner.is_some())
+            .map(|t| {
+                let l = super::workbench::model::live(&t.log);
+                let doing = if l.target.is_empty() {
+                    l.verb.to_string()
+                } else {
+                    format!("{} {}", l.verb, first_line(&l.target, 60))
+                };
+                (
+                    t.id,
+                    crate::mission::Pulse {
+                        doing,
+                        since_act: t.x.wb.last_act.map(|i| i.elapsed().as_secs_f32()),
+                    },
+                )
+            })
+            .collect()
+    }
+
     /// Chats working right in a project's folder now (project, title).
     pub fn here_working(&self) -> Vec<(PathBuf, String)> {
         self.tasks

@@ -1196,6 +1196,7 @@ impl FoxGitApp {
             "board" => self.go(Place::Home(HomeItem::Board), ctx),
             "new" => self.go(Place::Project(i, Item::NewChat), ctx),
             "needs" => self.go(Place::Home(HomeItem::NeedsYou), ctx),
+            "dashboard" => self.go(Place::Home(HomeItem::Dashboard), ctx),
             _ => {
                 if let Some(id) = mine.first() {
                     self.go(Place::Project(i, Item::Chat(*id)), ctx);

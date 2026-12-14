@@ -2112,6 +2112,38 @@ impl FoxGitApp {
                         true,
                     );
                 }
+                agents::TaskAction::RemoveDone(list) => {
+                    let n = list.len();
+                    for (task, repo, worktree, branch) in list {
+                        // a tab showing the copy would point at a deleted folder
+                        if let Some(i) = self.tabs.iter().position(|t| t.path == worktree) {
+                            self.close_tab(i);
+                        }
+                        if worktree != repo && worktree.exists() {
+                            let tab_id = self.tabs.iter().find(|t| t.path == repo).map(|t| t.id);
+                            self.enqueue_then(
+                                tab_id,
+                                repo,
+                                Op::AgentCleanup {
+                                    worktree: worktree.display().to_string(),
+                                    branch,
+                                    delete_branch: true,
+                                },
+                                AfterJob::AgentDiscarded(task),
+                            );
+                        } else {
+                            self.agents.remove(task);
+                        }
+                    }
+                    self.notify(
+                        if n == 1 {
+                            "Merged chat removed — ⌘K still finds it".to_string()
+                        } else {
+                            format!("{n} merged chats removed — ⌘K still finds them")
+                        },
+                        true,
+                    );
+                }
                 agents::TaskAction::AddClickUpTask {
                     task,
                     repo,
@@ -5063,6 +5095,7 @@ impl eframe::App for FoxGitApp {
                     self.go_chat(&repo, id, &ctx);
                 }
             }
+            Place::Home(HomeItem::Dashboard) => self.mission_ui(ui, &ws, &ctx),
             Place::Home(HomeItem::Automations) if !self.tabs.is_empty() => {
                 crate::agents::automations::set_page_open(&ctx, true);
                 let repo = self.tabs[self.active].path.clone();

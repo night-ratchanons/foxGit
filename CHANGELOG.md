@@ -5,6 +5,27 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-14
+
+### New
+- **Dashboard.** The first entry in the sidebar: every chat of every project at a glance, live
+  — working, needs you, ready for review and today's spend, then a map from FoxLayers to each
+  project to its chats: light runs along the line of every agent at work (faster when it just
+  did something), a chat that waits on you breathes in yellow, a ready one is green. Under it,
+  each project's chats as a bar and the agents at work. Click a chat to open it.
+- **Each project's tasks in the sidebar.** The project you're on has a **Tasks** row under Git
+  with how many tasks are open in its ClickUp Lists (and how many are new) — one click to its
+  tasks.
+- **Clear merged chats.** The board's Done column has **Clear**, a merged card's ⋯ has **Remove
+  from the list**, and the sidebar's "2 merged chats" row shows Clear on hover. Their work is
+  merged already, so nothing is asked; ⌘K still finds them. A chat with changes that aren't
+  merged stays.
+- **Chats start from the latest base.** Before a chat makes its copy, FoxLayers pulls the branch
+  it starts from (`develop` …) — moving it on without checking it out, or pulling it where it's
+  checked out and clean — so a chat and the pull request it opens never start on a stale branch.
+  The chat says what it did ("Pulled develop first — 3 newer commits"); offline or with local
+  commits not pushed, it starts from your branch as it is.
+
 ## [0.7.0] - 2026-12-14
 
 ### New

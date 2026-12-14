@@ -47,6 +47,7 @@ mod markdown;
 mod menubar;
 mod mergecheck;
 mod mermaid;
+mod mission;
 mod nav;
 mod palette;
 mod partial;

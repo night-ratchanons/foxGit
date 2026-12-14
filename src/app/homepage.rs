@@ -169,6 +169,46 @@ impl FoxGitApp {
         self.apply_home_events(events, &ctx);
     }
 
+    /// The Dashboard (`mission.rs`): every chat of every project, live.
+    pub(super) fn mission_ui(&mut self, ui: &mut egui::Ui, ws: &[Ws], ctx: &egui::Context) {
+        let looks = self.project_looks();
+        let pulses = self.agents.pulses();
+        let (today_cost, today_messages) = self.usage.snap.iter().fold((0.0, 0), |(c, m), s| {
+            (c + s.today.cost, m + s.today.messages)
+        });
+        let events = crate::mission::page(
+            ui,
+            &crate::mission::Data {
+                ws,
+                looks: &looks,
+                pulses: &pulses,
+                today_cost,
+                today_messages,
+            },
+        );
+        for e in events {
+            match e {
+                crate::mission::Event::OpenChat(repo, id) => self.go_chat(&repo, id, ctx),
+                crate::mission::Event::Project(repo) => {
+                    if let Some(i) = self.tab_of(&repo) {
+                        self.go(
+                            crate::nav::model::Place::Project(i, crate::nav::model::Item::Board),
+                            ctx,
+                        );
+                    }
+                }
+                crate::mission::Event::Inbox => self.go(
+                    crate::nav::model::Place::Home(crate::nav::model::HomeItem::Board),
+                    ctx,
+                ),
+                crate::mission::Event::NewChat => {
+                    let repo = self.tabs.get(self.active).map(|t| t.path.clone());
+                    self.new_workspace(repo);
+                }
+            }
+        }
+    }
+
     /// Project cards: the open ones (current first), then pinned / recent ones.
     fn home_cards(&mut self, ws: &[Ws]) -> Vec<Card> {
         let now = chrono::Utc::now().timestamp();

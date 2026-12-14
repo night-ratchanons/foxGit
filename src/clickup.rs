@@ -1366,6 +1366,8 @@ struct Preparing {
 enum Msg {
     Connected(String, Result<(User, Vec<Team>), String>),
     Tasks(Query, Result<Vec<Task>, String>),
+    /// A project's open tasks, counted for the sidebar (`project_count`).
+    Count(PathBuf, Result<Vec<Task>, String>),
     Detail(String, Result<Box<Detail>, String>),
     Statuses(String, Result<Vec<Status>, String>),
     Spaces(String, Result<Vec<Space>, String>),
@@ -1607,6 +1609,9 @@ pub struct ClickUp {
     #[cfg(debug_assertions)]
     demo_scroll: bool,
     copied: Option<Instant>,
+    /// Open tasks per project for the sidebar's Tasks row: when read, how many (None = being
+    /// read the first time).
+    counts: HashMap<PathBuf, (Instant, Option<usize>)>,
 }
 
 impl Default for ClickUp {
@@ -1650,6 +1655,7 @@ impl Default for ClickUp {
             #[cfg(debug_assertions)]
             demo_scroll: false,
             copied: None,
+            counts: HashMap::new(),
         }
     }
 }
@@ -1972,6 +1978,11 @@ impl ClickUp {
                         self.refresh_known();
                     }
                 }
+                Msg::Count(repo, r) => {
+                    let n = r.ok().map(|all| self.open_in(&repo, &all));
+                    let keep = self.counts.get(&repo).and_then(|c| c.1);
+                    self.counts.insert(repo, (Instant::now(), n.or(keep)));
+                }
                 Msg::Detail(id, r) => {
                     self.details.insert(id, load(r.map(|d| *d)));
                 }
@@ -2147,6 +2158,60 @@ impl ClickUp {
     /// The unseen alert of a task.
     pub fn alert_of(&self, task: &str) -> Option<&watch::Alert> {
         self.cfg.watch.alert_of(task)
+    }
+
+    /// Open tasks of `all` that belong to `repo`'s Lists (or to no project yet).
+    fn open_in(&self, repo: &std::path::Path, all: &[Task]) -> usize {
+        all.iter()
+            .filter(|t| t.parent.is_none() && !t.status.finished())
+            .filter(|t| self.cfg.scope(&t.list.id, &t.space, repo) == Scope::Here)
+            .count()
+    }
+
+    /// Open tasks of a project's Lists for the sidebar's Tasks row — with the project's own
+    /// filter (yours only when its page says so); read on a thread, again every 5 minutes while
+    /// asked. None = not connected, no List linked to the project, or still reading.
+    pub fn project_count(&mut self, repo: &std::path::Path) -> Option<usize> {
+        if !self.connected() {
+            return None;
+        }
+        let key = repo.to_path_buf();
+        let fresh = self
+            .counts
+            .get(&key)
+            .is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(300));
+        if !fresh && !self.demo {
+            let f = self
+                .cfg
+                .filter_for(&Self::page_key(Some(repo)))
+                .cloned()
+                .unwrap_or_else(|| self.cfg.default_filter(repo));
+            // nothing linked: no count (a whole workspace read is too much for a number)
+            if f.space.is_none() && f.list.is_none() {
+                return None;
+            }
+            if let (Some(team), Some(token)) = (self.team(), self.token.clone()) {
+                let me = self.me.done().map(|u| u.id);
+                let q = Query {
+                    team: team.id,
+                    assignee: if f.mine { me } else { None },
+                    space: f.space.clone(),
+                    list: f.list.clone(),
+                    lists: Vec::new(),
+                    include_closed: false,
+                };
+                let keep = self.counts.get(&key).and_then(|c| c.1);
+                self.counts.insert(key.clone(), (Instant::now(), keep));
+                let repo2 = key.clone();
+                self.spawn(move || Msg::Count(repo2, load_tasks(&token, &q)));
+            }
+        }
+        if self.demo {
+            if let Some((_, _, Load::Done(all))) = &self.tasks {
+                return Some(self.open_in(repo, all));
+            }
+        }
+        self.counts.get(&key).and_then(|c| c.1)
     }
 
     /// The task was opened / ticked: its alert is seen.

@@ -77,6 +77,8 @@ pub enum HomeItem {
     GitHubInbox,
     Automations,
     Board,
+    /// Mission control: every chat of every project, live (`mission.rs`).
+    Dashboard,
 }
 
 impl HomeItem {

@@ -30,6 +30,8 @@ enum ShellEv {
     Rename(usize, u64),
     Hide(u64),
     Discard(u64),
+    /// Take a project's merged chats off the list.
+    ClearDone(PathBuf),
     /// A project dragged to another place in the list.
     Move {
         from: usize,
@@ -83,8 +85,26 @@ impl FoxGitApp {
         egui::Popup::menu(&brand).show(|ui| self.repo_menu(ui, actions));
         ui.add_space(6.0);
 
-        // Search · Inbox · Tasks · Automations
+        // Dashboard · Search · Inbox · Tasks · Automations
         let c = model::counts(ws);
+        let working = c.working.to_string();
+        let r = nav::item(
+            ui,
+            "gauge",
+            "Dashboard",
+            if c.working > 0 {
+                Right::Pill(&working, p.accent_hover)
+            } else {
+                Right::None
+            },
+            place == Place::Home(HomeItem::Dashboard),
+            0.0,
+        );
+        if r.on_hover_text("Every chat of every project at a glance — live")
+            .clicked()
+        {
+            ev.push(ShellEv::Go(Place::Home(HomeItem::Dashboard)));
+        }
         let key = shell::jump_shortcut();
         if nav::item(ui, "search", "Search", Right::Faint(&key), false, 0.0)
             .on_hover_text("Chats, files, tasks, commands")
@@ -282,16 +302,28 @@ impl FoxGitApp {
                 })
                 .collect();
             mine.sort_by_key(|w| chat_rank(w));
-            let done = ws
+            let merged = ws
+                .iter()
+                .filter(|w| model::same(&w.repo, &path) && w.group == ChatGroup::Done)
+                .count();
+            let hidden = ws
                 .iter()
                 .filter(|w| {
                     model::same(&w.repo, &path)
-                        && (w.group == ChatGroup::Done || self.nav.is_hidden(w.id))
+                        && w.group != ChatGroup::Done
+                        && self.nav.is_hidden(w.id)
                 })
                 .count();
             let item = shown.filter(|(a, _)| *a == i).map(|(_, it)| it);
             let active = item.is_some();
-            let fresh = self.clickup.alert_count(Some(&path)) > 0;
+            let fresh_n = self.clickup.alert_count(Some(&path));
+            let fresh = fresh_n > 0;
+            // its open ClickUp tasks (read now and then, only for the project shown)
+            let task_n = if shown.is_some_and(|(a, _)| a == i) {
+                self.clickup.project_count(&path)
+            } else {
+                None
+            };
             let running = self.tabs[i].run.sessions().iter().any(|s| s.alive);
             let t = &self.tabs[i];
             let changes = t.status.staged.len() + t.status.unstaged.len();
@@ -358,6 +390,31 @@ impl FoxGitApp {
                     if r.clicked() {
                         ev.push(ShellEv::Main(path.clone()));
                     }
+                    // its tasks (ClickUp's Lists linked to it, GitHub issues, Linear)
+                    let new_t = format!("{fresh_n} new");
+                    let open_t = task_n.map(|n| n.to_string()).unwrap_or_default();
+                    let r = nav::tree_row(
+                        ui,
+                        Lead::Icon("tasks"),
+                        "Tasks",
+                        if fresh_n > 0 {
+                            Right::Color(&new_t, p.orange)
+                        } else if task_n.is_some() {
+                            Right::Faint(&open_t)
+                        } else {
+                            Right::None
+                        },
+                        item == Some(Item::Tasks),
+                    )
+                    .on_hover_text(match task_n {
+                        Some(n) => format!(
+                            "This project's tasks — {n} open in its ClickUp Lists. Tick them and hand them to a chat"
+                        ),
+                        None => "This project's tasks — ClickUp, GitHub issues, Linear".into(),
+                    });
+                    if r.clicked() {
+                        ev.push(ShellEv::Go(Place::Project(i, Item::Tasks)));
+                    }
                 }
                 let rows: Vec<&&Ws> = if active {
                     mine.iter().collect()
@@ -391,14 +448,37 @@ impl FoxGitApp {
                     r.context_menu(|ui| chat_menu(ui, i, id, ev));
                 }
                 if active {
-                    if done > 0 {
-                        let label = if done == 1 {
-                            "1 merged or hidden chat".to_string()
-                        } else {
-                            format!("{done} merged or hidden chats")
+                    if merged + hidden > 0 {
+                        let plural = |n: usize, w: &str| {
+                            if n == 1 {
+                                format!("1 {w} chat")
+                            } else {
+                                format!("{n} {w} chats")
+                            }
+                        };
+                        let label = match (merged, hidden) {
+                            (m, 0) => plural(m, "merged"),
+                            (0, h) => plural(h, "hidden"),
+                            (m, h) => format!("{m} merged · {h} hidden"),
                         };
                         let on = item == Some(Item::Board);
-                        if nav::tree_row(ui, Lead::Icon("board"), &label, Right::None, on)
+                        let r = nav::tree_row(ui, Lead::Icon("board"), &label, Right::None, on);
+                        // merged ones: a Clear button on hover
+                        let clear = merged > 0
+                            && ui.rect_contains_pointer(r.rect)
+                            && ui
+                                .put(
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(r.rect.right() - 56.0, r.rect.center().y - 10.0),
+                                        egui::vec2(48.0, 20.0),
+                                    ),
+                                    egui::Button::new(egui::RichText::new("Clear").small()),
+                                )
+                                .on_hover_text("Take the merged chats off the list — their work is merged; ⌘K still finds them")
+                                .clicked();
+                        if clear {
+                            ev.push(ShellEv::ClearDone(path.clone()));
+                        } else if r
                             .on_hover_text("Every chat of this project, as a board")
                             .clicked()
                         {
@@ -619,6 +699,7 @@ impl FoxGitApp {
                         }
                         HomeItem::Automations => ("timer", "Automations"),
                         HomeItem::Overview => ("home", "Overview"),
+                        HomeItem::Dashboard => ("gauge", "Dashboard"),
                     };
                     nav::tab(
                         ui,
@@ -921,6 +1002,17 @@ impl FoxGitApp {
                     "Chat hidden from the sidebar — it's still on the board and in Inbox".into(),
                     true,
                 );
+            }
+            ShellEv::ClearDone(repo) => {
+                let ids = self.agents.done_ids(&repo);
+                match self.agents.remove_done_action(&ids) {
+                    Some(a) => self.apply_agent_actions(vec![a]),
+                    None => self.notify(
+                        "Nothing to clear — merged chats with changes that aren't merged stay"
+                            .into(),
+                        false,
+                    ),
+                }
             }
             ShellEv::Discard(id) => {
                 if let Some(a) = self
