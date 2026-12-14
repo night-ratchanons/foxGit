@@ -6,6 +6,32 @@ into the GitHub Release notes.
 ## [Unreleased]
 
 ### New
+- **Answer Claude Code right in the chat.** When it wants to run a command or edit a file that
+  needs your OK, a card shows what it wants — **Allow**, **Always allow** `Bash(npm install:*)`
+  (for the rest of the chat) or **Deny…** with a note about what to do instead (keys 1 · 2 · 3).
+  When it asks you a question, the options are buttons, with Other… to type your own. The chat
+  waits on you meanwhile: it's in *Needs you*, with the sound and the menu bar wolf. (It used to
+  get a "needs approval" error and carry on without.)
+- **Talk to it while it works.** A message sent while Claude Code is working goes straight in —
+  it reads it at its next step, in the same turn — instead of waiting in a queue. **Stop** (Esc)
+  now ends the turn cleanly instead of killing the agent.
+- **See how full its context is.** A ring next to the model under the message box shows how much
+  of the model's context window the conversation takes (yellow from 60 %, red from 85 %); a
+  click has **Compact now** (`/compact`) and **What fills it** (`/context`). The model menu has
+  **Effort** — low … max for Claude Code, low / medium / high for Codex.
+- **Carries on after a usage limit.** A chat that stops because the plan's limit was hit waits
+  with a card — "carries on by itself at 16:45" — and sends again when it lifts (the message it
+  was on, or "carry on" if it had started); Carry on now / Don't.
+- **Side questions (`/btw`).** `/btw why a token bucket?` asks the agent without it going into
+  the conversation: the answer shows in a Side chat panel over the message box, with its own box
+  for follow-ups and Add to message. Claude Code answers from a fork of the chat, so it knows
+  everything the chat knows; nothing it does there changes files.
+- **Add to chat (⌘L).** Lines picked in the Changes tab go into your message with ⌘L (or Add to
+  chat); **Quote…** on an answer and *Add terminal text to chat…* in the terminal's ⋯ open the
+  text to select the part you mean.
+- **A suggested next message.** After a turn, the empty message box suggests what you'd likely
+  say next ("Yes, go ahead", or a better guess from Claude Haiku — a tiny call); **Tab** takes it.
+  Off in ⚙ Options.
 - **Mark up a picture before you send it.** A pasted, dropped or 📷 screenshot in the chat's
   message box has a **✏** on its chip (or click its picture): the picture opens big with a Pen,
   a Box, an Arrow and numbered **Pins**, five colours, three widths, Undo / Redo (⌘Z / ⇧⌘Z) and
