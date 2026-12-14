@@ -15,6 +15,7 @@
 //! main area; the inspector still has Changes / Files / Steps / Info.
 
 mod asks;
+mod coderun;
 mod composer;
 mod convo;
 pub mod find;
@@ -104,6 +105,8 @@ pub struct ChatState {
     pub quote: Option<quote::Quote>,
     /// The find bar (⌘F, `find.rs`).
     pub find: find::FindState,
+    /// ▶ Run on shell code blocks in answers: (answer's log line, block number) → its run.
+    runs: HashMap<(usize, usize), coderun::Run>,
 }
 
 /// When an answer's files were looked at, the text's length then, and the files that are there
