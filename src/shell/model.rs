@@ -250,10 +250,31 @@ pub fn ago(ts: i64, now: i64) -> String {
     }
 }
 
+/// How long ago, to the second while it's recent — "45s ago", "3m 12s ago", "2h 5m ago",
+/// "3d ago": how long a chat has waited on you or been done (the Dashboard, the floating wolf).
+pub fn ago_exact(ts: i64, now: i64) -> String {
+    let d = (now - ts).max(0);
+    match d {
+        0..=59 => format!("{d}s ago"),
+        60..=3599 => format!("{}m {}s ago", d / 60, d % 60),
+        3600..=86_399 => format!("{}h {}m ago", d / 3600, d / 60 % 60),
+        _ => format!("{}d ago", d / 86_400),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agents::AgentKind;
+
+    #[test]
+    fn how_long_ago_to_the_second() {
+        assert_eq!(ago_exact(100, 145), "45s ago");
+        assert_eq!(ago_exact(0, 192), "3m 12s ago");
+        assert_eq!(ago_exact(0, 7_500), "2h 5m ago");
+        assert_eq!(ago_exact(0, 3 * 86_400 + 5), "3d ago");
+        assert_eq!(ago_exact(50, 10), "0s ago");
+    }
 
     fn ws(id: u64, repo: &str, group: Group) -> Ws {
         Ws {
@@ -276,6 +297,7 @@ mod tests {
             queued: 0,
             can_merge: false,
             bg: 0,
+            since: None,
         }
     }
 

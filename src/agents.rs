@@ -916,6 +916,10 @@ struct Extra {
     suggest: suggest::Suggest,
     /// What it runs in the background this run (`background.rs`; never saved).
     bg: background::Background,
+    /// When its last turn ended (Unix seconds; saved) — "done 3m 12s ago" on the Dashboard.
+    ended_at: Option<i64>,
+    /// When it last asked something mid-turn (a permission, a question; not saved).
+    asked_at: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -1010,6 +1014,9 @@ pub struct SavedTask {
     /// Carry on by itself after a usage limit (`Extra::resume_at`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resume_at: Option<(i64, String)>,
+    /// When its last turn ended (`Extra::ended_at`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended_at: Option<i64>,
 }
 
 /// One row of the sidebar's AGENTS section.
@@ -1351,6 +1358,7 @@ impl Agents {
                         context: t.context,
                         effort: t.effort,
                         resume_at: t.resume_at,
+                        ended_at: t.ended_at,
                         ..Default::default()
                     },
                 };
@@ -1431,6 +1439,7 @@ impl Agents {
                 context: t.x.context,
                 effort: t.x.effort.clone(),
                 resume_at: t.x.resume_at.clone(),
+                ended_at: t.x.ended_at,
             })
             .collect()
     }
@@ -1474,6 +1483,7 @@ impl Agents {
 
     /// Show a chat's Preview tab, on `url` when given (the menu bar's / a demo's request).
     /// `url` may be a file of the chat's copy (`site/index.html`): shown live.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub fn show_preview(&mut self, id: u64, url: Option<String>) {
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
             t.pane = Pane::Preview;
@@ -1497,6 +1507,7 @@ impl Agents {
     }
 
     /// Show a chat's PR & CI tab.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub fn show_pr(&mut self, id: u64) {
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
             t.pane = Pane::Pr;
@@ -3719,6 +3730,7 @@ impl Agents {
                 }
                 // the run is over: what it left running in the background stopped with it
                 t.x.bg.run_ended(Instant::now());
+                t.x.ended_at = Some(chrono::Utc::now().timestamp());
                 // the turn's summary card (files, time, cost; Auto-test adds its result)
                 t.turn_ends(ok);
                 // messages typed meanwhile go next — not into an agent that isn't signed in:
@@ -3806,6 +3818,34 @@ impl Agents {
     /// (`workbench.rs`).
     pub fn task_view(&mut self, ui: &mut egui::Ui, id: u64) -> Vec<TaskAction> {
         workbench::task_view(self, ui, id, false).0
+    }
+
+    /// Allow what a chat asks to do (its first permission ask — not a question) from outside
+    /// its page (the floating wolf's panel). False = nothing to allow.
+    pub fn quick_allow(&mut self, id: u64) -> bool {
+        let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) else {
+            return false;
+        };
+        let Some(ask) =
+            t.x.asks
+                .iter()
+                .find(|a| !a.is_question())
+                .map(|a| a.id.clone())
+        else {
+            return false;
+        };
+        t.answer(&ask, host::Reply::Allow(None));
+        true
+    }
+
+    /// Stop a chat's turn from outside its page (the floating wolf's panel).
+    pub fn quick_stop(&mut self, id: u64) {
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            if t.runner.is_some() {
+                t.stop();
+                t.queue.clear();
+            }
+        }
     }
 
     /// The same chat in the Dashboard's dialog: no inspector, no terminal. The flag = something
@@ -4247,6 +4287,7 @@ impl Task {
                     }
                 }
                 self.x.asks.push(a);
+                self.x.asked_at = Some(chrono::Utc::now().timestamp());
             }
             Ev::Taken => {}
             Ev::Bg(b) => {
@@ -4397,6 +4438,9 @@ impl Task {
     /// A message typed while the agent works goes straight in (Claude Code reads it at its next
     /// step). False = this kind of run can't take it: queue it.
     fn steer(&mut self, msg: &str) -> bool {
+        // pictures it mentions go into the copy first, as for a message that starts a run
+        // (`spawn_run`) — a screenshot sent while it worked used to never reach it
+        attach::prepare(&self.worktree, msg, &[]);
         let ok = self
             .runner
             .as_ref()

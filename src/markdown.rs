@@ -343,13 +343,13 @@ impl Style {
         line: 1.35,
         measure: 0.0,
     };
-    /// An agent's answer in a chat: bigger and airier, for reading at length (≈ 48 em a line,
-    /// like the usual chat apps).
+    /// An agent's answer in a chat: a little bigger and airier, for reading at length (≈ 48 em
+    /// a line, like the usual chat apps).
     pub const CHAT: Style = Style {
-        body: 15.0,
-        gap: 11.0,
+        body: 14.0,
+        gap: 10.0,
         line: 1.55,
-        measure: 720.0,
+        measure: 680.0,
     };
 }
 
@@ -524,9 +524,14 @@ fn inline_job(
             Span::Code(t) => (
                 t,
                 TextFormat {
-                    // a monospace's letters run big: ~88 % of the text keeps it from
+                    // a monospace's letters run big: ~86 % of the text keeps it from
                     // shouting over the words around it (GitHub uses 85 %)
-                    font_id: FontId::monospace(size * 0.88),
+                    font_id: FontId::monospace(size * 0.86),
+                    // its background only as tall as its own letters, centred on the line —
+                    // with the paragraph's line height it filled the whole line and touched
+                    // the code on the lines above and below
+                    line_height: None,
+                    valign: egui::Align::Center,
                     background: theme::alpha(p.text, 0.10),
                     coords: Default::default(),
                     ..base.clone()
@@ -625,7 +630,7 @@ fn table(ui: &mut egui::Ui, rows: &[Vec<String>]) {
     if cols == 0 {
         return;
     }
-    let size = 13.0;
+    let size = 12.5;
     let mut natural = vec![0.0f32; cols];
     let mut min = vec![24.0f32; cols];
     for (r, row) in rows.iter().enumerate() {

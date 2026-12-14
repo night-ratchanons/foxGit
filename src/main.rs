@@ -26,6 +26,7 @@ mod diffview;
 mod editor;
 mod filehist;
 mod filetree;
+mod floating;
 mod git;
 mod gitflow;
 mod github;
@@ -124,6 +125,11 @@ fn main() -> eframe::Result {
         .with_app_id(APP_NAME)
         .with_inner_size([1320.0, 820.0])
         .with_min_inner_size([800.0, 500.0]);
+    // macOS: the GL surfaces can be transparent (the floating wolf's round window,
+    // `app/floating.rs`); the main window itself is covered by its panels
+    if cfg!(target_os = "macos") {
+        viewport = viewport.with_transparent(true);
+    }
     // Window / Dock / taskbar icon (eframe also sets the Dock icon on macOS).
     if let Ok(icon) =
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/foxlayers-512.png"))

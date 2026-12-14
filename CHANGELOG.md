@@ -5,6 +5,35 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-15
+
+### New
+- **The floating wolf (macOS).** While you're in another app, FoxLayers sits at the bottom right
+  of your screen: the wolf on a green disc in a ring of light — light runs round it while an
+  agent works, it glows yellow when a chat needs you, steady green when work is ready, with a
+  count on it. Drag it anywhere (it remembers where); it shows on every Space and over full-screen
+  apps, and stays out of screen sharing.
+- **Hover or click it** for every project and its chats, each with a status dot: what it's doing,
+  or how long it has waited on you ("needs you · 3m 12s"). **Allow** what a chat asks right there,
+  **Stop** one that works, or type in **Ask something new…** to start a chat. Your plan's use is
+  at the bottom, with **Quiet 1 h** (no bubbles, notifications or sounds for an hour) and Hide
+  the wolf.
+- **A chat in its own window.** Click a chat in the wolf's panel and it opens in a window of its
+  own — answer it and carry on without opening FoxLayers. Open in FoxLayers goes to its page.
+- **Speech bubbles instead of notifications.** While the wolf is out, "Agent finished" / "needs
+  you" show as a bubble beside it; a click opens the chat.
+- **How long ago, to the second.** The Dashboard's cards say how long a chat has waited on you or
+  been done ("13m 16s ago", yellow when it needs you), so a chat you forgot to answer stands out.
+
+### Changed
+- **Answers read more comfortably.** An agent's text is a size smaller (14 pt), tables too, and
+  `code` in a sentence sits in a small box of its own instead of a band as tall as the line.
+- The menu bar's quick panel has rounded corners.
+
+### Fixed
+- A picture pasted into a message sent while Claude Code was working never reached it (only
+  messages that start a turn copied their pictures into the chat's folder).
+
 ## [0.7.3] - 2026-12-14
 
 ### New

@@ -24,6 +24,7 @@ mod chatsearch;
 mod chrome;
 mod commands;
 mod dashboard;
+mod floating;
 mod homepage;
 mod newchat;
 mod popover;
@@ -698,6 +699,9 @@ struct Saved {
     /// System notifications (Settings → Notifications).
     #[serde(default)]
     notifications: crate::notifications::Prefs,
+    /// The floating wolf: on / off, where it was left (`app/floating.rs`).
+    #[serde(default)]
+    floating: floating::FloatSaved,
 }
 
 /// Result of looking for `git` at startup.
@@ -810,6 +814,8 @@ pub struct FoxGitApp {
     pub(crate) sounds: crate::sound::Sounds,
     /// System notifications: on, also while in front (`Saved::notifications`).
     pub(crate) notify_prefs: crate::notifications::Prefs,
+    /// The floating wolf on the screen while FoxLayers isn't in front (`app/floating.rs`).
+    floating: floating::Floating,
     /// The menu bar wolf; closing the window keeps FoxLayers running there (`keep_running`)
     /// unless it's quitting for real (Quit in its menu, an update's restart).
     menubar: crate::menubar::MenuBar,
@@ -976,6 +982,7 @@ impl FoxGitApp {
             skip_version: saved.skip_version.clone(),
             sounds: crate::sound::Sounds::new(saved.sounds.clone()),
             notify_prefs: saved.notifications.clone(),
+            floating: floating::Floating::new(saved.floating.clone()),
             menubar: Default::default(),
             keep_running: saved.menu_bar.unwrap_or(true),
             quitting: false,
@@ -1122,6 +1129,7 @@ impl FoxGitApp {
                                 os_notify(
                                     ctx,
                                     &self.notify_prefs,
+                &mut self.floating,
                                     "FoxLayers update",
                                     &format!(
                                         "FoxLayers {} is downloading in the background — keep working",
@@ -1166,6 +1174,7 @@ impl FoxGitApp {
                 os_notify(
                     ctx,
                     &self.notify_prefs,
+                    &mut self.floating,
                     "FoxLayers update ready",
                     &text,
                     None,
@@ -1764,6 +1773,7 @@ impl FoxGitApp {
                 os_notify(
                     ctx,
                     &self.notify_prefs,
+                    &mut self.floating,
                     &format!("{} {}", done.title, if done.ok { "done" } else { "failed" }),
                     if done.ok { "" } else { first },
                     None,
@@ -4918,7 +4928,14 @@ impl eframe::App for FoxGitApp {
         }
         self.poll_publish();
         for (title, text) in self.usage.poll(&self.agents.profiles) {
-            os_notify(ctx, &self.notify_prefs, &title, &text, None);
+            os_notify(
+                ctx,
+                &self.notify_prefs,
+                &mut self.floating,
+                &title,
+                &text,
+                None,
+            );
             self.notify(text, false);
         }
         // open projects, for the automations' repository picker
@@ -4937,6 +4954,7 @@ impl eframe::App for FoxGitApp {
             os_notify(
                 ctx,
                 &self.notify_prefs,
+                &mut self.floating,
                 if ok {
                     "Agent finished"
                 } else {
@@ -4949,7 +4967,14 @@ impl eframe::App for FoxGitApp {
         }
         // the agents' own hooks: "needs your input" / finished in its terminal
         for (title, text, chat) in self.agents.poll_hooks() {
-            os_notify(ctx, &self.notify_prefs, &title, &text, Some(chat));
+            os_notify(
+                ctx,
+                &self.notify_prefs,
+                &mut self.floating,
+                &title,
+                &text,
+                Some(chat),
+            );
             self.notify(text, true);
         }
         // a notification clicked: FoxLayers comes forward, on the chat it was about
@@ -4981,7 +5006,14 @@ impl eframe::App for FoxGitApp {
         self.clickup_logic();
         let tokens = self.github.tokens();
         for text in self.inbox.tick(ctx, &tokens) {
-            os_notify(ctx, &self.notify_prefs, "Review requested", &text, None);
+            os_notify(
+                ctx,
+                &self.notify_prefs,
+                &mut self.floating,
+                "Review requested",
+                &text,
+                None,
+            );
             self.notify(text, true);
             self.sounds.queue(crate::sound::Event::NewWork);
         }
@@ -4989,6 +5021,7 @@ impl eframe::App for FoxGitApp {
             os_notify(
                 ctx,
                 &self.notify_prefs,
+                &mut self.floating,
                 if ok { "CI passed" } else { "CI failed" },
                 &text,
                 None,
@@ -5000,6 +5033,9 @@ impl eframe::App for FoxGitApp {
             self.sounds.queue(crate::sound::Event::NewWork);
         }
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if self.floating.quiet() {
+            self.sounds.silence();
+        }
         self.sounds.flush(focused);
         if let Some(repo) = self.hub.take_created() {
             if let Some(i) = self.tabs.iter().position(|t| t.path == repo) {
@@ -5050,6 +5086,8 @@ impl eframe::App for FoxGitApp {
         if self.tabs.iter().any(|t| t.is_loading()) {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
+        // the floating wolf (its window runs while the main window is hidden too)
+        self.floating_logic(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -5203,11 +5241,23 @@ impl eframe::App for FoxGitApp {
         self.update_offer_ui(&ctx);
         self.toast_ui(&ctx);
         self.popover_ui(&ctx, &ws);
+        #[cfg(debug_assertions)]
+        self.floating_demo(&ctx);
         // the chats' Preview browsers go where they were drawn (hidden under egui's windows)
         crate::browser::sync(frame, &ctx);
     }
 
     /// A downloaded update installs once FoxLayers has quit.
+    /// macOS: windows clear to transparent (the floating wolf's round window); the main window
+    /// is covered by its panels, the others by their frames.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if cfg!(target_os = "macos") {
+            [0.0; 4]
+        } else {
+            visuals.panel_fill.to_normalized_gamma_f32()
+        }
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if matches!(self.updater.stage, update::Stage::Ready(_)) {
             let _ = self.updater.install_now(false);
@@ -5259,6 +5309,7 @@ impl eframe::App for FoxGitApp {
             nav: self.nav.clone(),
             sounds: self.sounds.prefs.clone(),
             notifications: self.notify_prefs.clone(),
+            floating: self.floating.saved.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
@@ -5342,12 +5393,18 @@ fn update_status_text(stage: &update::Stage, v: &str) -> String {
 fn os_notify(
     ctx: &egui::Context,
     prefs: &crate::notifications::Prefs,
+    float: &mut floating::Floating,
     title: &str,
     body: &str,
     chat: Option<u64>,
 ) {
     let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
     if !prefs.on || (focused && !prefs.in_front) {
+        return;
+    }
+    // the floating wolf shows it as a speech bubble instead
+    if float.note(title, body, chat, ctx.input(|i| i.time)) {
+        ctx.request_repaint();
         return;
     }
     crate::notifications::send(title, body, chat);
@@ -5486,6 +5543,9 @@ mod tests {
         assert_eq!(s.sounds, crate::sound::Prefs::default());
         // system notifications: on, not while FoxLayers is in front
         assert_eq!(s.notifications, crate::notifications::Prefs::default());
+        // the floating wolf: on, at the bottom right
+        assert_eq!(s.floating, super::floating::FloatSaved::default());
+        assert!(s.floating.on && s.floating.pos.is_none());
         // the theme: older saves (look < 2) follow the system once — nothing saved yet
         assert_eq!(s.theme_system, None);
         assert!(s.look < super::LOOK);

@@ -92,7 +92,7 @@ impl Page {
     fn keywords(self) -> &'static str {
         match self {
             Page::General => {
-                "appearance theme dark light tabs project menu bar wolf keep running window close terminal font size editor vscode cursor zed open"
+                "appearance theme dark light tabs project menu bar wolf keep running window close terminal font size editor vscode cursor zed open floating float bubble overlay pet"
             }
             Page::Notifications => {
                 "notifications notification banner system allow permission sound sounds chime alert ding beep volume mute quiet finished needs you new work review ci"
@@ -571,6 +571,19 @@ impl FoxGitApp {
                     "Agents keep working with the window closed; the wolf in the menu bar shows \
                      how they're doing (asleep · running · howling when one needs you · wagging \
                      when work is ready) and brings the window back. Off: closing the window quits.",
+                );
+                ui.end_row();
+                ui.label("Floating wolf");
+                ui.checkbox(
+                    &mut self.floating.saved.on,
+                    "Show FoxLayers on your screen while you're in another app",
+                )
+                .on_hover_text(
+                    "A wolf in a ring of light at the edge of your screen: light runs round it \
+                     while agents work, it glows yellow when a chat needs you. Hover or click it \
+                     for every project's chats; click a chat to answer it in a window of its own. \
+                     Drag it anywhere. While it's shown, notifications are speech bubbles beside \
+                     it.",
                 );
                 ui.end_row();
             });

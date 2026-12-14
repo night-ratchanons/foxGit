@@ -545,6 +545,7 @@ mod tests {
             queued: 0,
             can_merge: false,
             bg: 0,
+            since: None,
         }
     }
 

@@ -94,6 +94,9 @@ pub struct Ws {
     pub can_merge: bool,
     /// Tasks it runs in the background now (`background.rs`).
     pub bg: usize,
+    /// Since when it has waited on you or been done (Unix seconds: its last ask, else the end of
+    /// its last turn); None while it works.
+    pub since: Option<i64>,
 }
 
 impl Ws {
@@ -205,6 +208,13 @@ impl Task {
                 && s.changes > 0
                 && self.status != Status::Merged,
             bg: self.background_running(),
+            since: if !self.x.asks.is_empty() {
+                self.x.asked_at
+            } else if self.runner.is_some() {
+                None
+            } else {
+                self.x.ended_at
+            },
         }
     }
 }

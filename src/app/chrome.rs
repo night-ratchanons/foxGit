@@ -6,6 +6,8 @@
 //! `sidebar.rs`.
 
 use super::{push_dialog_for, Action, Dialog, FoxGitApp, View};
+// the demo chats' states (debug builds)
+#[cfg_attr(not(debug_assertions), allow(unused_imports))]
 use crate::agents::overview::{Group as ChatGroup, Ws};
 use crate::git::Op;
 use crate::home::Ci;
@@ -69,6 +71,9 @@ impl NavUi {
                 w.secs = d.secs;
                 w.files = d.files;
                 w.bg = d.bg;
+                // waiting / done a little while ago (each chat its own time)
+                w.since = (d.group != ChatGroup::Working)
+                    .then(|| chrono::Utc::now().timestamp() - 72 - (d.id as i64 % 5) * 181);
                 if !d.why.is_empty() {
                     w.why = d.why.to_string();
                 }
@@ -1119,14 +1124,7 @@ impl FoxGitApp {
                     bg: 2,
                     ..chat(*id, G::Working, Some((2, 4)), Some(133), 2, "")
                 },
-                1 => chat(
-                    *id,
-                    G::NeedsYou,
-                    None,
-                    None,
-                    0,
-                    "asks: may it run pnpm test?",
-                ),
+                1 => chat(*id, G::NeedsYou, None, None, 0, "asks to run: pnpm test"),
                 2 => chat(*id, G::Ready, None, None, 1, ""),
                 _ => chat(*id, G::Done, None, None, 0, ""),
             });

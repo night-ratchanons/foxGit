@@ -1,8 +1,8 @@
 //! The quick panel under the menu bar wolf (macOS; a left click on it — the right click keeps the
 //! menu): how the chats are doing (needs you · working · ready for review, each with its button),
 //! the plan's usage, and New chat / Open FoxLayers / Settings / Quit. A window of its own
-//! (`show_viewport_immediate`, no title bar, square — rounded corners would need a transparent
-//! main window —, on top), drawn from `App::ui` — while the main window
+//! (`show_viewport_immediate`, no title bar, rounded on macOS — its windows are see-through —,
+//! on top), drawn from `App::ui` — while the main window
 //! is hidden `menubar_logic` asks for those passes (`RequestPaintWhileHidden`). It closes on Esc,
 //! a click outside it, another click on the wolf, or once one of its buttons was used.
 
@@ -163,8 +163,8 @@ impl FoxGitApp {
     fn popover_body(&mut self, ui: &mut egui::Ui, ws: &[Ws], acts: &mut Vec<Act>) -> f32 {
         let p = pal(ui);
         let full = ui.max_rect();
-        // the card fills the window (a borderless window can't be see-through around rounded
-        // corners unless the main window is too); in the demo it's drawn rounded in the window
+        // the card fills the window — rounded on macOS, where the windows are see-through
+        // (`main.rs`), square elsewhere; rounded in the demo too
         let bg = ui.painter().add(egui::Shape::Noop);
         let inner = ui
             .scope_builder(
@@ -186,7 +186,11 @@ impl FoxGitApp {
             .rect;
         let h = inner.bottom() - full.top() + 12.0;
         let card = egui::Rect::from_min_size(full.min, vec2(full.width(), h));
-        let radius = if self.popover.demo { 14.0 } else { 0.0 };
+        let radius = if self.popover.demo || cfg!(target_os = "macos") {
+            14.0
+        } else {
+            0.0
+        };
         ui.painter().set(
             bg,
             egui::Shape::Rect(egui::epaint::RectShape::new(

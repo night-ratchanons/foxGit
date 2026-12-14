@@ -2645,6 +2645,7 @@ impl ClickUp {
 
     /// Dev only (`FOXGIT_DEMO=…,cuwatch`): the made-up tasks' Lists are watched and three of
     /// them are new / reopened / assigned to you — the orange dots and chips, no network.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub fn demo_watch(&mut self) {
         let Some((_, _, Load::Done(tasks))) = &self.tasks else {
             return;

@@ -730,13 +730,43 @@ fn live_map(ui: &mut egui::Ui, d: &Data<'_>, w: f32, time: f64, out: &mut Vec<Ev
                 } else {
                     0.0
                 };
+                // how long it has waited on you / been done ("3m 12s ago"): a chat you forgot
+                // to answer stands out
+                let ago_w = match (w.group, w.since) {
+                    (Group::Working, _) | (_, None) => 0.0,
+                    (g, Some(t)) => {
+                        let now = chrono::Utc::now().timestamp();
+                        let c = if g == Group::NeedsYou {
+                            p.yellow
+                        } else {
+                            p.faint
+                        };
+                        let g = painter.layout_no_wrap(
+                            crate::shell::model::ago_exact(t, now),
+                            FontId::proportional(11.0),
+                            c,
+                        );
+                        let gw = g.size().x;
+                        painter.galley(
+                            pos2(
+                                cr.right() - 12.0 - step_w - bg_w - gw,
+                                cr.top() + 39.0 - g.size().y / 2.0,
+                            ),
+                            g,
+                            c,
+                        );
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_secs(1));
+                        gw + 10.0
+                    }
+                };
                 text_left(
                     &painter,
                     pos2(cr.left() + 14.0, cr.top() + 39.0),
                     &line,
                     FontId::proportional(11.5),
                     p.subtext,
-                    cr.width() - 28.0 - step_w - bg_w,
+                    cr.width() - 28.0 - step_w - bg_w - ago_w,
                 );
                 if let Some((a, b)) = w.step {
                     painter.text(
@@ -1017,6 +1047,7 @@ mod tests {
             queued: 0,
             can_merge: false,
             bg: 0,
+            since: None,
         }
     }
 

@@ -369,6 +369,11 @@ impl Sounds {
         self.due.push(e);
     }
 
+    /// Forget what was about to ring (Quiet on the floating wolf's panel).
+    pub fn silence(&mut self) {
+        self.due.clear();
+    }
+
     /// Look at the chats (every frame).
     pub fn agents(&mut self, ws: &[Ws]) {
         let ev = agent_events(&mut self.seen, ws);
@@ -439,6 +444,7 @@ mod tests {
             queued: 0,
             can_merge: false,
             bg: 0,
+            since: None,
         }
     }
 

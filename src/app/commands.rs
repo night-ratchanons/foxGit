@@ -659,6 +659,20 @@ impl FoxGitApp {
                         self.agents.demo_background(id, arg == "open");
                     }
                 }
+                // the floating wolf drawn inside the window (its own window never shows in
+                // `FOXGIT_SHOT` pictures); `panel` = its panel open, `note` = a speech bubble
+                "floating" => self.floating.demo = Some(arg.to_string()),
+                // the real floating windows: its panel open, or (`chat`) the open chat's window
+                "floatopen" => {
+                    let chat = (arg == "chat")
+                        .then(|| {
+                            self.tabs[i]
+                                .agent_chat
+                                .map(|id| (self.tabs[i].path.clone(), id))
+                        })
+                        .flatten();
+                    self.floating.demo_open(chat);
+                }
                 // the Dashboard with the open chat in its dialog (after `agentsfake`)
                 "peek" => {
                     if let Some(id) = self.tabs[i].agent_chat {
@@ -950,7 +964,7 @@ impl FoxGitApp {
 
 /// Dev only: writes an egui screenshot as an RGBA PNG.
 #[cfg(debug_assertions)]
-fn save_png(path: &str, image: &egui::ColorImage) -> Result<(), String> {
+pub(super) fn save_png(path: &str, image: &egui::ColorImage) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let [w, h] = image.size;
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);
