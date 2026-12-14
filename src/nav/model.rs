@@ -544,6 +544,7 @@ mod tests {
             terminal: false,
             queued: 0,
             can_merge: false,
+            bg: 0,
         }
     }
 

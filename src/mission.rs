@@ -253,6 +253,13 @@ pub fn lead(ws: &[Ws]) -> String {
             }
         ));
     }
+    let bg: usize = ws.iter().map(|w| w.bg).sum();
+    if bg > 0 {
+        parts.push(format!(
+            "{bg} background task{}",
+            if bg == 1 { "" } else { "s" }
+        ));
+    }
     if needs > 0 {
         parts.push(format!(
             "{needs} need{} you",
@@ -361,6 +368,15 @@ fn tiles(ui: &mut egui::Ui, d: &Data<'_>, w: f32, out: &mut Vec<Event>) {
     let (vw, vn, vr) = (work.to_string(), needs.to_string(), ready.to_string());
     let cost = format!("${:.2}", d.today_cost);
     let msgs = format!("{} messages", d.today_messages);
+    // what the agents left running in the background (`agents/background.rs`)
+    let bg: usize = d.ws.iter().map(|x| x.bg).sum();
+    let work_foot = if bg > 0 {
+        format!("+ {bg} background task{}", if bg == 1 { "" } else { "s" })
+    } else if work > 0 {
+        "agents at work now".into()
+    } else {
+        "nothing running".into()
+    };
     let items: [(Tile<'_>, Option<Event>); 4] = [
         (
             Tile {
@@ -368,11 +384,7 @@ fn tiles(ui: &mut egui::Ui, d: &Data<'_>, w: f32, out: &mut Vec<Event>) {
                 icon: "pulse",
                 value: &vw,
                 value_color: (work > 0).then_some(p.accent_hover),
-                foot: if work > 0 {
-                    "agents at work now"
-                } else {
-                    "nothing running"
-                },
+                foot: &work_foot,
                 bar: None,
             },
             Some(Event::Inbox),
@@ -696,13 +708,35 @@ fn live_map(ui: &mut egui::Ui, d: &Data<'_>, w: f32, time: f64, out: &mut Vec<Ev
                     second
                 );
                 let step_w = if w.step.is_some() { 60.0 } else { 0.0 };
+                // what it runs in the background: "2 in background" at the right
+                let bg_w = if w.bg > 0 {
+                    let g = painter.layout_no_wrap(
+                        format!("{} in background", w.bg),
+                        FontId::proportional(10.5),
+                        p.accent_hover,
+                    );
+                    let gw = g.size().x;
+                    let pill = Rect::from_min_size(
+                        pos2(cr.right() - 12.0 - step_w - gw - 12.0, cr.top() + 31.0),
+                        vec2(gw + 12.0, 16.0),
+                    );
+                    painter.rect_filled(pill, 8.0, theme::alpha(p.accent, 0.14));
+                    painter.galley(
+                        pos2(pill.left() + 6.0, pill.center().y - g.size().y / 2.0),
+                        g,
+                        p.accent_hover,
+                    );
+                    gw + 18.0
+                } else {
+                    0.0
+                };
                 text_left(
                     &painter,
                     pos2(cr.left() + 14.0, cr.top() + 39.0),
                     &line,
                     FontId::proportional(11.5),
                     p.subtext,
-                    cr.width() - 28.0 - step_w,
+                    cr.width() - 28.0 - step_w - bg_w,
                 );
                 if let Some((a, b)) = w.step {
                     painter.text(
@@ -982,6 +1016,7 @@ mod tests {
             terminal: false,
             queued: 0,
             can_merge: false,
+            bg: 0,
         }
     }
 

@@ -68,6 +68,11 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
             super::column(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 dev_server_pill(ui, t, cx, lk);
+                // what it runs in the background this run (`background.rs`)
+                if !t.x.bg.tasks.is_empty() {
+                    crate::agents::background::strip(ui, &mut t.x.bg, lk);
+                    ui.add_space(6.0);
+                }
                 if t.x.btw.open {
                     btw_panel(ui, t, lk);
                 }

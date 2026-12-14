@@ -652,6 +652,13 @@ impl FoxGitApp {
                         self.agents.demo_markdown(id);
                     }
                 }
+                // the open chat runs things in the background: two running, one done, its
+                // answer in (after `agentsfake[:workbench]`)
+                "background" => {
+                    if let Some(id) = self.tabs[i].agent_chat {
+                        self.agents.demo_background(id, arg == "open");
+                    }
+                }
                 // the Dashboard with the open chat in its dialog (after `agentsfake`)
                 "peek" => {
                     if let Some(id) = self.tabs[i].agent_chat {

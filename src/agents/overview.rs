@@ -92,6 +92,8 @@ pub struct Ws {
     pub queued: usize,
     /// Merge / PR make sense (not running, its copy exists, has changes).
     pub can_merge: bool,
+    /// Tasks it runs in the background now (`background.rs`).
+    pub bg: usize,
 }
 
 impl Ws {
@@ -202,6 +204,7 @@ impl Task {
                 && self.worktree_ready
                 && s.changes > 0
                 && self.status != Status::Merged,
+            bg: self.background_running(),
         }
     }
 }
@@ -263,7 +266,9 @@ impl Agents {
             .filter(|t| t.runner.is_some())
             .map(|t| {
                 let l = super::workbench::model::live(&t.log);
-                let doing = if l.target.is_empty() {
+                let doing = if let Some(w) = t.waiting_on_background() {
+                    first_line(&w, 80)
+                } else if l.target.is_empty() {
                     l.verb.to_string()
                 } else {
                     format!("{} {}", l.verb, first_line(&l.target, 60))

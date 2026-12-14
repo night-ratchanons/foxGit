@@ -54,6 +54,8 @@ pub struct DemoChat {
     pub secs: Option<u64>,
     pub files: usize,
     pub why: &'static str,
+    /// Background tasks it runs (the Dashboard's badge and pulse).
+    pub bg: usize,
 }
 
 impl NavUi {
@@ -66,6 +68,7 @@ impl NavUi {
                 w.step = d.step;
                 w.secs = d.secs;
                 w.files = d.files;
+                w.bg = d.bg;
                 if !d.why.is_empty() {
                     w.why = d.why.to_string();
                 }
@@ -1107,10 +1110,15 @@ impl FoxGitApp {
             secs,
             files,
             why,
+            bg: 0,
         };
         for (k, id) in mine.iter().enumerate() {
             self.navui.demo_chats.push(match k {
-                0 => chat(*id, G::Working, Some((2, 4)), Some(133), 2, ""),
+                // working, with two things running in the background
+                0 => DemoChat {
+                    bg: 2,
+                    ..chat(*id, G::Working, Some((2, 4)), Some(133), 2, "")
+                },
                 1 => chat(
                     *id,
                     G::NeedsYou,

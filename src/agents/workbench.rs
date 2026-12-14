@@ -817,6 +817,8 @@ impl Task {
     pub(in crate::agents) fn turn_begins(&mut self) {
         self.x.wb.turn_cost0 = self.cost;
         self.x.wb.last_act = None;
+        // the last run's background tasks ended with it
+        self.x.bg.clear();
     }
 
     /// The summary card after a headless turn.

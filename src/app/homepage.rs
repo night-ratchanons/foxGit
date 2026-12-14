@@ -172,7 +172,19 @@ impl FoxGitApp {
     /// The Dashboard (`mission.rs`): every chat of every project, live.
     pub(super) fn mission_ui(&mut self, ui: &mut egui::Ui, ws: &[Ws], ctx: &egui::Context) {
         let looks = self.project_looks();
-        let pulses = self.agents.pulses();
+        #[allow(unused_mut)]
+        let mut pulses = self.agents.pulses();
+        // dev: a demo chat's background tasks say what it waits on
+        #[cfg(debug_assertions)]
+        for d in self.navui.demo_chats.iter().filter(|d| d.bg > 0) {
+            pulses.insert(
+                d.id,
+                crate::mission::Pulse {
+                    doing: format!("waiting on {} background tasks · Watch the CI run", d.bg),
+                    since_act: Some(4.0),
+                },
+            );
+        }
         let (today_cost, today_messages) = self.usage.snap.iter().fold((0.0, 0), |(c, m), s| {
             (c + s.today.cost, m + s.today.messages)
         });

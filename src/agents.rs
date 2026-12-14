@@ -11,6 +11,7 @@ use crate::git;
 pub mod archive;
 pub mod attach;
 pub mod automations;
+mod background;
 pub mod btw;
 pub mod chatsearch;
 mod checkpoint;
@@ -394,6 +395,8 @@ pub enum Ev {
     Ask(host::Ask),
     /// A message we wrote on its stdin was taken in (Claude Code `--replay-user-messages`).
     Taken,
+    /// Its background tasks (Claude Code: `background.rs`).
+    Bg(background::BgEv),
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -495,6 +498,8 @@ fn parse_claude(v: &Value, cwd: &str) -> Vec<Ev> {
                 auto: m["trigger"].as_str() != Some("manual"),
             });
         }
+        // background tasks: the set running now, one ended
+        "system" => out.extend(background::parse_claude(v).map(Ev::Bg)),
         "control_request" => out.extend(host::parse_ask(v).map(Ev::Ask)),
         "assistant" => {
             // Claude Code's own message when it can't reach the model: "Not logged in · Please
@@ -909,6 +914,8 @@ struct Extra {
     btw: btw::Btw,
     /// The suggested next message (`suggest.rs`).
     suggest: suggest::Suggest,
+    /// What it runs in the background this run (`background.rs`; never saved).
+    bg: background::Background,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -3710,6 +3717,8 @@ impl Agents {
                 if t.status != Status::Stopped {
                     t.status = if ok { Status::Idle } else { Status::Failed };
                 }
+                // the run is over: what it left running in the background stopped with it
+                t.x.bg.run_ended(Instant::now());
                 // the turn's summary card (files, time, cost; Auto-test adds its result)
                 t.turn_ends(ok);
                 // messages typed meanwhile go next — not into an agent that isn't signed in:
@@ -4240,6 +4249,49 @@ impl Task {
                 self.x.asks.push(a);
             }
             Ev::Taken => {}
+            Ev::Bg(b) => {
+                // one ended: a line in the conversation where it happened
+                if let background::BgEv::Ended {
+                    id,
+                    status,
+                    summary,
+                } = &b
+                {
+                    let what = self
+                        .x
+                        .bg
+                        .tasks
+                        .iter()
+                        // once: `task_updated` (the status) comes before `task_notification`
+                        // (what it says)
+                        .find(|t| &t.id == id && t.summary.is_empty())
+                        .map(|t| {
+                            if t.what.is_empty() {
+                                t.id.clone()
+                            } else {
+                                t.what.clone()
+                            }
+                        });
+                    if let (Some(what), false) = (what, summary.is_empty()) {
+                        let mark = match status.as_str() {
+                            "completed" => "✔ ",
+                            "failed" => "✗ ",
+                            _ => "",
+                        };
+                        // Claude Code's own summary says it all: "Background command "…"
+                        // completed (exit code 0)"
+                        let line = if summary.to_lowercase().starts_with("background") {
+                            format!("{mark}{summary}")
+                        } else if summary.contains(what.as_str()) {
+                            format!("{mark}Background · {summary}")
+                        } else {
+                            format!("{mark}Background · {what}: {summary}")
+                        };
+                        self.push(Role::Info, line);
+                    }
+                }
+                self.x.bg.apply(b, Instant::now());
+            }
         }
     }
 
@@ -5557,6 +5609,147 @@ mod tests {
         );
         let again: Vec<Line> = serde_json::from_value(back).unwrap();
         assert_eq!(again[2].meta, log[2].meta);
+    }
+
+    /// Claude Code's background tasks through a real run (a stand-in CLI printing what 2.1.330
+    /// prints): after its answer the run waits on them — the chat says so, the overview counts
+    /// them —, one ends with a line in the chat, the agent carries on, and the run ends with
+    /// nothing left running.
+    #[test]
+    #[cfg(unix)]
+    fn background_tasks_show_while_the_run_waits_on_them() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let git = |args: &[&str]| {
+            let out = git::run_git(
+                r,
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                None,
+            );
+            assert!(out.ok, "{}", out.text);
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.com"]);
+        std::fs::write(r.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        let bin = tempfile::tempdir().unwrap();
+        let go = bin.path().join("go");
+        let exe = bin.path().join("claude");
+        std::fs::write(
+            &exe,
+            format!(
+                r#"#!/bin/sh
+IFS= read -r line
+echo '{{"type":"system","subtype":"init","session_id":"sess-b"}}'
+echo '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"tu1","name":"Bash","input":{{"command":"sleep 4; echo bg-done","description":"Run delayed echo in background","run_in_background":true}}}}]}}}}'
+echo '{{"type":"system","subtype":"background_tasks_changed","tasks":[{{"task_id":"bv1","run_id":"r1","task_type":"local_bash","description":"Run delayed echo in background"}}]}}'
+echo '{{"type":"system","subtype":"task_started","task_id":"bv1","tool_use_id":"tu1","description":"Run delayed echo in background","is_backgrounded":true,"task_type":"local_bash"}}'
+echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"started"}}]}}}}'
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"started","session_id":"sess-b"}}'
+while [ ! -f '{go}' ]; do sleep 0.05; done
+echo '{{"type":"system","subtype":"task_updated","task_id":"bv1","patch":{{"status":"completed","end_time":1797270653802}}}}'
+echo '{{"type":"system","subtype":"task_notification","task_id":"bv1","tool_use_id":"tu1","status":"completed","output_file":"/tmp/x","summary":"Background command \"Run delayed echo in background\" completed (exit code 0)"}}'
+echo '{{"type":"system","subtype":"background_tasks_changed","tasks":[]}}'
+echo '{{"type":"system","subtype":"init","session_id":"sess-b"}}'
+echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"It finished."}}]}}}}'
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"It finished.","session_id":"sess-b"}}'
+"#,
+                go = go.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = egui::Context::default();
+        let mut agents = Agents::new(
+            &ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            Vec::new(),
+        );
+        let wt_root = tempfile::tempdir().unwrap();
+        agents.worktree_root = wt_root.path().to_path_buf();
+        let id = agents.create(
+            NewTask {
+                here: false,
+                repo: r.to_path_buf(),
+                repo_name: "demo".into(),
+                base: "main".into(),
+                prompt: "run something in the background".into(),
+                kind: AgentKind::Claude,
+                also: Vec::new(),
+                copies: 1,
+                mode: StartMode::Chat,
+                run_commands: false,
+                model: String::new(),
+                plan: false,
+                profile: None,
+                auto_pr: false,
+                installed: Vec::new(),
+                focus: false,
+                target: None,
+            },
+            exe.clone(),
+        );
+        let task = |a: &Agents| a.tasks.iter().find(|t| t.id == id).unwrap().x.bg.running();
+        // its answer is in, the run goes on: waiting on the background task
+        let mut waiting = None;
+        for _ in 0..1200 {
+            agents.poll();
+            let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+            waiting = t.waiting_on_background();
+            if waiting.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(
+            waiting.as_deref(),
+            Some("waiting on 1 background task · Run delayed echo in background")
+        );
+        let ws = agents.workspaces();
+        let w = ws.iter().find(|w| w.id == id).unwrap();
+        assert_eq!((w.bg, w.group), (1, overview::Group::Working));
+        assert_eq!(agents.pulses()[&id].doing, waiting.unwrap());
+        // it ends; the agent carries on; the run ends
+        std::fs::write(&go, "").unwrap();
+        for _ in 0..1200 {
+            agents.poll();
+            if agents
+                .tasks
+                .iter()
+                .find(|t| t.id == id)
+                .unwrap()
+                .runner
+                .is_none()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+        assert!(t.runner.is_none(), "the run ended");
+        assert_eq!(task(&agents), 0);
+        assert_eq!(t.x.bg.tasks.len(), 1);
+        assert_eq!(t.x.bg.tasks[0].state, background::State::Done);
+        assert!(
+            t.log.iter().any(|l| l.role == Role::Info
+                && l.text
+                    == "✔ Background command \"Run delayed echo in background\" completed (exit code 0)"),
+            "a line where it ended"
+        );
+        assert!(t
+            .log
+            .iter()
+            .any(|l| l.role == Role::Agent && l.text == "It finished."));
+        assert_eq!(t.status, Status::Idle);
+        let ws = agents.workspaces();
+        assert_eq!(ws.iter().find(|w| w.id == id).unwrap().bg, 0);
     }
 
     /// Steps run one after another; a failing step pauses the rest.

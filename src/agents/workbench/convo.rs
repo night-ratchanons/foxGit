@@ -1045,7 +1045,11 @@ fn live_line(ui: &mut egui::Ui, t: &Task, lk: &Look) {
         let live = model::live(&t.log);
         let since = t.x.wb.last_act.or(t.started);
         let secs = since.map(|s| s.elapsed().as_secs()).unwrap_or(0);
-        (live.verb.to_string(), live.target, secs, true)
+        match t.waiting_on_background() {
+            // its answer is in; the run goes on for what it left in the background
+            Some(w) => (w, String::new(), secs, true),
+            None => (live.verb.to_string(), live.target, secs, true),
+        }
     } else if t.creating.is_some() {
         (
             "making its copy of the repository…".into(),

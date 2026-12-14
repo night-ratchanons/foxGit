@@ -5,6 +5,22 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-14
+
+### New
+- **See what an agent runs in the background.** When Claude Code starts something in the
+  background — a command (`run_in_background`), a Monitor, a background agent — a bar over the
+  message box says so: "2 background tasks running · 1 finished", and **Details ▾** lists each
+  one with its kind (Shell / Monitor / Agent), what it is, how long it's been going and how it
+  ended. When one ends, the chat says so where it happened ("✔ Background command … completed
+  (exit code 0)"), and the agent carries on with its result.
+- **"Waiting on background tasks" instead of a chat that looks stuck.** After its answer, Claude
+  Code keeps its run open while those tasks work; the live line now says "waiting on 2
+  background tasks · Watch the CI run" instead of looking like it's still writing.
+- **On the Dashboard too.** The lead says how many background tasks are running, the Working tile
+  adds "+ 2 background tasks", and a chat's card has an "2 in background" pill with what it's
+  waiting on.
+
 ## [0.7.2] - 2026-12-14
 
 ### New
