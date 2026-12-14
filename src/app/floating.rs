@@ -1,12 +1,14 @@
-//! The floating wolf from the app's side (`crate::floating` draws it): its own round window —
-//! a deferred viewport, so its ring of light animates without the whole app being drawn again —
-//! shown while FoxLayers' main window isn't the one in front, from `logic()` (which runs while
-//! the window is hidden too); the panel beside it (hover, or a click to keep it open); speech
-//! bubbles instead of system notifications while it's shown (`Floating::note`, from `os_notify`);
-//! and a chat clicked in the panel in a window of its own — the chat page without its inspector
-//! (`Agents::task_peek`), to answer and carry on without opening FoxLayers. Its place and on / off
-//! are saved (`Saved::floating`); Settings → General → Floating wolf and the app menu turn it on
-//! and off, the panel's Hide the wolf turns it off.
+//! The floating status from the app's side (`crate::floating` draws it): a capsule in its own
+//! window — a deferred viewport, so its ring of light animates without the whole app being drawn
+//! again — shown while FoxLayers' main window isn't the one in front, from `logic()` (which runs
+//! while the window is hidden too); its width follows what it says and it grows away from the
+//! screen edge it's near (`fl::regrow`). Only clicks: a click opens the panel above it, another
+//! click, Esc, × or a click anywhere else closes it. Speech bubbles instead of system
+//! notifications while it's shown (`Floating::note`, from `os_notify`); and a chat clicked in the
+//! panel in a window of its own — the chat page without its inspector (`Agents::task_peek`), to
+//! answer and carry on without opening FoxLayers (Esc, ⌘W or a click anywhere else closes it).
+//! Its place and on / off are saved (`Saved::floating`); Settings → General → Floating status turns it on
+//! and off, the panel's Hide turns it off.
 
 use super::FoxGitApp;
 use crate::floating::{self as fl, Note, NoteEv, OrbEv, PanelEv, Snapshot};
@@ -42,6 +44,8 @@ struct Shared {
     events: Vec<OrbEv>,
     /// Its window on the screen (moved by a drag).
     outer: Option<Rect>,
+    /// Its window has the keyboard (it was just clicked).
+    focused: bool,
 }
 
 #[derive(Default)]
@@ -55,8 +59,19 @@ pub(super) struct Floating {
     pinned: bool,
     panel_h: f32,
     panel_hovered: bool,
-    hover_since: Option<f64>,
-    away_since: Option<f64>,
+    /// The panel's window has the keyboard; one of the two had it since the panel opened (a
+    /// click anywhere else then closes it).
+    panel_focused: bool,
+    had_focus: bool,
+    /// The capsule's width now (it follows what it says) and when it last moved by itself.
+    width: f32,
+    settle_until: f64,
+    /// The chat window had the keyboard (a click anywhere else then closes it).
+    chat_had_focus: bool,
+    /// Since when none of the capsule / panel (`.0`) or the chat window (`.1`) has had the
+    /// keyboard — the focus moves between our own windows in two steps, so a click elsewhere
+    /// only counts after a moment.
+    away: (Option<f64>, Option<f64>),
     /// Since when the main window has been in front (it hides the wolf after a moment — the
     /// focus moves about for a split second whenever one of these windows opens or closes).
     front_since: Option<f64>,
@@ -79,15 +94,17 @@ pub(super) struct Floating {
     demo_panel: bool,
 }
 
-const WOLF: &str = "FoxLayers wolf";
-const PANEL: &str = "FoxLayers wolf panel";
+const WOLF: &str = "FoxLayers status";
+/// How long the focus must stay away from our windows before that counts as a click elsewhere.
+const AWAY_SECS: f64 = 0.3;
+const PANEL: &str = "FoxLayers status panel";
 const NOTE: &str = "FoxLayers note";
 
 fn wolf_id() -> ViewportId {
     ViewportId::from_hash_of("foxlayers_floating_wolf")
 }
 
-/// The floating wolf exists here: macOS (its window floats over every Space and full-screen
+/// The floating status exists here: macOS (its window floats over every Space and full-screen
 /// app), never in tests or scripted screenshots.
 pub fn supported() -> bool {
     cfg!(target_os = "macos") && !cfg!(test) && std::env::var_os("FOXGIT_SHOT").is_none()
@@ -144,11 +161,19 @@ impl Floating {
         }
     }
 
+    /// One of its windows is in use (the panel, the chat window, a click just now): FoxLayers
+    /// became the active app because of it — the menu bar mustn't take that for "opened again"
+    /// and bring the main window back.
+    pub fn holds_app(&self, now: f64) -> bool {
+        self.panel_open || self.chat.is_some() || now - self.touched < 2.0
+    }
+
     fn close_panel(&mut self) {
         self.panel_open = false;
         self.pinned = false;
-        self.hover_since = None;
-        self.away_since = None;
+        self.had_focus = false;
+        self.panel_focused = false;
+        self.away.0 = None;
     }
 }
 
@@ -232,12 +257,24 @@ impl FoxGitApp {
             }
             sh.outer
         };
-        let pos = self
+        // its width follows what it says; it grows away from the screen's edge it's near
+        let width = fl::capsule_width(ctx, &snap);
+        let mut pos = self
             .floating
             .saved
             .pos
-            .map(|[x, y]| fl::clamp_pos(Pos2::new(x, y), monitor))
+            .map(|[x, y]| Pos2::new(x, y))
             .unwrap_or_else(|| fl::start_pos(monitor));
+        if self.floating.width == 0.0 {
+            self.floating.width = width;
+        }
+        if (width - self.floating.width).abs() > 0.5 {
+            pos = fl::regrow(pos, self.floating.width, width, monitor);
+            self.floating.width = width;
+            self.floating.saved.pos = Some([pos.x, pos.y]);
+            self.floating.settle_until = now + 0.5;
+        }
+        let pos = fl::clamp_pos(pos, width, monitor);
         let shared = self.floating.shared.clone();
         ctx.show_viewport_deferred(
             wolf_id(),
@@ -250,7 +287,7 @@ impl FoxGitApp {
                 .with_taskbar(false)
                 .with_has_shadow(false)
                 .with_active(false)
-                .with_inner_size(vec2(fl::ORB, fl::ORB))
+                .with_inner_size(vec2(width, fl::H))
                 .with_position(pos),
             move |ui, _| {
                 let snap = shared.lock().map(|s| s.snap.clone()).unwrap_or_default();
@@ -259,36 +296,43 @@ impl FoxGitApp {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
-                        (hovered, evs) = fl::orb(ui, &snap);
+                        (hovered, evs) = fl::capsule(ui, &snap);
                     });
                 #[cfg(debug_assertions)]
                 probe(ui, "orb");
                 let outer = ui.input(|i| i.viewport().outer_rect);
+                let focused = ui.input(|i| i.viewport().focused).unwrap_or(false);
                 if let Ok(mut sh) = shared.lock() {
-                    let changed = sh.hovered != hovered || !evs.is_empty() || sh.outer != outer;
+                    let changed = sh.hovered != hovered
+                        || !evs.is_empty()
+                        || sh.outer != outer
+                        || sh.focused != focused;
                     sh.hovered = hovered;
                     sh.events.extend(evs);
                     sh.outer = outer;
+                    sh.focused = focused;
                     if changed {
                         ui.ctx().request_repaint_of(ViewportId::ROOT);
                     }
                 }
             },
         );
-        let (hovered, events) = {
+        let (hovered, events, cap_focused) = {
             let mut sh = self
                 .floating
                 .shared
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            (sh.hovered, std::mem::take(&mut sh.events))
+            (sh.hovered, std::mem::take(&mut sh.events), sh.focused)
         };
-        let orb = orb_rect.unwrap_or_else(|| Rect::from_min_size(pos, vec2(fl::ORB, fl::ORB)));
-        // a drag moved it: remember where (once the drag is over)
-        if !hovered || !ctx.input(|i| i.pointer.any_down()) {
-            let at = [orb.min.x, orb.min.y];
-            if orb_rect.is_some() && self.floating.saved.pos != Some(at) {
-                self.floating.saved.pos = Some(at);
+        let orb = orb_rect
+            .filter(|r| (r.width() - width).abs() < 2.0)
+            .unwrap_or_else(|| Rect::from_min_size(pos, vec2(width, fl::H)));
+        // a drag moved it: remember where (not while it moves by itself after growing)
+        if let Some(r) = orb_rect {
+            let moved = (r.min - pos).length() > 2.0;
+            if moved && now > self.floating.settle_until && (r.width() - width).abs() < 2.0 {
+                self.floating.saved.pos = Some([r.min.x, r.min.y]);
             }
         }
         if hovered {
@@ -297,8 +341,9 @@ impl FoxGitApp {
         for e in events {
             self.floating.touched = now;
             match e {
+                // a click opens the panel, another closes it (no hover: only clicks)
                 OrbEv::Click => {
-                    if self.floating.panel_open && self.floating.pinned {
+                    if self.floating.panel_open {
                         self.floating.close_panel();
                     } else {
                         self.floating.panel_open = true;
@@ -311,26 +356,23 @@ impl FoxGitApp {
                 }
             }
         }
-        // hover opens the panel; leaving the wolf and the panel closes it (unless clicked open)
-        if hovered {
-            let since = *self.floating.hover_since.get_or_insert(now);
-            if now - since > 0.18 {
-                self.floating.panel_open = true;
-            } else {
-                ctx.request_repaint_after(std::time::Duration::from_millis(60));
-            }
-        } else {
-            self.floating.hover_since = None;
-        }
-        if self.floating.panel_open && !self.floating.pinned {
-            if hovered || self.floating.panel_hovered {
-                self.floating.away_since = None;
-            } else {
-                let since = *self.floating.away_since.get_or_insert(now);
-                if now - since > 0.5 {
+        // a click anywhere else (another app, FoxLayers' main window) closes the panel — once
+        // the capsule or the panel had the keyboard (a window that never got it can't tell)
+        if self.floating.panel_open {
+            let ours = cap_focused || self.floating.panel_focused;
+            if ours {
+                self.floating.had_focus = true;
+                self.floating.away.0 = None;
+            } else if self.floating.had_focus {
+                let since = *self.floating.away.0.get_or_insert(now);
+                if now - since > AWAY_SECS {
+                    #[cfg(debug_assertions)]
+                    if std::env::var_os("FOXGIT_FLOAT_SHOT").is_some() {
+                        eprintln!("floating: panel closed — focus went elsewhere");
+                    }
                     self.floating.close_panel();
                 } else {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(80));
+                    ctx.request_repaint_after(std::time::Duration::from_millis(60));
                 }
             }
         }
@@ -385,12 +427,13 @@ impl FoxGitApp {
         monitor: egui::Vec2,
     ) {
         let size = vec2(fl::PANEL_W, self.floating.panel_h.clamp(120.0, 640.0));
-        let at = fl::beside(orb, size, monitor);
+        let at = fl::above(orb, size, monitor);
         let pinned = self.floating.pinned;
         let mut evs = Vec::new();
         let mut h = self.floating.panel_h;
         let mut over = false;
         let mut esc = false;
+        let mut focused = false;
         let mut draft = std::mem::take(&mut self.floating.draft);
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("foxlayers_floating_panel"),
@@ -408,6 +451,7 @@ impl FoxGitApp {
             |ui, _| {
                 over = ui.input(|i| i.pointer.hover_pos().is_some());
                 esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                focused = ui.input(|i| i.viewport().focused).unwrap_or(false);
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
@@ -424,6 +468,7 @@ impl FoxGitApp {
             self.floating.touched = ctx.input(|i| i.time);
         }
         self.floating.panel_hovered = over;
+        self.floating.panel_focused = focused;
         if (h - self.floating.panel_h).abs() > 1.0 {
             self.floating.panel_h = h;
             ctx.request_repaint();
@@ -445,7 +490,7 @@ impl FoxGitApp {
                     self.floating.close_panel();
                     self.floating.saved.on = false;
                     self.notify(
-                        "The floating wolf is hidden — Settings → General brings it back".into(),
+                        "The floating status is hidden — Settings → General brings it back".into(),
                         true,
                     );
                 }
@@ -482,9 +527,11 @@ impl FoxGitApp {
     fn floating_open_chat(&mut self, repo: PathBuf, id: u64, orb: Rect, monitor: egui::Vec2) {
         let at = match &self.floating.chat {
             Some((_, _, at)) => *at,
-            None => fl::beside(orb, vec2(680.0, 760.0), monitor),
+            None => fl::above(orb, vec2(680.0, 760.0), monitor),
         };
         self.floating.chat = Some((repo, id, at));
+        self.floating.chat_had_focus = false;
+        self.floating.away.1 = None;
     }
 
     /// The newest bubble beside the wolf for `NOTE_SECS`; a click opens its chat.
@@ -497,7 +544,7 @@ impl FoxGitApp {
             (fl::NOTE_SECS - (now - note.at)).max(0.1),
         ));
         let size = vec2(fl::NOTE_W, self.floating.note_h.clamp(60.0, 240.0));
-        let at = fl::beside(orb, size, monitor);
+        let at = fl::above(orb, size, monitor);
         let mut ev = None;
         let mut h = self.floating.note_h;
         ctx.show_viewport_immediate(
@@ -553,7 +600,8 @@ impl FoxGitApp {
 
     /// The chat window: the chat page without its inspector (`Agents::task_peek`) — answer it,
     /// Stop / Review from its header; what needs the inspector or the terminal opens it in
-    /// FoxLayers. Closes with its close button or ⌘W.
+    /// FoxLayers. Closes with Esc, ⌘W, its close button, or a click anywhere else (once it had
+    /// the keyboard; what was typed stays in the chat).
     fn floating_chat_window(&mut self, ctx: &egui::Context) {
         let Some((repo, id, at)) = self.floating.chat.clone() else {
             return;
@@ -579,6 +627,8 @@ impl FoxGitApp {
         let mut close = false;
         let mut page = false;
         let mut acts = Vec::new();
+        let mut focused = false;
+        let mut esc = false;
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("foxlayers_floating_chat"),
             egui::ViewportBuilder::default()
@@ -594,6 +644,12 @@ impl FoxGitApp {
                 {
                     close = true;
                 }
+                // Esc closes it — unless a popup / menu wants it or it only clears selected text
+                // (checked again after drawing: the find bar takes it to close itself)
+                let esc_now = ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && crate::markdown::selected_text(ui.ctx()).is_none();
+                focused = ui.input(|i| i.viewport().focused).unwrap_or(false);
                 let p = crate::theme::pal(ui);
                 egui::Panel::top("floating_chat_bar")
                     .frame(
@@ -633,10 +689,26 @@ impl FoxGitApp {
                         acts = a;
                         page |= full;
                     });
+                esc = esc_now && ui.input(|i| i.key_pressed(egui::Key::Escape));
                 #[cfg(debug_assertions)]
                 probe(ui, "chat");
             },
         );
+        // a click anywhere else: another app, FoxLayers' window, the desktop (not while a
+        // screenshot for the message box is being taken)
+        let now = ctx.input(|i| i.time);
+        if focused || crate::agents::workbench::taking_shot(ctx, id) {
+            self.floating.chat_had_focus |= focused;
+            self.floating.away.1 = None;
+        } else if self.floating.chat_had_focus {
+            let since = *self.floating.away.1.get_or_insert(now);
+            if now - since > AWAY_SECS {
+                close = true;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(60));
+            }
+        }
+        close |= esc;
         self.apply_agent_actions(acts);
         if page {
             self.floating.chat = None;
@@ -648,8 +720,8 @@ impl FoxGitApp {
         }
     }
 
-    /// Dev only (`FOXGIT_DEMO=…,floating[:panel|note]`): the wolf (and its panel / a bubble)
-    /// drawn inside the main window at its right, for a screenshot.
+    /// Dev only (`FOXGIT_DEMO=…,floating[:panel|note]`): the status capsule (and its panel / a
+    /// bubble) drawn inside the main window at its bottom right, for a screenshot.
     #[cfg(debug_assertions)]
     pub(super) fn floating_demo(&mut self, ctx: &egui::Context) {
         let Some(what) = self.floating.demo.clone() else {
@@ -657,25 +729,23 @@ impl FoxGitApp {
         };
         let snap = self.floating_snapshot();
         let screen = ctx.content_rect();
+        let w = fl::capsule_width(ctx, &snap);
         let orb = Rect::from_min_size(
-            Pos2::new(
-                screen.right() - fl::ORB - 24.0,
-                screen.bottom() - fl::ORB - 60.0,
-            ),
-            vec2(fl::ORB, fl::ORB),
+            Pos2::new(screen.right() - w - 24.0, screen.bottom() - fl::H - 48.0),
+            vec2(w, fl::H),
         );
         egui::Area::new(egui::Id::unique("floating_demo_orb"))
             .fixed_pos(orb.min)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 let (r, _) = ui.allocate_exact_size(orb.size(), egui::Sense::hover());
-                fl::paint_orb(ui, r, &snap, false);
+                fl::paint_capsule(ui, r, &snap, false);
             });
         let monitor = screen.size();
         match what.as_str() {
             "panel" => {
                 let h = self.floating.panel_h.max(300.0);
-                let at = fl::beside(orb, vec2(fl::PANEL_W, h), monitor);
+                let at = fl::above(orb, vec2(fl::PANEL_W, h), monitor);
                 egui::Area::new(egui::Id::unique("floating_demo_panel"))
                     .fixed_pos(at)
                     .order(egui::Order::Foreground)
@@ -695,7 +765,7 @@ impl FoxGitApp {
                     at: 0.0,
                 };
                 let h = self.floating.note_h.max(80.0);
-                let at = fl::beside(orb, vec2(fl::NOTE_W, h), monitor);
+                let at = fl::above(orb, vec2(fl::NOTE_W, h), monitor);
                 egui::Area::new(egui::Id::unique("floating_demo_note"))
                     .fixed_pos(at)
                     .order(egui::Order::Foreground)

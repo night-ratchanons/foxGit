@@ -1,14 +1,15 @@
-//! The floating wolf: FoxLayers on your screen while you're in another app (macOS). A round
-//! window of its own over everything — the menu bar wolf (`menubar::frame_at`, bigger copies in
-//! `assets/floating/`) on a green disc in a ring of light: light runs round it while an agent
-//! works, it breathes yellow while a chat needs you, a steady green when work is ready, a count
-//! on it. Hover or click → the panel beside it: every project's chats with a status dot (working ·
-//! needs you · ready · idle); a chat clicked opens in a chat window of its own
-//! (`app/floating.rs`). While it's shown, a notification is a speech bubble beside it instead of
-//! the system's (`Note`).
+//! The floating status: FoxLayers on your screen while you're in another app (macOS). A
+//! capsule in a see-through window of its own over everything: the FoxLayers mark (layers) on a
+//! green disc in a ring of light — light runs round it while an agent works, it breathes yellow
+//! while a chat needs you, steady green when work is ready — and beside it, in words, what's
+//! going on ("● 1 needs you  ◌ 2 working  ✓ 1 ready"; just the disc when nothing is). A click →
+//! the panel over it: every project's chats with a status dot (working · needs you · ready ·
+//! idle); a chat clicked opens in a chat window of its own (`app/floating.rs`). While it's shown,
+//! a notification is a speech bubble beside it instead of the system's (`Note`).
 //!
-//! Here: what it shows (`Snapshot`, pure), how it's drawn (`orb`, `panel`, `bubble` — also
-//! inside the main window for demos), where it goes (`start_pos`, `clamp_pos`, `beside`).
+//! Here: what it shows (`Snapshot`, `parts`, pure), how it's drawn (`capsule`, `panel`,
+//! `bubble` — also inside the main window for demos), where things go (`start_pos`,
+//! `clamp_pos`, `above`).
 
 use crate::agents::overview::{Group, Ws};
 use crate::menubar::Mood;
@@ -20,16 +21,17 @@ use egui::{pos2, vec2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// The wolf's window (square, transparent around the disc and its ring).
-pub const ORB: f32 = 76.0;
-/// The disc's radius.
-const DISC: f32 = 23.0;
+/// The capsule's height (its window's; the width follows what it says — `capsule_width`).
+pub const H: f32 = 48.0;
+/// The mark's disc: radius, and its centre's distance from the capsule's left / top.
+const DISC: f32 = 15.0;
+const C: f32 = 24.0;
 pub const PANEL_W: f32 = 340.0;
 pub const NOTE_W: f32 = 300.0;
 /// Chats the panel lists at most.
 const MAX_CHATS: usize = 12;
 
-/// One chat as the floating wolf shows it.
+/// One chat as the floating status shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chat {
     pub id: u64,
@@ -207,114 +209,94 @@ pub fn summary(s: &Snapshot) -> String {
     }
 }
 
-/// The count on the wolf and its colour: what needs you first, else what works, else what's
-/// ready.
-pub fn badge(s: &Snapshot) -> Option<(usize, Group)> {
+/// What the capsule says, most urgent first — (group, count, words): "1 needs you",
+/// "2 working", "1 ready". Nothing = just the mark.
+pub fn parts(s: &Snapshot) -> Vec<(Group, usize, String)> {
+    let mut v = Vec::new();
     if s.needs > 0 {
-        Some((s.needs, Group::NeedsYou))
-    } else if s.working > 0 {
-        Some((s.working, Group::Working))
-    } else if s.ready > 0 {
-        Some((s.ready, Group::Ready))
-    } else {
-        None
+        v.push((
+            Group::NeedsYou,
+            s.needs,
+            format!(
+                "{} need{} you",
+                s.needs,
+                if s.needs == 1 { "s" } else { "" }
+            ),
+        ));
     }
+    if s.working > 0 {
+        v.push((Group::Working, s.working, format!("{} working", s.working)));
+    }
+    if s.ready > 0 {
+        v.push((Group::Ready, s.ready, format!("{} ready", s.ready)));
+    }
+    v
 }
 
 // ---------------------------------------------------------------------------
 // Where it goes
 // ---------------------------------------------------------------------------
 
-/// Where it starts: the bottom right of the screen, above the Dock.
+/// Where it starts: the bottom right of the screen, above the Dock (just the mark's width).
 pub fn start_pos(monitor: Vec2) -> Pos2 {
     clamp_pos(
-        pos2(monitor.x - ORB - 14.0, monitor.y - ORB - 110.0),
+        pos2(monitor.x - H - 16.0, monitor.y - H - 104.0),
+        H,
         monitor,
     )
 }
 
-/// Kept on the screen (a saved place on a screen that's smaller now).
-pub fn clamp_pos(p: Pos2, monitor: Vec2) -> Pos2 {
+/// Kept on the screen (a place saved on a bigger screen, a capsule that grew).
+pub fn clamp_pos(p: Pos2, width: f32, monitor: Vec2) -> Pos2 {
     pos2(
-        p.x.clamp(0.0, (monitor.x - ORB).max(0.0)),
-        p.y.clamp(24.0, (monitor.y - ORB).max(24.0)),
+        p.x.clamp(0.0, (monitor.x - width).max(0.0)),
+        p.y.clamp(24.0, (monitor.y - H).max(24.0)),
     )
 }
 
-/// Where a window of `size` goes beside the wolf at `orb`: on its left (on its right when the
-/// wolf is near the left edge), its bottom level with the wolf's bottom, on the screen.
-pub fn beside(orb: Rect, size: Vec2, monitor: Vec2) -> Pos2 {
-    let gap = 6.0;
-    let x = if orb.left() - gap - size.x >= 0.0 {
-        orb.left() - gap - size.x
+/// Where a window of `size` goes by the capsule at `at`: over it (under it when there's no
+/// room above), lined up with its right edge when it's on the right half of the screen, else
+/// with its left edge; on the screen.
+pub fn above(at: Rect, size: Vec2, monitor: Vec2) -> Pos2 {
+    let gap = 8.0;
+    let x = if at.center().x > monitor.x / 2.0 {
+        at.right() - size.x
     } else {
-        orb.right() + gap
+        at.left()
     };
-    let y = orb.bottom() - size.y;
+    let y = if at.top() - gap - size.y >= 24.0 {
+        at.top() - gap - size.y
+    } else {
+        at.bottom() + gap
+    };
     pos2(
         x.clamp(0.0, (monitor.x - size.x).max(0.0)),
         y.clamp(24.0, (monitor.y - size.y).max(24.0)),
     )
 }
 
+/// Where the capsule's window goes when its width changes from `old` to `new`: it stays put
+/// at the edge it's nearer to (on the right half of the screen it grows to the left).
+pub fn regrow(at: Pos2, old: f32, new: f32, monitor: Vec2) -> Pos2 {
+    if at.x + old / 2.0 > monitor.x / 2.0 {
+        clamp_pos(pos2(at.x + old - new, at.y), new, monitor)
+    } else {
+        clamp_pos(at, new, monitor)
+    }
+}
+
 // ---------------------------------------------------------------------------
-// The wolf
+// The capsule
 // ---------------------------------------------------------------------------
 
-/// What happened on the wolf this frame.
+/// What happened on the capsule this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OrbEv {
     Click,
     DoubleClick,
 }
 
-/// The menu bar wolf's frame as a white picture, 144 px (cached per frame).
-fn wolf(ctx: &egui::Context, name: &str) -> Option<egui::TextureHandle> {
-    let id = egui::Id::unique(("floating_wolf", name.to_string()));
-    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
-        return Some(t);
-    }
-    let bytes: &[u8] = match name {
-        "sleep1" => include_bytes!("../assets/floating/sleep1.png"),
-        "sleep2" => include_bytes!("../assets/floating/sleep2.png"),
-        "run1" => include_bytes!("../assets/floating/run1.png"),
-        "run2" => include_bytes!("../assets/floating/run2.png"),
-        "run3" => include_bytes!("../assets/floating/run3.png"),
-        "run4" => include_bytes!("../assets/floating/run4.png"),
-        "howl1" => include_bytes!("../assets/floating/howl1.png"),
-        "howl2" => include_bytes!("../assets/floating/howl2.png"),
-        "sit1" => include_bytes!("../assets/floating/sit1.png"),
-        "sit2" => include_bytes!("../assets/floating/sit2.png"),
-        _ => return None,
-    };
-    let mut img = image::load_from_memory(bytes).ok()?.to_rgba8();
-    // a template picture: only its alpha counts — white, tinted when drawn
-    for px in img.pixels_mut() {
-        px.0[0] = 255;
-        px.0[1] = 255;
-        px.0[2] = 255;
-    }
-    let (w, h) = img.dimensions();
-    let tex = ctx.load_texture(
-        format!("floating-wolf-{name}"),
-        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()),
-        egui::TextureOptions::LINEAR,
-    );
-    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
-    Some(tex)
-}
-
-/// Dark text on a light fill (yellow), white on a dark one.
-fn ink_on(fill: Color32) -> Color32 {
-    let lum = 0.2126 * fill.r() as f32 + 0.7152 * fill.g() as f32 + 0.0722 * fill.b() as f32;
-    if lum > 150.0 {
-        Color32::from_rgb(28, 30, 28)
-    } else {
-        Color32::WHITE
-    }
-}
-
-/// The ring's colour for what the wolf shows.
+/// The ring's colour for what's going on.
 fn ring_color(p: &theme::Palette, s: &Snapshot) -> Color32 {
     match s.mood {
         Mood::NeedsYou if s.failed && s.needs > 0 => p.red,
@@ -324,130 +306,157 @@ fn ring_color(p: &theme::Palette, s: &Snapshot) -> Color32 {
     }
 }
 
-/// The wolf on its disc in its ring of light, centred in `rect`; the count on it. Asks for its
-/// next frame itself (smooth while something works or waits, else at the wolf's own pace).
-pub fn paint_orb(ui: &egui::Ui, rect: Rect, s: &Snapshot, hovered: bool) {
+const PART_FONT: f32 = 12.5;
+const PART_GAP: f32 = 14.0;
+/// The status mark before a part's words.
+const MARK_W: f32 = 14.0;
+
+/// How wide the capsule is for what it says (the mark alone when nothing goes on).
+pub fn capsule_width(ctx: &egui::Context, s: &Snapshot) -> f32 {
+    let parts = parts(s);
+    if parts.is_empty() {
+        return H;
+    }
+    let words: f32 = parts
+        .iter()
+        .map(|(_, _, t)| {
+            ctx.fonts_mut(|f| {
+                f.layout_no_wrap(t.clone(), FontId::proportional(PART_FONT), Color32::WHITE)
+                    .size()
+                    .x
+            })
+        })
+        .sum();
+    (C * 2.0
+        + 4.0
+        + words
+        + parts.len() as f32 * MARK_W
+        + (parts.len() - 1) as f32 * PART_GAP
+        + 16.0)
+        .ceil()
+}
+
+/// The capsule in `rect`: its body, the mark in its ring of light, the parts in words. Asks for
+/// its next frame itself (smooth while something works or waits).
+pub fn paint_capsule(ui: &egui::Ui, rect: Rect, s: &Snapshot, hovered: bool) {
     let p = pal(ui);
     let painter = ui.painter_at(rect);
-    let c = rect.center();
-    let t = ui.input(|i| i.time);
-    let tf = t as f32;
-    let ring = ring_color(p, s);
-    let disc = if hovered { DISC + 1.5 } else { DISC };
-    // a soft shadow so it reads on any background
-    for (k, a) in [(7.0, 0.05), (4.5, 0.08), (2.5, 0.12)] {
-        painter.circle_filled(
-            c + vec2(0.0, 2.0),
-            disc + k,
+    let t = ui.input(|i| i.time) as f32;
+    let body = rect.shrink(3.0);
+    let r = body.height() / 2.0;
+    // a soft shadow, the body, its edge
+    for (k, a) in [(5.0, 0.04), (3.0, 0.07), (1.5, 0.10)] {
+        painter.rect_filled(
+            body.expand(k).translate(vec2(0.0, 1.5)),
+            r + k,
             Color32::from_black_alpha((a * 255.0) as u8),
         );
     }
-    let r = disc + 6.0;
+    painter.rect(
+        body,
+        r,
+        p.base,
+        Stroke::new(
+            1.0,
+            if hovered {
+                p.accent_hover
+            } else {
+                p.border_strong
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    // the mark: layers on a green disc, its ring of light
+    let c = pos2(rect.left() + C, rect.center().y);
+    let ring = ring_color(p, s);
+    let rr = DISC + 4.0;
     match s.mood {
         Mood::Working => {
-            // the ring glows and lights run round it (like the Dashboard's lines)
-            let breath = (tf * 2.0).sin() * 0.5 + 0.5;
-            painter.circle_stroke(
-                c,
-                r + 2.0 * breath,
-                Stroke::new(5.0, theme::alpha(ring, 0.12)),
-            );
-            painter.circle_stroke(c, r, Stroke::new(2.5, theme::alpha(ring, 0.45)));
-            let speed = 2.4;
-            for k in 0..3 {
-                let a = tf * speed + k as f32 * std::f32::consts::TAU / 3.0;
-                let at = c + vec2(a.cos(), a.sin()) * r;
-                painter.circle_filled(at, 6.0, theme::alpha(ring, 0.18));
-                painter.circle_filled(at, 3.2, theme::alpha(Color32::WHITE, 0.9));
-                // a short tail behind each light
-                let tail: Vec<Pos2> = (0..8)
+            painter.circle_stroke(c, rr, Stroke::new(2.0, theme::alpha(ring, 0.30)));
+            for k in 0..2 {
+                let a0 = t * 3.0 + k as f32 * std::f32::consts::PI;
+                let arc: Vec<Pos2> = (0..12)
                     .map(|j| {
-                        let b = a - j as f32 * 0.07;
-                        c + vec2(b.cos(), b.sin()) * r
+                        let b = a0 - j as f32 * 0.09;
+                        c + vec2(b.cos(), b.sin()) * rr
                     })
                     .collect();
-                painter.add(egui::Shape::line(
-                    tail,
-                    Stroke::new(2.5, theme::alpha(ring, 0.8)),
-                ));
+                painter.add(egui::Shape::line(arc, Stroke::new(2.5, ring)));
+                painter.circle_filled(c + vec2(a0.cos(), a0.sin()) * rr, 2.6, Color32::WHITE);
             }
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(33));
         }
         Mood::NeedsYou => {
-            let breath = (tf * 2.6).sin() * 0.5 + 0.5;
+            let breath = (t * 2.6).sin() * 0.5 + 0.5;
             painter.circle_stroke(
                 c,
-                r + 1.5 * breath,
-                Stroke::new(7.0, theme::alpha(ring, 0.10 + 0.18 * breath)),
+                rr + 1.0,
+                Stroke::new(4.0, theme::alpha(ring, 0.15 + 0.2 * breath)),
             );
             painter.circle_stroke(
                 c,
-                r,
-                Stroke::new(3.0, theme::alpha(ring, 0.45 + 0.5 * breath)),
+                rr,
+                Stroke::new(2.0, theme::alpha(ring, 0.5 + 0.5 * breath)),
             );
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(40));
         }
         Mood::Ready => {
-            painter.circle_stroke(c, r, Stroke::new(2.5, theme::alpha(ring, 0.75)));
+            painter.circle_stroke(c, rr, Stroke::new(2.0, theme::alpha(ring, 0.8)));
         }
         Mood::Idle => {
-            painter.circle_stroke(c, r, Stroke::new(1.5, theme::alpha(ring, 0.35)));
+            painter.circle_stroke(c, rr, Stroke::new(1.5, theme::alpha(ring, 0.35)));
         }
     }
-    painter.circle_filled(c, disc, p.accent);
-    painter.circle_stroke(
-        c,
-        disc,
-        Stroke::new(1.0, theme::alpha(Color32::WHITE, 0.18)),
-    );
-    let (name, next) = crate::menubar::frame_at(s.mood, t);
-    if let Some(tex) = wolf(ui.ctx(), name) {
-        let side = disc * 1.5;
-        painter.image(
-            tex.id(),
-            Rect::from_center_size(c + vec2(0.0, 1.0), vec2(side, side)),
-            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            p.on_accent,
-        );
-    }
-    if !matches!(s.mood, Mood::Working | Mood::NeedsYou) {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64(next.max(0.05)));
-    }
-    if let Some((n, g)) = badge(s) {
-        let fill = match g {
-            Group::NeedsYou if s.failed => p.red,
-            Group::NeedsYou => p.yellow,
-            _ => p.accent_hover,
+    painter.circle_filled(c, DISC, p.accent);
+    crate::icons::paint(&painter, "layers", c, DISC * 1.3, p.on_accent);
+    // what's going on, in words
+    let mut x = rect.left() + C * 2.0 + 4.0;
+    for (g, _, words) in parts(s) {
+        let mc = pos2(x + 5.0, rect.center().y);
+        match g {
+            Group::NeedsYou => {
+                painter.circle_filled(mc, 4.5, if s.failed { p.red } else { p.yellow });
+            }
+            Group::Working => {
+                painter.circle_stroke(mc, 4.5, Stroke::new(1.8, theme::alpha(p.accent_hover, 0.3)));
+                let a0 = t * 5.0;
+                let arc: Vec<Pos2> = (0..=8)
+                    .map(|j| {
+                        let b = a0 + j as f32 * 0.22;
+                        mc + vec2(b.cos(), b.sin()) * 4.5
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(arc, Stroke::new(1.8, p.accent_hover)));
+            }
+            _ => crate::icons::paint(&painter, "check", mc, 12.0, p.accent_hover),
+        }
+        x += MARK_W;
+        let color = match g {
+            Group::NeedsYou => p.text_strong,
+            _ => p.text,
         };
-        let at = c + vec2(disc * 0.78, -disc * 0.78);
-        let text = if n > 9 {
-            "9+".to_string()
-        } else {
-            n.to_string()
-        };
-        let g = painter.layout_no_wrap(text, FontId::proportional(11.0), ink_on(fill));
-        let rr = (g.size().x / 2.0 + 5.0).max(9.0);
-        painter.circle_filled(at, rr + 1.5, p.base);
-        painter.circle_filled(at, rr, fill);
-        painter.galley(at - g.size() / 2.0, g, ink_on(fill));
+        let job = theme::weighted_job(&words, PART_FONT, theme::MEDIUM, color);
+        let g = painter.layout_job(job);
+        let w = g.size().x;
+        painter.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, color);
+        x += w + PART_GAP;
     }
 }
 
-/// The wolf filling `ui` (its window): drag to move it (the system moves the window), click /
-/// double-click. `hovered` = the pointer is over it.
-pub fn orb(ui: &mut egui::Ui, s: &Snapshot) -> (bool, Vec<OrbEv>) {
+/// The capsule filling `ui` (its window): drag to move it (the system moves the window), click
+/// (the panel) / double-click (FoxLayers). Returns whether the pointer is on it and what
+/// happened.
+pub fn capsule(ui: &mut egui::Ui, s: &Snapshot) -> (bool, Vec<OrbEv>) {
     let rect = ui.max_rect();
-    let hit = Rect::from_center_size(rect.center(), vec2(DISC * 2.0 + 10.0, DISC * 2.0 + 10.0));
     let resp = ui.interact(
-        hit,
-        egui::Id::unique("floating_orb"),
+        rect.shrink(2.0),
+        egui::Id::unique("floating_capsule"),
         Sense::click_and_drag(),
     );
     let hovered = resp.hovered();
-    paint_orb(ui, rect, s, hovered);
+    paint_capsule(ui, rect, s, hovered);
     let mut out = Vec::new();
     if resp.drag_started() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -482,7 +491,7 @@ pub enum PanelEv {
     Quiet(bool),
     /// FoxLayers itself (the Dashboard).
     OpenApp,
-    /// Turn the floating wolf off.
+    /// Turn the floating status off.
     Hide,
     /// Close the panel.
     Close,
@@ -531,7 +540,7 @@ fn status_text(c: &Chat, now: i64) -> String {
     }
 }
 
-/// The panel beside the wolf: what's going on, every project with a dot per chat, its chats
+/// The panel above the capsule: what's going on, every project with a dot per chat, its chats
 /// (status dot, title, what it does, how long), Open FoxLayers / Hide. Returns what was asked
 /// for and the height it needs.
 pub fn panel(
@@ -661,12 +670,10 @@ pub fn panel(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(
-                            egui::Button::new(
-                                RichText::new("Hide the wolf").size(11.5).color(p.subtext),
-                            )
-                            .frame(false),
+                            egui::Button::new(RichText::new("Hide").size(11.5).color(p.subtext))
+                                .frame(false),
                         )
-                        .on_hover_text("Settings → General → Floating wolf brings it back")
+                        .on_hover_text("Settings → General → Floating status brings it back")
                         .clicked()
                     {
                         out.push(PanelEv::Hide);
@@ -825,7 +832,7 @@ fn chat_row(ui: &mut egui::Ui, p: &theme::Palette, c: &Chat) -> Option<RowEv> {
 // Speech bubbles
 // ---------------------------------------------------------------------------
 
-/// A notification shown as a speech bubble beside the wolf (instead of the system's).
+/// A notification shown as a speech bubble above the capsule (instead of the system's).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
     pub title: String,
@@ -966,7 +973,10 @@ mod tests {
         assert_eq!(a.chats[0].doing, "editing src/a.rs");
         assert_eq!(a.chats[1].doing, "ready for review · 2 files");
         assert_eq!(s.mood, Mood::NeedsYou);
-        assert_eq!(badge(&s), Some((1, Group::NeedsYou)));
+        assert_eq!(
+            parts(&s).iter().map(|p| p.2.as_str()).collect::<Vec<_>>(),
+            ["1 needs you", "1 working", "1 ready"]
+        );
         assert_eq!(summary(&s), "1 working · 1 needs you · 1 ready");
         assert_eq!(status_text(&a.chats[0], 0), "1:15");
         let waited = Chat {
@@ -977,7 +987,7 @@ mod tests {
         // nothing at all
         let none = snapshot(&[], &looks, &pulses);
         assert_eq!(summary(&none), "Nothing running");
-        assert_eq!(badge(&none), None);
+        assert!(parts(&none).is_empty());
         assert_eq!(none.mood, Mood::Idle);
     }
 
@@ -985,21 +995,29 @@ mod tests {
     fn where_it_goes() {
         let m = vec2(1440.0, 900.0);
         let p = start_pos(m);
-        assert!(p.x + ORB <= m.x && p.x > m.x - 120.0, "at the right: {p:?}");
-        assert!(p.y + ORB <= m.y - 100.0, "above the Dock: {p:?}");
+        assert!(p.x + H <= m.x && p.x > m.x - 120.0, "at the right: {p:?}");
+        assert!(p.y + H <= m.y - 100.0, "above the Dock: {p:?}");
         // a place saved on a bigger screen comes back onto this one
         assert_eq!(
-            clamp_pos(pos2(3000.0, 2000.0), m),
-            pos2(m.x - ORB, m.y - ORB)
+            clamp_pos(pos2(3000.0, 2000.0), 200.0, m),
+            pos2(m.x - 200.0, m.y - H)
         );
-        // the panel on the wolf's left, level with its bottom; on its right near the left edge
-        let orb = Rect::from_min_size(pos2(1300.0, 700.0), vec2(ORB, ORB));
-        let at = beside(orb, vec2(PANEL_W, 300.0), m);
-        assert_eq!(at, pos2(1300.0 - 6.0 - PANEL_W, 700.0 + ORB - 300.0));
-        let left = Rect::from_min_size(pos2(10.0, 700.0), vec2(ORB, ORB));
-        assert_eq!(beside(left, vec2(PANEL_W, 300.0), m).x, 10.0 + ORB + 6.0);
-        // a tall panel stays on the screen
-        let tall = beside(orb, vec2(PANEL_W, 2000.0), m);
-        assert_eq!(tall.y, 24.0);
+        // on the right half it grows to the left, on the left half to the right
+        assert_eq!(
+            regrow(pos2(1376.0, 700.0), H, 260.0, m),
+            pos2(1376.0 + H - 260.0, 700.0)
+        );
+        assert_eq!(regrow(pos2(20.0, 700.0), H, 260.0, m), pos2(20.0, 700.0));
+        // the panel over the capsule, lined up with its right edge (left edge on the left)
+        let cap = Rect::from_min_size(pos2(1200.0, 700.0), vec2(220.0, H));
+        assert_eq!(
+            above(cap, vec2(PANEL_W, 300.0), m),
+            pos2(1420.0 - PANEL_W, 700.0 - 8.0 - 300.0)
+        );
+        let left = Rect::from_min_size(pos2(10.0, 700.0), vec2(220.0, H));
+        assert_eq!(above(left, vec2(PANEL_W, 300.0), m).x, 10.0);
+        // no room above: under it
+        let top = Rect::from_min_size(pos2(1200.0, 40.0), vec2(220.0, H));
+        assert_eq!(above(top, vec2(PANEL_W, 300.0), m).y, 40.0 + H + 8.0);
     }
 }

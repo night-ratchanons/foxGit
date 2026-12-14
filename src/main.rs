@@ -125,7 +125,7 @@ fn main() -> eframe::Result {
         .with_app_id(APP_NAME)
         .with_inner_size([1320.0, 820.0])
         .with_min_inner_size([800.0, 500.0]);
-    // macOS: the GL surfaces can be transparent (the floating wolf's round window,
+    // macOS: the GL surfaces can be transparent (the floating status capsule,
     // `app/floating.rs`); the main window itself is covered by its panels
     if cfg!(target_os = "macos") {
         viewport = viewport.with_transparent(true);

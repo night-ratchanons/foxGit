@@ -92,7 +92,7 @@ impl Page {
     fn keywords(self) -> &'static str {
         match self {
             Page::General => {
-                "appearance theme dark light tabs project menu bar wolf keep running window close terminal font size editor vscode cursor zed open floating float bubble overlay pet"
+                "appearance theme dark light tabs project menu bar wolf keep running window close quit terminal font size editor vscode cursor zed open floating float status capsule bubble overlay pet"
             }
             Page::Notifications => {
                 "notifications notification banner system allow permission sound sounds chime alert ding beep volume mute quiet finished needs you new work review ci"
@@ -573,17 +573,18 @@ impl FoxGitApp {
                      when work is ready) and brings the window back. Off: closing the window quits.",
                 );
                 ui.end_row();
-                ui.label("Floating wolf");
+                ui.label("Floating status");
                 ui.checkbox(
                     &mut self.floating.saved.on,
                     "Show FoxLayers on your screen while you're in another app",
                 )
                 .on_hover_text(
-                    "A wolf in a ring of light at the edge of your screen: light runs round it \
-                     while agents work, it glows yellow when a chat needs you. Hover or click it \
-                     for every project's chats; click a chat to answer it in a window of its own. \
-                     Drag it anywhere. While it's shown, notifications are speech bubbles beside \
-                     it.",
+                    "A small FoxLayers capsule at the edge of your screen that says what's going \
+                     on (1 needs you · 2 working · 1 ready): light runs round its icon while \
+                     agents work, it glows yellow when a chat needs you. Click it for every \
+                     project's chats; click a chat to answer it in a window of its own (Esc or a \
+                     click anywhere else closes it). Drag it anywhere. While it's shown, \
+                     notifications are speech bubbles above it.",
                 );
                 ui.end_row();
             });

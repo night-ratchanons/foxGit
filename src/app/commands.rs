@@ -659,7 +659,7 @@ impl FoxGitApp {
                         self.agents.demo_background(id, arg == "open");
                     }
                 }
-                // the floating wolf drawn inside the window (its own window never shows in
+                // the floating status drawn inside the window (its own window never shows in
                 // `FOXGIT_SHOT` pictures); `panel` = its panel open, `note` = a speech bubble
                 "floating" => self.floating.demo = Some(arg.to_string()),
                 // the real floating windows: its panel open, or (`chat`) the open chat's window

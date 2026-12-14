@@ -5,6 +5,25 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-12-15
+
+### Changed
+- **A new floating status (macOS).** The wolf is gone: in its place a small capsule with the
+  FoxLayers Layers icon and what's going on in words — "1 needs you · 2 working · 1 ready". The
+  ring of light round the icon still runs while agents work and glows yellow when a chat needs
+  you. It grows away from the screen edge it sits at, and the panel and bubbles open above it.
+- **Clicks only.** Hovering the capsule no longer opens anything: click it to open the panel,
+  click again (or press Esc, or click anywhere else) to close it.
+- **The chat window closes like a popup.** Esc, ⌘W or a click anywhere outside it closes the
+  chat window opened from the capsule — what you typed stays in the chat.
+- **⌘Q keeps FoxLayers running.** With "Keep running in the menu bar" on, ⌘Q now hides FoxLayers
+  into the menu bar like closing the window does, so agents keep working. Quit from the menu
+  bar wolf's menu to really quit.
+
+### Fixed
+- Clicking the floating status, its panel or its chat window could bring FoxLayers' main window
+  back out of the menu bar, and the panel could open and close by itself as the mouse passed.
+
 ## [0.7.4] - 2026-12-15
 
 ### New

@@ -3821,7 +3821,7 @@ impl Agents {
     }
 
     /// Allow what a chat asks to do (its first permission ask — not a question) from outside
-    /// its page (the floating wolf's panel). False = nothing to allow.
+    /// its page (the floating status panel). False = nothing to allow.
     pub fn quick_allow(&mut self, id: u64) -> bool {
         let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) else {
             return false;
@@ -3838,7 +3838,7 @@ impl Agents {
         true
     }
 
-    /// Stop a chat's turn from outside its page (the floating wolf's panel).
+    /// Stop a chat's turn from outside its page (the floating status panel).
     pub fn quick_stop(&mut self, id: u64) {
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
             if t.runner.is_some() {

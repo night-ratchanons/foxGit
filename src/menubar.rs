@@ -157,6 +157,8 @@ mod imp {
         pub hidden: bool,
         /// The app was active last time we looked (hidden: activated again → show the window).
         was_active: bool,
+        /// ⌘Q is ours (`trap_quit`).
+        quit_trapped: bool,
     }
 
     impl Default for MenuBar {
@@ -172,6 +174,7 @@ mod imp {
                 clicks: None,
                 hidden: false,
                 was_active: true,
+                quit_trapped: false,
             }
         }
     }
@@ -203,16 +206,82 @@ mod imp {
         Some(objc2_app_kit::NSApplication::sharedApplication(mtm))
     }
 
+    // ⌘Q: the app menu's Quit (key "q") asks this instead of ending FoxLayers at once, so the
+    // app can keep running in the menu bar like a closed window does (`take_quit`).
+    static QUIT_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static QUIT_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+
+    objc2::define_class!(
+        // SAFETY: NSObject has no subclassing requirements; `QuitTrap` has no Drop.
+        #[unsafe(super(objc2::runtime::NSObject))]
+        #[thread_kind = objc2::MainThreadOnly]
+        struct QuitTrap;
+
+        impl QuitTrap {
+            #[unsafe(method(quitPressed:))]
+            fn quit_pressed(&self, _sender: Option<&objc2::runtime::AnyObject>) {
+                QUIT_ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
+                if let Some(ctx) = QUIT_CTX.get() {
+                    ctx.request_repaint();
+                }
+            }
+        }
+    );
+
+    /// Point every ⌘Q item of the app's menu at the trap; false = no menu yet (try again later).
+    fn trap_quit(ctx: &egui::Context) -> bool {
+        use objc2::{msg_send, sel, MainThreadOnly};
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return false;
+        };
+        let Some(menu) = objc2_app_kit::NSApplication::sharedApplication(mtm).mainMenu() else {
+            return false;
+        };
+        let _ = QUIT_CTX.set(ctx.clone());
+        let trap: objc2::rc::Retained<QuitTrap> =
+            // SAFETY: NSObject's designated initializer on a freshly allocated object
+            unsafe { msg_send![QuitTrap::alloc(mtm), init] };
+        let mut found = false;
+        for top in menu.itemArray().iter() {
+            let Some(sub) = top.submenu() else { continue };
+            for item in sub.itemArray().iter() {
+                if item.keyEquivalent().to_string() == "q" {
+                    // SAFETY: the trap lives for the whole run (forgotten below) and answers
+                    // `quitPressed:`
+                    unsafe {
+                        item.setTarget(Some(&trap));
+                        item.setAction(Some(sel!(quitPressed:)));
+                    }
+                    found = true;
+                }
+            }
+        }
+        if found {
+            std::mem::forget(trap);
+        }
+        found
+    }
+
     impl MenuBar {
         /// The status item is there: closing the window can leave FoxLayers running.
         pub fn available(&self) -> bool {
             self.tray.is_some()
         }
 
+        /// ⌘Q was pressed (the app menu's Quit) since last asked — the app decides: into the
+        /// menu bar, or quit.
+        pub fn take_quit(&mut self, ctx: &egui::Context) -> bool {
+            if !self.quit_trapped {
+                self.quit_trapped = trap_quit(ctx);
+            }
+            QUIT_ASKED.swap(false, std::sync::atomic::Ordering::Relaxed)
+        }
+
         /// Every frame (also while hidden, from `App::logic`): the wolf's frame, the menu, and
         /// what was clicked. Asks for the next tick itself.
         /// `scale` = pixels per point (the icon's position comes in pixels); `popover` = the quick
-        /// panel is open (the app is active because of it, not opened again).
+        /// panel or one of the floating status windows is in use (the app is active because of it,
+        /// not opened again).
         pub fn tick(
             &mut self,
             ctx: &egui::Context,
@@ -422,6 +491,9 @@ mod imp {
             Vec::new()
         }
         pub fn activate(&self) {}
+        pub fn take_quit(&mut self, _: &egui::Context) -> bool {
+            false
+        }
         pub fn hide_window(&mut self, _: &egui::Context) {}
         pub fn show_window(&mut self, ctx: &egui::Context) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));

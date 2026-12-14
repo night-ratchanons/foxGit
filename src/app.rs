@@ -699,7 +699,7 @@ struct Saved {
     /// System notifications (Settings → Notifications).
     #[serde(default)]
     notifications: crate::notifications::Prefs,
-    /// The floating wolf: on / off, where it was left (`app/floating.rs`).
+    /// The floating status: on / off, where it was left (`app/floating.rs`).
     #[serde(default)]
     floating: floating::FloatSaved,
 }
@@ -814,7 +814,7 @@ pub struct FoxGitApp {
     pub(crate) sounds: crate::sound::Sounds,
     /// System notifications: on, also while in front (`Saved::notifications`).
     pub(crate) notify_prefs: crate::notifications::Prefs,
-    /// The floating wolf on the screen while FoxLayers isn't in front (`app/floating.rs`).
+    /// The floating status on the screen while FoxLayers isn't in front (`app/floating.rs`).
     floating: floating::Floating,
     /// The menu bar wolf; closing the window keeps FoxLayers running there (`keep_running`)
     /// unless it's quitting for real (Quit in its menu, an update's restart).
@@ -1450,9 +1450,9 @@ impl FoxGitApp {
         let scale = ctx
             .input(|i| i.viewport().native_pixels_per_point)
             .unwrap_or(2.0);
-        let events = self
-            .menubar
-            .tick(ctx, &ws, self.keep_running, scale, self.popover.open);
+        // the quick panel or a floating window activated FoxLayers: that isn't "opened again"
+        let holds = self.popover.open || self.floating.holds_app(ctx.input(|i| i.time));
+        let events = self.menubar.tick(ctx, &ws, self.keep_running, scale, holds);
         for e in events {
             match e {
                 crate::menubar::Event::Popover(anchor) => {
@@ -1479,12 +1479,18 @@ impl FoxGitApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint();
         }
-        if ctx.input(|i| i.viewport().close_requested())
-            && self.keep_running
-            && !self.quitting
-            && self.menubar.available()
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        // ⌘Q: like closing the window while FoxLayers keeps running in the menu bar (agents
+        // keep working); it quits from the wolf's menu (or when that's off)
+        let quit_key = self.menubar.take_quit(ctx);
+        if quit_key && !(self.keep_running && self.menubar.available()) {
+            self.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        let close = ctx.input(|i| i.viewport().close_requested());
+        if (close || quit_key) && self.keep_running && !self.quitting && self.menubar.available() {
+            if close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
             self.menubar.hide_window(ctx);
             if !self.told_menubar && self.notify_prefs.on {
                 self.told_menubar = true;
@@ -5086,7 +5092,7 @@ impl eframe::App for FoxGitApp {
         if self.tabs.iter().any(|t| t.is_loading()) {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
-        // the floating wolf (its window runs while the main window is hidden too)
+        // the floating status (its window runs while the main window is hidden too)
         self.floating_logic(ctx);
     }
 
@@ -5248,7 +5254,7 @@ impl eframe::App for FoxGitApp {
     }
 
     /// A downloaded update installs once FoxLayers has quit.
-    /// macOS: windows clear to transparent (the floating wolf's round window); the main window
+    /// macOS: windows clear to transparent (the floating status capsule); the main window
     /// is covered by its panels, the others by their frames.
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         if cfg!(target_os = "macos") {
@@ -5402,7 +5408,7 @@ fn os_notify(
     if !prefs.on || (focused && !prefs.in_front) {
         return;
     }
-    // the floating wolf shows it as a speech bubble instead
+    // the floating status shows it as a speech bubble instead
     if float.note(title, body, chat, ctx.input(|i| i.time)) {
         ctx.request_repaint();
         return;
@@ -5543,7 +5549,7 @@ mod tests {
         assert_eq!(s.sounds, crate::sound::Prefs::default());
         // system notifications: on, not while FoxLayers is in front
         assert_eq!(s.notifications, crate::notifications::Prefs::default());
-        // the floating wolf: on, at the bottom right
+        // the floating status: on, at the bottom right
         assert_eq!(s.floating, super::floating::FloatSaved::default());
         assert!(s.floating.on && s.floating.pos.is_none());
         // the theme: older saves (look < 2) follow the system once — nothing saved yet

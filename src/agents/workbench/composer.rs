@@ -41,7 +41,7 @@ pub(super) fn menu_open(ctx: &egui::Context, t: &Task) -> bool {
     menu(t).is_some() && ctx.memory(|m| m.has_focus(input_id(t.id)))
 }
 
-fn shot_id(task: u64) -> egui::Id {
+pub(super) fn shot_id(task: u64) -> egui::Id {
     egui::Id::unique(("agent_wb_shot", task))
 }
 

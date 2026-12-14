@@ -755,6 +755,12 @@ fn shortcuts(ctx: &egui::Context, layer: egui::LayerId, t: &mut Task, cx: &mut C
     }
 }
 
+/// A screenshot for this chat's message box is being taken (another app has the keyboard
+/// meanwhile — the floating chat window doesn't close for that).
+pub fn taking_shot(ctx: &egui::Context, task: u64) -> bool {
+    crate::agents::attach::shot_busy(ctx, composer::shot_id(task))
+}
+
 /// What needs `Agents` again, after the task was drawn.
 fn after(a: &mut Agents, id: u64, mut cx: Cx) -> Vec<TaskAction> {
     if let Some(act) = cx.signin.take() {

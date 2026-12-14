@@ -251,7 +251,7 @@ pub fn ago(ts: i64, now: i64) -> String {
 }
 
 /// How long ago, to the second while it's recent — "45s ago", "3m 12s ago", "2h 5m ago",
-/// "3d ago": how long a chat has waited on you or been done (the Dashboard, the floating wolf).
+/// "3d ago": how long a chat has waited on you or been done (the Dashboard, the floating status).
 pub fn ago_exact(ts: i64, now: i64) -> String {
     let d = (now - ts).max(0);
     match d {

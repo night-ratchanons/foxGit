@@ -369,7 +369,7 @@ impl Sounds {
         self.due.push(e);
     }
 
-    /// Forget what was about to ring (Quiet on the floating wolf's panel).
+    /// Forget what was about to ring (Quiet on the floating status panel).
     pub fn silence(&mut self) {
         self.due.clear();
     }
