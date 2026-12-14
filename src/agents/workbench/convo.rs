@@ -27,6 +27,7 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
             bottom: 4,
         }))
         .show(ui, |ui| {
+            super::find::bar(ui, t, lk);
             egui::ScrollArea::vertical()
                 .id_salt(("agent_wb_log", t.id))
                 .stick_to_bottom(true)
@@ -54,6 +55,9 @@ fn log_rows(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, viewport: e
     let n = rows.len();
     let mut who_due = false;
     let mut approve = false;
+    // find (⌘F): rows with a match are tinted, the current one scrolled to
+    let marks = super::find::Marks::of(t);
+    let mut scrolled = false;
     for (k, row) in rows.iter().enumerate() {
         let key = row.first();
         let first_role = t.log[key].role;
@@ -64,7 +68,10 @@ fn log_rows(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, viewport: e
             if let Some(h) = t.x.wb.heights.get(&key).copied() {
                 let y = ui.cursor().top() - top0;
                 if y + h < viewport.top() - 400.0 || y > viewport.bottom() + 400.0 {
-                    ui.allocate_space(vec2(width, h));
+                    let (_, rect) = ui.allocate_space(vec2(width, h));
+                    if let Some(m) = &marks {
+                        scrolled |= m.mark(ui, row, rect, None, lk);
+                    }
                     if is_you {
                         who_due = true;
                     } else if wants_who {
@@ -74,6 +81,7 @@ fn log_rows(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, viewport: e
                 }
             }
         }
+        let bg = marks.as_ref().map(|_| super::find::Marks::under(ui));
         let r = ui
             .scope(|ui| {
                 if wants_who && who_due {
@@ -91,12 +99,18 @@ fn log_rows(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, viewport: e
                 }
             })
             .response;
+        if let Some(m) = &marks {
+            scrolled |= m.mark(ui, row, r.rect, bg, lk);
+        }
         t.x.wb.heights.insert(key, r.rect.height());
         if is_you {
             who_due = true;
         } else if wants_who {
             who_due = false;
         }
+    }
+    if scrolled {
+        super::find::scrolled(t, ui.ctx());
     }
     if approve {
         t.plan = false;

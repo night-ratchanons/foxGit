@@ -16,6 +16,7 @@
 
 mod composer;
 mod convo;
+pub mod find;
 mod header;
 mod inspector;
 pub mod model;
@@ -91,6 +92,8 @@ pub struct ChatState {
     /// Files the agent's answers name that can be shown (answer's log line → when looked,
     /// the text's length, the files there): looked at again now and then, not every frame.
     pics: HashMap<usize, AnswerPics>,
+    /// The find bar (⌘F, `find.rs`).
+    pub find: find::FindState,
 }
 
 /// When an answer's files were looked at, the text's length then, and the files that are there
@@ -598,7 +601,8 @@ fn main_terminal(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, runnin
     }
 }
 
-/// ⌘B inspector · ⌘L composer · ⌘⌥1–6 tabs · Esc stops a running turn.
+/// ⌘B inspector · ⌘L composer · ⌘F find · ⌘⌥1–6 tabs · Esc closes the find bar, else stops a
+/// running turn.
 fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
     use egui::{Key, Modifiers as M};
     if cx.modal {
@@ -641,6 +645,10 @@ fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
                 Tab::Info,
             ][k],
         );
+    }
+    // ⌘F finds in the chat; Esc closes its bar before it would stop anything
+    if find::keys(ctx, t) {
+        return;
     }
     // Esc: stop — unless a menu / popup / rename / another text field wants it
     if running && ctx.input(|i| i.key_pressed(Key::Escape)) {

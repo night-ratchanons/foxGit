@@ -53,6 +53,11 @@ pub enum Cmd {
     OpenFile(std::path::PathBuf, String),
     /// A GitHub pull request / issue from the inbox (`owner/name`, number, is a PR).
     OpenItem(String, u64, bool),
+    /// A message in a chat that's there (repository, chat, log line, the query): the chat
+    /// with its find bar on the query.
+    ChatLine(std::path::PathBuf, u64, usize, String),
+    /// A message in a discarded chat (archive key, log line, the query): its transcript.
+    ArchivedChat(String, usize, String),
 }
 
 #[derive(Clone)]
@@ -63,6 +68,10 @@ pub struct Item {
     pub cmd: Cmd,
     /// Listed only once something is typed (files: too many to show by default).
     pub typed: bool,
+    /// Found by its own search (chat messages): listed with this score, not fuzzy-matched.
+    pub rank: Option<i32>,
+    /// Bytes of `label` to mark (the match in a chat message).
+    pub mark: Option<std::ops::Range<usize>>,
 }
 
 impl Item {
@@ -73,7 +82,18 @@ impl Item {
             hint: String::new(),
             cmd,
             typed: false,
+            rank: None,
+            mark: None,
         }
+    }
+
+    /// Already matched by its own search: listed with score `rank`, `mark` of its label
+    /// marked.
+    pub fn found(mut self, rank: i32, mark: std::ops::Range<usize>) -> Self {
+        self.rank = Some(rank);
+        self.mark = Some(mark);
+        self.typed = true;
+        self
     }
 
     /// Only listed when something is typed.
@@ -134,6 +154,11 @@ impl Palette {
         self.open
     }
 
+    /// What's typed.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
     pub fn open(&mut self, items: Vec<Item>) {
         self.open = true;
         self.query.clear();
@@ -166,7 +191,9 @@ impl Palette {
             .enumerate()
             .filter(|(_, it)| typed || !it.typed)
             .filter_map(|(i, it)| {
-                score(&self.query, &format!("{} {}", it.label, it.group)).map(|s| (s, i))
+                it.rank
+                    .or_else(|| score(&self.query, &format!("{} {}", it.label, it.group)))
+                    .map(|s| (s, i))
             })
             .collect();
         if typed {
@@ -233,7 +260,9 @@ impl Palette {
                         ui.set_width(width);
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut self.query)
-                                .hint_text("Go to a file, workspace, task, branch or command…")
+                                .hint_text(
+                                    "Go to a file, chat, workspace, task, branch or command…",
+                                )
                                 .desired_width(f32::INFINITY)
                                 .font(FontId::proportional(16.0))
                                 .margin(vec2(10.0, 8.0)),
@@ -296,12 +325,20 @@ impl Palette {
                                         rect.min,
                                         pos2(rect.right() - 18.0 - rw, rect.bottom()),
                                     );
-                                    painter.with_clip_rect(lclip).text(
-                                        pos2(rect.left() + 10.0, rect.center().y),
-                                        egui::Align2::LEFT_CENTER,
+                                    let fg = if sel { p.sel_text } else { p.text_strong };
+                                    let lg = painter.layout_job(label_job(
                                         &it.label,
-                                        FontId::proportional(14.0),
-                                        if sel { p.sel_text } else { p.text_strong },
+                                        it.mark.clone(),
+                                        fg,
+                                        crate::theme::alpha(p.yellow, 0.32),
+                                    ));
+                                    painter.with_clip_rect(lclip).galley(
+                                        pos2(
+                                            rect.left() + 10.0,
+                                            rect.center().y - lg.size().y / 2.0,
+                                        ),
+                                        lg,
+                                        fg,
                                     );
                                     if resp.clicked() {
                                         picked = Some(it.cmd.clone());
@@ -327,6 +364,40 @@ impl Palette {
         }
         picked
     }
+}
+
+/// A row's label on one line, `mark` of it on a tinted background.
+fn label_job(
+    label: &str,
+    mark: Option<std::ops::Range<usize>>,
+    fg: egui::Color32,
+    mark_bg: egui::Color32,
+) -> egui::text::LayoutJob {
+    let font = FontId::proportional(14.0);
+    let plain = egui::TextFormat::simple(font.clone(), fg);
+    let mut job = egui::text::LayoutJob::default();
+    match mark.filter(|m| {
+        m.start <= m.end
+            && m.end <= label.len()
+            && label.is_char_boundary(m.start)
+            && label.is_char_boundary(m.end)
+    }) {
+        Some(m) => {
+            job.append(&label[..m.start], 0.0, plain.clone());
+            job.append(
+                &label[m.clone()],
+                0.0,
+                egui::TextFormat {
+                    background: mark_bg,
+                    ..plain.clone()
+                },
+            );
+            job.append(&label[m.end..], 0.0, plain);
+        }
+        None => job.append(label, 0.0, plain),
+    }
+    job.wrap.max_rows = 1;
+    job
 }
 
 #[cfg(test)]

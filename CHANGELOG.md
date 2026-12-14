@@ -5,6 +5,18 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+### New
+- **Find in a chat.** ⌘F (Ctrl+F) opens a find bar over the conversation: type, see "3 of 12",
+  go through the matches with ↑ ↓ or Enter / ⇧Enter, Esc to close. It looks through everything
+  in the chat — your messages, the agent's answers, its tool calls and notes. Rows with a match
+  are marked, the current one scrolls into view and opens when it was folded (tool calls, a long
+  message). Esc closes the bar before it would stop a working agent.
+- **Search every chat.** Type in the jump bar (⌘K, or Search in the sidebar) and the **Chats**
+  group lists the messages that match, in every project's chats — merged ones too, and chats you
+  discarded. Pick one to open the chat with its find bar on that word. Discarded chats are now
+  kept in a history (the last 500): their hits open a read-only transcript with **Restore** (the
+  conversation in a new chat's message box) and **Delete from history**.
+
 ## [0.6.6] - 2026-12-14
 
 ### New
