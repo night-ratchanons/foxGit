@@ -284,6 +284,10 @@ fn changes(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, running: boo
     {
         match a {
             ReviewAction::Send(msg) => t.say(msg, &ctx),
+            ReviewAction::Quote(snippet) => {
+                super::quote::append(&mut t.input, &snippet);
+                t.x.wb.focus_input = true;
+            }
             ReviewAction::Open(path, line) => {
                 if let Err(e) = crate::desktop::open_in_editor(
                     &wt,
@@ -505,6 +509,8 @@ fn terminal(
         Cell::new(false),
         Cell::new(false),
     );
+    let w_quote = Cell::new(false);
+    let has_term = !t.run.is_empty();
     // the buttons on the right of the terminal strip (right to left)
     let extra = |ui: &mut egui::Ui, open: bool| {
         ui.spacing_mut().item_spacing.x = 3.0;
@@ -547,6 +553,14 @@ fn terminal(
                 w_shell.set(true);
                 ui.close();
             }
+            if ui
+                .add_enabled(has_term, egui::Button::new("Add terminal text to chat…"))
+                .on_hover_text("Pick part of what the terminal shows and put it in the message")
+                .clicked()
+            {
+                w_quote.set(true);
+                ui.close();
+            }
         });
         ui.add_space(4.0);
         if link(ui, "▶ Run app", ready && !run_cmd.trim().is_empty(), p)
@@ -560,6 +574,11 @@ fn terminal(
         }
     };
     let empty = t.run.is_empty();
+    if w_quote.get() {
+        if let Some(text) = t.run.active_contents() {
+            t.x.wb.quote = Some(super::quote::Quote::terminal(t.kind.name(), &text));
+        }
+    }
     if empty || !pr.term_open {
         // one row: what runs, and how to start something
         let alive = t.run.alive();

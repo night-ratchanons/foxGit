@@ -231,7 +231,7 @@ mod tests {
         git(&["commit", "-q", "-m", "first"]);
         let bin = tempfile::tempdir().unwrap();
         let exe = bin.path().join("claude");
-        std::fs::write(&exe, "#!/bin/sh\ncat > /dev/null\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n").unwrap();
+        std::fs::write(&exe, "#!/bin/sh\nIFS= read -r line\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n").unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let ctx = eframe::egui::Context::default();
         let mut a = Agents::new(

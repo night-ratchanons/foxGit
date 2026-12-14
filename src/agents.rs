@@ -10,17 +10,20 @@
 use crate::git;
 pub mod attach;
 pub mod automations;
+pub mod btw;
 mod checkpoint;
 pub mod clis;
 pub mod custom;
 mod files;
 pub mod hooks;
+pub mod host;
 mod meter;
 pub mod overview;
 pub mod panes;
 pub mod remote;
 pub mod signin;
 mod steps;
+mod suggest;
 mod tasklinks;
 pub mod workbench;
 pub mod workspace;
@@ -72,6 +75,8 @@ pub struct RunOpts {
     pub model: String,
     /// Think and propose first, don't change files.
     pub plan: bool,
+    /// Effort ("" = the agent's default; `clis::efforts`).
+    pub effort: String,
 }
 
 const PLAN_PREFIX: &str =
@@ -152,7 +157,19 @@ impl AgentKind {
         };
         match self {
             AgentKind::Claude => {
-                c.args(["-p", "--output-format", "stream-json", "--verbose"]);
+                // stdin stays open for the turn: FoxLayers answers its permission prompts and
+                // questions, and messages typed meanwhile reach it at its next step (host.rs)
+                c.args([
+                    "-p",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--input-format",
+                    "stream-json",
+                    "--permission-prompt-tool",
+                    "stdio",
+                    "--replay-user-messages",
+                ]);
                 c.args([
                     "--permission-mode",
                     if o.plan {
@@ -166,14 +183,17 @@ impl AgentKind {
                 if !o.model.is_empty() {
                     c.args(["--model", &o.model]);
                 }
+                if !o.effort.is_empty() {
+                    c.args(["--effort", &o.effort]);
+                }
                 if let Some(s) = resume {
                     c.args(["--resume", s]);
                     if fork {
                         c.arg("--fork-session");
                     }
                 }
-                // the prompt goes in on stdin: no length limit, nothing interpreted
-                (c, Some(prompt.to_string()))
+                // the prompt goes in on stdin as a stream-json message: no length limit
+                (c, Some(host::user_line(prompt)))
             }
             AgentKind::Codex => {
                 // Codex sandboxes its commands to the working directory. (`--full-auto` is
@@ -187,6 +207,10 @@ impl AgentKind {
                 ]);
                 if !o.model.is_empty() {
                     c.args(["-m", &o.model]);
+                }
+                if !o.effort.is_empty() {
+                    c.arg("-c")
+                        .arg(format!("model_reasoning_effort=\"{}\"", o.effort));
                 }
                 c.arg("-C").arg(cwd);
                 for img in attach::images_in(prompt, cwd) {
@@ -352,6 +376,21 @@ pub enum Ev {
     Usage(crate::usage::Turn),
     /// A plan-limit window the agent reported (Claude Code `rate_limit_event`).
     Limit(crate::usage::Window),
+    /// How much of the context window the conversation fills now (tokens — the latest model
+    /// call's input, Claude Code).
+    Context(u64),
+    /// The model's context window (tokens).
+    Window(u64),
+    /// The conversation was compacted: tokens before → after (`auto` = by the agent itself).
+    Compacted {
+        before: u64,
+        after: u64,
+        auto: bool,
+    },
+    /// The agent asks before doing something, or asks a question (`host.rs`).
+    Ask(host::Ask),
+    /// A message we wrote on its stdin was taken in (Claude Code `--replay-user-messages`).
+    Taken,
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -445,6 +484,15 @@ fn parse_claude(v: &Value, cwd: &str) -> Vec<Ev> {
                 out.push(Ev::Session(id));
             }
         }
+        "system" if v["subtype"] == "compact_boundary" => {
+            let m = &v["compact_metadata"];
+            out.push(Ev::Compacted {
+                before: m["pre_tokens"].as_u64().unwrap_or(0),
+                after: m["post_tokens"].as_u64().unwrap_or(0),
+                auto: m["trigger"].as_str() != Some("manual"),
+            });
+        }
+        "control_request" => out.extend(host::parse_ask(v).map(Ev::Ask)),
         "assistant" => {
             // Claude Code's own message when it can't reach the model: "Not logged in · Please
             // run /login" with `"error": "authentication_failed"` — not an answer
@@ -464,7 +512,23 @@ fn parse_claude(v: &Value, cwd: &str) -> Vec<Ev> {
                     _ => {}
                 }
             }
+            // the context it read for this call (not a sub-agent's)
+            let u = &v["message"]["usage"];
+            if v["parent_tool_use_id"].is_null() && u.is_object() {
+                let n = [
+                    "input_tokens",
+                    "cache_read_input_tokens",
+                    "cache_creation_input_tokens",
+                ]
+                .iter()
+                .filter_map(|k| u[*k].as_u64())
+                .sum::<u64>();
+                if n > 0 {
+                    out.push(Ev::Context(n));
+                }
+            }
         }
+        "user" if host::is_replay_of_ours(v) => out.push(Ev::Taken),
         "user" => {
             for b in v["message"]["content"].as_array().into_iter().flatten() {
                 if b["type"] == "tool_result" && b["is_error"] == true {
@@ -489,6 +553,13 @@ fn parse_claude(v: &Value, cwd: &str) -> Vec<Ev> {
                 v["total_cost_usd"].as_f64()
             };
             out.extend(turn.map(Ev::Usage));
+            let window = v["modelUsage"]
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.values())
+                .filter_map(|m| m["contextWindow"].as_u64())
+                .max();
+            out.extend(window.map(Ev::Window));
             let ok =
                 v["is_error"] != true && v["subtype"].as_str().unwrap_or("success") == "success";
             out.push(Ev::Result {
@@ -679,6 +750,8 @@ enum Msg {
     Exited(Option<i32>),
     /// Taken just before the agent started on this message.
     Checkpoint(checkpoint::Checkpoint),
+    /// Messages typed while it worked that the run ended without reading: they go next.
+    Unread(Vec<String>),
 }
 
 struct Runner {
@@ -686,6 +759,17 @@ struct Runner {
     child: Arc<Mutex<Option<Child>>>,
     /// Whether this run produced a result event (otherwise the exit code decides).
     got_result: bool,
+    /// Claude Code: its open stdin for the turn (answers, messages typed meanwhile, Stop).
+    io: Option<Arc<Mutex<host::Io>>>,
+}
+
+impl Runner {
+    /// Write a line on the turn's open stdin (false = it's closed, or not that kind of run).
+    fn with_io<R>(&self, f: impl FnOnce(&mut host::Io) -> R) -> Option<R> {
+        let io = self.io.as_ref()?;
+        let mut g = io.lock().ok()?;
+        g.open().then(|| f(&mut g))
+    }
 }
 
 pub struct Task {
@@ -804,6 +888,24 @@ struct Extra {
     signin_request: bool,
     /// The agent's session before this turn — a turn that never reached the model keeps it.
     session_before: Option<String>,
+    /// What the agent asks now and waits for: a permission, a question (`host.rs`).
+    asks: Vec<host::Ask>,
+    /// "Always allow" rules of this chat (`host::rule_matches`).
+    allow: Vec<String>,
+    /// How full its context window is: (tokens in use, the window; 0 = unknown).
+    context: (u64, u64),
+    /// Effort of the next turns ("" = the agent's default; `clis::efforts`).
+    effort: String,
+    /// The turn hit a usage limit: when to carry on by itself (Unix seconds), and what to send.
+    resume_at: Option<(i64, String)>,
+    /// A plan-limit window seen at 100 % this turn: when it resets.
+    limit_hit: Option<i64>,
+    /// Stop asked it to end its turn (an interrupt) at this time: killed if it hasn't in 5 s.
+    stop_at: Option<Instant>,
+    /// Side questions (`/btw`, `btw.rs`).
+    btw: btw::Btw,
+    /// The suggested next message (`suggest.rs`).
+    suggest: suggest::Suggest,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -887,6 +989,17 @@ pub struct SavedTask {
     /// the tag line in its text.
     #[serde(default)]
     clickup: Vec<crate::clickup::Link>,
+    /// "Always allow" rules (`Extra::allow`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    allow: Vec<String>,
+    /// Context in use / the window (`Extra::context`).
+    #[serde(default)]
+    context: (u64, u64),
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    effort: String,
+    /// Carry on by itself after a usage limit (`Extra::resume_at`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resume_at: Option<(i64, String)>,
 }
 
 /// One row of the sidebar's AGENTS section.
@@ -1219,6 +1332,10 @@ impl Agents {
                         links: t.clickup,
                         run_cmd,
                         test_cmd,
+                        allow: t.allow,
+                        context: t.context,
+                        effort: t.effort,
+                        resume_at: t.resume_at,
                         ..Default::default()
                     },
                 };
@@ -1295,6 +1412,10 @@ impl Agents {
                 panes: t.x.panes.clone(),
                 steps: t.x.steps.todo.clone(),
                 clickup: t.x.links.clone(),
+                allow: t.x.allow.clone(),
+                context: t.x.context,
+                effort: t.x.effort.clone(),
+                resume_at: t.x.resume_at.clone(),
             })
             .collect()
     }
@@ -2833,6 +2954,46 @@ impl Agents {
         }
     }
 
+    /// Dev only (`FOXGIT_DEMO=…,chathost[:btw|limit]`, after `agentsfake:chat`): what Claude
+    /// Code asks from the chat — a permission and a question —, the context meter at 62 % with
+    /// effort high; `btw` = the side chat with a question answered and a suggested next message;
+    /// `limit` = paused on a usage limit. Nothing runs.
+    #[cfg(debug_assertions)]
+    pub fn demo_host(&mut self, id: u64, arg: &str) {
+        let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        t.x.context = (124_000, 200_000);
+        t.x.effort = "high".into();
+        match arg {
+            "btw" => {
+                t.input.clear();
+                t.x.wb.attached.clear();
+                t.x.btw.open = true;
+                t.x.btw.items.push(btw::Item {
+                    q: "why did you pick a token bucket over a fixed window?".into(),
+                    a: "A token bucket lets short bursts through (up to `RATE`) and still holds the average, so a page that fires 5 requests at once isn't punished. A fixed window would reset at the minute boundary and allow 2× the rate across it.".into(),
+                    state: btw::State::Done,
+                });
+                t.x.suggest.text = Some((
+                    t.log.len(),
+                    "Add a test for the burst at the window edge".into(),
+                ));
+            }
+            "limit" => {
+                t.x.resume_at = Some((
+                    chrono::Utc::now().timestamp() + 2 * 3600 + 11 * 60,
+                    "The usage limit has lifted — carry on where you left off.".into(),
+                ));
+            }
+            _ => {
+                let parse = |j: &str| host::parse_ask(&serde_json::from_str(j).unwrap());
+                t.x.asks.extend(parse(r#"{"type":"control_request","request_id":"d1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"npm install express-rate-limit@7"},"description":"Install the rate-limit middleware","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm install:*"}],"behavior":"allow","destination":"localSettings"}]}}"#));
+                t.x.asks.extend(parse(r#"{"type":"control_request","request_id":"d2","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Where should the limit apply?","header":"Scope","options":[{"label":"Public API only","description":"/api/public/*"},{"label":"Every route","description":"Including admin"},{"label":"Per API key","description":"Separate buckets per key"}],"multiSelect":false}]},"requires_user_interaction":true}}"#));
+            }
+        }
+    }
+
     /// Dev only (`FOXGIT_DEMO=newchat:here`): New chat with "Right here" ticked.
     #[cfg(debug_assertions)]
     pub fn demo_here(&mut self) {
@@ -3329,6 +3490,24 @@ impl Agents {
                 }
             }
             t.poll_review();
+            t.poll_btw();
+            t.x.suggest.poll();
+            // a usage limit lifted: carry on by itself
+            if let Some((at, _)) = &t.x.resume_at {
+                if t.runner.is_none()
+                    && t.creating.is_none()
+                    && chrono::Utc::now().timestamp() >= *at
+                {
+                    if let Some((_, msg)) = t.x.resume_at.take() {
+                        t.x.steps.resume_after_retry();
+                        t.say_via(
+                            msg,
+                            "sent by itself when the usage limit lifted".into(),
+                            &ctx,
+                        );
+                    }
+                }
+            }
             // Auto-test: the tests ran after the agent's turn
             if let Some(rx) = &t.x.testing {
                 if let Ok(r) = rx.try_recv() {
@@ -3376,6 +3555,20 @@ impl Agents {
                     }
                 }
             }
+            // asked to stop and still going: end it the hard way
+            if t.x
+                .stop_at
+                .is_some_and(|at| at.elapsed() > Duration::from_secs(5))
+            {
+                t.x.stop_at = None;
+                if let Some(r) = &t.runner {
+                    if let Ok(mut c) = r.child.lock() {
+                        if let Some(child) = c.as_mut() {
+                            let _ = child.kill();
+                        }
+                    }
+                }
+            }
             let msgs: Vec<Msg> = match &t.runner {
                 Some(r) => r.rx.try_iter().collect(),
                 None => continue,
@@ -3392,6 +3585,21 @@ impl Agents {
                         t.apply(ev);
                     }
                     Msg::Checkpoint(cp) => t.x.checkpoints.push(cp),
+                    Msg::Unread(left) => {
+                        t.push(
+                            Role::Info,
+                            format!(
+                                "It finished before reading {} you sent meanwhile — {} next.",
+                                workbench::model::plural(left.len(), "message"),
+                                if left.len() == 1 {
+                                    "it goes"
+                                } else {
+                                    "they go"
+                                }
+                            ),
+                        );
+                        t.queue.extend(left);
+                    }
                     // CLIs print their session id on stderr; that's not chat material
                     Msg::Stderr(line) if line.to_lowercase().starts_with("session") => {}
                     Msg::Stderr(line) => t.push(Role::Info, line),
@@ -3426,6 +3634,23 @@ impl Agents {
             }
             if let Some(ok) = finished {
                 t.runner = None;
+                t.x.stop_at = None;
+                t.x.asks.clear();
+                if !ok {
+                    t.check_limit();
+                } else if t.queue.is_empty() && t.x.steps.todo.is_empty() {
+                    let ai = workbench::suggest_on(&ctx)
+                        .then(|| {
+                            let envs = if t.kind == AgentKind::Claude {
+                                t.envs.clone()
+                            } else {
+                                Vec::new()
+                            };
+                            AgentKind::Claude.find().map(|exe| (exe, envs))
+                        })
+                        .flatten();
+                    t.x.suggest.start(&t.log, ai, &ctx);
+                }
                 t.refresh_changes();
                 t.review.invalidate();
                 if t.status != Status::Stopped {
@@ -3881,11 +4106,12 @@ impl Task {
                         .rev()
                         .find(|l| l.role == Role::Agent)
                         .is_some_and(|l| l.text.trim() == t.trim());
-                    if !dup {
+                    let stopped = self.status == Status::Stopped;
+                    if !dup && !(stopped && !ok) {
                         self.push(if ok { Role::Agent } else { Role::Error }, t);
                     }
                 }
-                if !ok {
+                if !ok && self.status != Status::Stopped {
                     self.status = Status::Failed;
                 }
             }
@@ -3894,12 +4120,178 @@ impl Task {
                 self.status = Status::Failed;
             }
             Ev::Usage(u) => self.add_usage(u),
-            Ev::Limit(w) => self.add_limit(w),
+            Ev::Limit(w) => {
+                if w.used >= 100.0 {
+                    self.x.limit_hit = w.resets_at.or(Some(0));
+                }
+                self.add_limit(w);
+            }
+            Ev::Context(n) => self.x.context.0 = n,
+            Ev::Window(n) => self.x.context.1 = n,
+            Ev::Compacted {
+                before,
+                after,
+                auto,
+            } => {
+                self.x.context.0 = after;
+                let k = |n: u64| format!("{:.1}k", n as f64 / 1000.0);
+                self.push(
+                    Role::Info,
+                    format!(
+                        "{} the conversation: {} → {} tokens",
+                        if auto {
+                            format!("{} compacted", self.kind.name())
+                        } else {
+                            "Compacted".into()
+                        },
+                        k(before),
+                        k(after)
+                    ),
+                );
+            }
+            Ev::Ask(a) => {
+                // a rule of this chat already says yes
+                if self.x.allow.iter().any(|r| host::rule_matches(r, &a)) {
+                    let line = host::allow_line(&a, &[]);
+                    if self
+                        .runner
+                        .as_ref()
+                        .and_then(|r| r.with_io(|io| io.write(&line)))
+                        == Some(true)
+                    {
+                        return;
+                    }
+                }
+                self.x.asks.push(a);
+            }
+            Ev::Taken => {}
         }
+    }
+
+    /// Answer what the agent asks (a permission, a question) on the turn's open stdin.
+    pub(in crate::agents) fn answer(&mut self, id: &str, reply: host::Reply) {
+        let Some(i) = self.x.asks.iter().position(|a| a.id == id) else {
+            return;
+        };
+        let ask = self.x.asks.remove(i);
+        let (line, note) = match &reply {
+            host::Reply::Allow(always) => {
+                if let Some(r) = always {
+                    if !self.x.allow.contains(r) {
+                        self.x.allow.push(r.clone());
+                    }
+                }
+                (
+                    host::allow_line(&ask, always.as_slice()),
+                    match always {
+                        Some(r) => format!("✔ Allowed — and always in this chat: {r}"),
+                        None => format!("✔ Allowed: {}", first_line(&ask.what(), 120)),
+                    },
+                )
+            }
+            host::Reply::Deny(why) => (
+                host::deny_line(&ask, why),
+                if why.trim().is_empty() {
+                    format!("✗ Said no to: {}", first_line(&ask.what(), 120))
+                } else {
+                    format!("✗ Said no: {}", first_line(why, 120))
+                },
+            ),
+            host::Reply::Answers(a) => (
+                host::answer_line(&ask, a),
+                format!(
+                    "✔ Answered: {}",
+                    a.iter()
+                        .map(|(_, v)| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                ),
+            ),
+        };
+        let sent = self
+            .runner
+            .as_ref()
+            .and_then(|r| r.with_io(|io| io.write(&line)))
+            == Some(true);
+        if sent {
+            self.push(Role::Info, note);
+        } else {
+            self.push(
+                Role::Error,
+                "The agent isn't waiting for that any more.".into(),
+            );
+        }
+    }
+
+    /// The turn failed on a usage / plan limit: carry on by itself when it lifts (the message it
+    /// was on again if it never got going, else "carry on").
+    fn check_limit(&mut self) {
+        if self.log.is_empty() {
+            return;
+        }
+        let now = chrono::Utc::now().timestamp();
+        let start = workbench::model::turn_start(&self.log).unwrap_or(0);
+        let said: Vec<&str> = self.log[start..]
+            .iter()
+            .filter(|l| matches!(l.role, Role::Error | Role::Agent | Role::Info))
+            .map(|l| l.text.as_str())
+            .collect();
+        let from_text = said.iter().rev().find_map(|t| host::limit_reset(t, now));
+        let at = match (from_text, self.x.limit_hit) {
+            (Some(Some(t)), _) => t,
+            (_, Some(t)) if t > now => t,
+            (Some(None), _) | (_, Some(_)) => now + 30 * 60,
+            (None, None) => return,
+        };
+        let worked = self.log[start..].iter().any(|l| l.role == Role::Tool);
+        let msg = if worked {
+            "The usage limit has lifted — carry on where you left off.".to_string()
+        } else {
+            workbench::model::split_queued(&self.log[start].text)
+                .0
+                .trim()
+                .to_string()
+        };
+        if msg.is_empty() {
+            return;
+        }
+        // a minute after it lifts
+        self.x.resume_at = Some((at + 60, msg));
+    }
+
+    /// Messages typed while it works go straight in (Claude Code's open stdin).
+    pub(in crate::agents) fn can_steer(&self) -> bool {
+        self.runner
+            .as_ref()
+            .and_then(|r| r.with_io(|_| ()))
+            .is_some()
+    }
+
+    /// A message typed while the agent works goes straight in (Claude Code reads it at its next
+    /// step). False = this kind of run can't take it: queue it.
+    fn steer(&mut self, msg: &str) -> bool {
+        let ok = self
+            .runner
+            .as_ref()
+            .and_then(|r| r.with_io(|io| io.send(msg)))
+            == Some(true);
+        if ok {
+            self.push_meta(
+                Role::You,
+                msg.to_string(),
+                workbench::model::Meta::Via(
+                    "sent while it worked — it reads it at its next step".into(),
+                ),
+            );
+        }
+        ok
     }
 
     /// Run the agent with this message (creating the worktree first if needed).
     fn send(&mut self, prompt: String, exe: PathBuf, ctx: &egui::Context) {
+        self.x.suggest.clear();
+        self.x.resume_at = None;
+        self.x.limit_hit = None;
         let log_len = self.log.len();
         self.x.session_before = self.session.clone();
         self.x.signin_card = false;
@@ -4141,6 +4533,7 @@ impl Task {
                 run_commands: false,
                 model: String::new(),
                 plan: true,
+                effort: String::new(),
             },
             envs: self.envs.clone(),
             setup: None,
@@ -4168,6 +4561,7 @@ impl Task {
             run_commands: self.run_commands,
             model: self.model.clone(),
             plan: self.plan,
+            effort: self.x.effort.clone(),
         }
     }
 
@@ -4194,11 +4588,13 @@ impl Task {
                 format!("{msg}\n(queued — sent when its copy of the repository is ready)"),
             );
         } else if self.runner.is_some() {
-            self.queue.push_back(msg.clone());
-            self.push(
-                Role::You,
-                format!("{msg}\n(queued — sent when the agent finishes this step)"),
-            );
+            if !self.steer(&msg) {
+                self.queue.push_back(msg.clone());
+                self.push(
+                    Role::You,
+                    format!("{msg}\n(queued — sent when the agent finishes this step)"),
+                );
+            }
         } else if let Some(exe) = self.exe() {
             self.send(msg, exe, ctx);
         } else {
@@ -4320,13 +4716,23 @@ impl Task {
 
     fn stop(&mut self) {
         if let Some(r) = &self.runner {
-            if let Ok(mut c) = r.child.lock() {
-                if let Some(child) = c.as_mut() {
-                    let _ = child.kill();
+            // Claude Code: stop the turn cleanly (it ends with a result); a second Stop kills
+            let again = self.status == Status::Stopped;
+            let interrupted = !again && r.with_io(|io| io.interrupt()) == Some(true);
+            if interrupted {
+                self.x.stop_at = Some(Instant::now());
+            } else {
+                if let Ok(mut c) = r.child.lock() {
+                    if let Some(child) = c.as_mut() {
+                        let _ = child.kill();
+                    }
                 }
             }
-            self.status = Status::Stopped;
-            self.push(Role::Info, "Stopped.".into());
+            self.x.asks.clear();
+            if !again {
+                self.status = Status::Stopped;
+                self.push(Role::Info, "Stopped.".into());
+            }
         }
     }
 
@@ -4543,6 +4949,10 @@ fn spawn_run(spec: RunSpec, ctx: egui::Context) -> Runner {
     let (tx, rx) = channel::<Msg>();
     let child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
     let slot = child.clone();
+    // Claude Code keeps its stdin for the turn (host.rs)
+    let stream = spec.kind == AgentKind::Claude;
+    let io = stream.then(|| Arc::new(Mutex::new(host::Io::default())));
+    let io2 = io.clone();
     std::thread::spawn(move || {
         let send = |tx: &Sender<Msg>, m: Msg| {
             let _ = tx.send(m);
@@ -4620,7 +5030,19 @@ fn spawn_run(spec: RunSpec, ctx: egui::Context) -> Runner {
             }
         };
         if let (Some(text), Some(mut stdin)) = (stdin_text, c.stdin.take()) {
-            let _ = stdin.write_all(text.as_bytes());
+            match &io2 {
+                Some(io) => {
+                    if let Ok(mut g) = io.lock() {
+                        *g = host::Io::new(stdin);
+                        if g.write(&text) {
+                            g.sent = 1;
+                        }
+                    }
+                }
+                None => {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+            }
         }
         let stdout = c.stdout.take();
         let stderr = c.stderr.take();
@@ -4643,8 +5065,33 @@ fn spawn_run(spec: RunSpec, ctx: egui::Context) -> Runner {
         if let Some(out) = stdout {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 for ev in parse_line(spec.kind, &line, &spec.worktree) {
+                    if let Some(io) = &io2 {
+                        if let Ok(mut g) = io.lock() {
+                            match ev {
+                                Ev::Taken => g.took(),
+                                // the turn is over unless a message typed meanwhile is still
+                                // to be read (that one runs next, in this same run)
+                                Ev::Result { .. } => {
+                                    g.result();
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     send(&tx, Msg::Ev(ev));
                 }
+            }
+        }
+        if let Some(io) = &io2 {
+            let left: Vec<String> = io
+                .lock()
+                .map(|mut g| {
+                    g.close();
+                    g.steered.drain(..).collect()
+                })
+                .unwrap_or_default();
+            if !left.is_empty() {
+                send(&tx, Msg::Unread(left));
             }
         }
         let code = slot
@@ -4659,6 +5106,7 @@ fn spawn_run(spec: RunSpec, ctx: egui::Context) -> Runner {
         rx,
         child,
         got_result: false,
+        io,
     }
 }
 
@@ -4961,7 +5409,9 @@ mod tests {
         std::fs::write(
             &exe,
             r#"#!/bin/sh
-prompt=$(cat)
+IFS= read -r line
+prompt=$(printf '%s' "$line" | sed -e 's/^.*"text":"//' -e 's/","type":"text".*$//' -e 's/\\n/\
+/g' -e 's/\\"/"/g')
 case "$prompt" in *boom*) echo "it broke" >&2; exit 1;; esac
 echo '{"type":"system","subtype":"init","session_id":"sess-s"}'
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"Got: %s"}]}}\n' "$prompt"
@@ -5131,7 +5581,9 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","ses
         std::fs::write(
             &exe,
             r#"#!/bin/sh
-prompt=$(cat)
+IFS= read -r line
+prompt=$(printf '%s' "$line" | sed -e 's/^.*"text":"//' -e 's/","type":"text".*$//' -e 's/\\n/\
+/g' -e 's/\\"/"/g')
 echo "$*" > args.txt
 echo '{"type":"system","subtype":"init","session_id":"sess-9"}'
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"Got: %s"}]}}\n' "$prompt"
@@ -5211,6 +5663,141 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","ses
         .run(r);
     }
 
+    /// Claude Code as FoxLayers' host sees it (host.rs): a permission prompt answered from the
+    /// chat, a message typed while it works read in the same turn, the context it fills.
+    #[test]
+    #[cfg(unix)]
+    fn claude_runs_ask_and_take_messages_while_they_work() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let git = |args: &[&str]| {
+            let out = git::run_git(
+                r,
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                None,
+            );
+            assert!(out.ok, "{}", out.text);
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.com"]);
+        std::fs::write(r.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        // a stand-in `claude` speaking stream-json both ways, like 2.1.330 does
+        let bin = tempfile::tempdir().unwrap();
+        let exe = bin.path().join("claude");
+        std::fs::write(
+            &exe,
+            r#"#!/bin/sh
+IFS= read -r first
+echo "$*" > args.txt
+echo '{"type":"system","subtype":"init","session_id":"sess-h"}'
+echo '{"type":"user","isReplay":true,"message":{"content":[{"type":"text","text":"go"}]}}'
+echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch made.txt"},"description":"Make a file"}}'
+IFS= read -r answer
+case "$answer" in *'"behavior":"allow"'*) touch made.txt;; esac
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"made it"}],"usage":{"input_tokens":5,"cache_read_input_tokens":1000,"cache_creation_input_tokens":0,"output_tokens":3}},"parent_tool_use_id":null}'
+IFS= read -r steer
+printf '%s' "$steer" > steer.txt
+echo '{"type":"user","isReplay":true,"message":{"content":[{"type":"text","text":"also"}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"sess-h","modelUsage":{"claude-x":{"contextWindow":200000}}}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = egui::Context::default();
+        let mut agents = Agents::new(
+            &ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            Vec::new(),
+        );
+        let wt_root = tempfile::tempdir().unwrap();
+        agents.worktree_root = wt_root.path().to_path_buf();
+        let id = agents.create(
+            NewTask {
+                here: false,
+                repo: r.to_path_buf(),
+                repo_name: "demo".into(),
+                base: "main".into(),
+                prompt: "go".into(),
+                kind: AgentKind::Claude,
+                also: Vec::new(),
+                copies: 1,
+                mode: StartMode::Chat,
+                run_commands: true,
+                model: String::new(),
+                plan: false,
+                profile: None,
+                auto_pr: false,
+                installed: Vec::new(),
+                focus: false,
+                target: None,
+            },
+            exe.clone(),
+        );
+        let until = |agents: &mut Agents, what: &str, f: &dyn Fn(&Task) -> bool| {
+            for _ in 0..400 {
+                agents.poll();
+                if f(agents.tasks.iter().find(|t| t.id == id).unwrap()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("never got: {what}");
+        };
+        // it asks before running a command: the chat waits on you
+        until(&mut agents, "the permission prompt", &|t| {
+            !t.x.asks.is_empty()
+        });
+        {
+            let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+            assert_eq!(t.x.asks[0].tool, "Bash");
+            assert_eq!(t.x.asks[0].what(), "touch made.txt");
+            assert_eq!(overview::classify(t.signals()), overview::Group::NeedsYou);
+            let wt = t.worktree.clone();
+            let args = std::fs::read_to_string(wt.join("args.txt")).unwrap();
+            assert!(
+                args.contains("--input-format stream-json --permission-prompt-tool stdio"),
+                "{args}"
+            );
+        }
+        let t = agents.tasks.iter_mut().find(|t| t.id == id).unwrap();
+        t.answer("r1", host::Reply::Allow(Some("Bash(touch:*)".into())));
+        assert!(t.x.asks.is_empty());
+        assert_eq!(t.x.allow, ["Bash(touch:*)"]);
+        // its answer came, and it's still working: a message typed now goes straight in
+        until(&mut agents, "the answer", &|t| t.x.context.0 == 1005);
+        let t = agents.tasks.iter_mut().find(|t| t.id == id).unwrap();
+        assert!(t.can_steer());
+        t.say("also check the docs".into(), &ctx);
+        assert!(
+            t.queue.is_empty(),
+            "not queued: it reads it at its next step"
+        );
+        assert!(matches!(
+            &t.log.last().unwrap().meta,
+            Some(workbench::model::Meta::Via(v)) if v.contains("while it worked")
+        ));
+        until(&mut agents, "the end of the turn", &|t| t.runner.is_none());
+        let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(t.status, Status::Idle);
+        assert!(t.worktree.join("made.txt").exists(), "allowed, so it ran");
+        let steer = std::fs::read_to_string(t.worktree.join("steer.txt")).unwrap();
+        assert!(steer.contains("also check the docs"), "{steer}");
+        assert_eq!(t.x.context, (1005, 200_000));
+        assert!(t
+            .log
+            .iter()
+            .any(|l| l.text.starts_with("✔ Allowed — and always in this chat")));
+        assert!(t.queue.is_empty());
+    }
+
     #[test]
     #[cfg(unix)]
     fn fake_agent_runs_in_its_own_worktree() {
@@ -5238,7 +5825,9 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","ses
         std::fs::write(
             &exe,
             r#"#!/bin/sh
-prompt=$(cat)
+IFS= read -r line
+prompt=$(printf '%s' "$line" | sed -e 's/^.*"text":"//' -e 's/","type":"text".*$//' -e 's/\\n/\
+/g' -e 's/\\"/"/g')
 echo "$*" > args.txt
 echo "agent was here" > agent.txt
 echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
@@ -5376,7 +5965,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
         let exe = bin.path().join("claude");
         std::fs::write(
             &exe,
-            "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n",
+            "#!/bin/sh\nIFS= read -r line\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n",
         )
         .unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -5456,7 +6045,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
         let exe = bin.path().join("claude");
         std::fs::write(
             &exe,
-            "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *'tests failed'*) echo ok > fixed.txt;; *) echo x > broken.txt;; esac\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}'\n",
+            "#!/bin/sh\nIFS= read -r in\ncase \"$in\" in *'tests failed'*) echo ok > fixed.txt;; *) echo x > broken.txt;; esac\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}'\n",
         )
         .unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -5562,6 +6151,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
             model: "opus".into(),
             plan: true,
             run_commands: false,
+            ..Default::default()
         };
         assert_eq!(
             AgentKind::Claude.interactive_line(exe, None, Some("go"), &o),
@@ -5598,10 +6188,11 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
             run_commands: true,
             model: "sonnet".into(),
             plan: false,
+            ..Default::default()
         };
         assert_eq!(
             args(AgentKind::Claude, &o),
-            "-p --output-format stream-json --verbose --permission-mode auto --model sonnet --resume s"
+            "-p --output-format stream-json --verbose --input-format stream-json --permission-prompt-tool stdio --replay-user-messages --permission-mode auto --model sonnet --resume s"
         );
         let plan = RunOpts {
             plan: true,
@@ -5739,7 +6330,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
             &exe,
             format!(
                 r#"#!/bin/sh
-cat >/dev/null
+IFS= read -r line
 if [ ! -f '{mark}' ]; then
   touch '{mark}'
   echo '{{"type":"system","subtype":"init","session_id":"s-out"}}'

@@ -103,6 +103,8 @@ fn log_rows(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, viewport: e
         let ctx = ui.ctx().clone();
         t.say("Looks good — go ahead and implement the plan.".into(), &ctx);
     }
+    // what it waits on: a permission, a question, a usage limit
+    super::asks::cards(ui, t, cx, lk);
     live_line(ui, t, lk);
     ui.add_space(4.0);
 }
@@ -145,6 +147,20 @@ fn line(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runni
                     .clicked()
                 {
                     ui.ctx().copy_text(text.clone());
+                }
+                let q = egui::Rect::from_min_size(
+                    pos2(r.rect.right() - 104.0, r.rect.top() - 2.0),
+                    vec2(54.0, 18.0),
+                );
+                if ui
+                    .put(q, egui::Button::new(RichText::new("Quote…").small()))
+                    .on_hover_text(format!(
+                        "Pick part of this answer to put in your message ({})",
+                        crate::theme::shortcut("L")
+                    ))
+                    .clicked()
+                {
+                    t.x.wb.quote = Some(super::quote::Quote::answer(t.kind.name(), &text));
                 }
             }
             // the pictures / pages it names (`mockups/desktop.png`), there to click

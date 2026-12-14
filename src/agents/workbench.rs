@@ -14,6 +14,7 @@
 //! Terminal-mode chats (the agent's own interface in the terminal) show the terminal as their
 //! main area; the inspector still has Changes / Files / Steps / Info.
 
+mod asks;
 mod composer;
 mod convo;
 mod header;
@@ -21,6 +22,7 @@ mod inspector;
 pub mod model;
 mod prci;
 pub mod preview;
+mod quote;
 
 use super::{AgentKind, Agents, Line, Pane, Role, StartMode, Status, Task, TaskAction};
 use crate::theme::{self, pal, Palette};
@@ -91,6 +93,12 @@ pub struct ChatState {
     /// Files the agent's answers name that can be shown (answer's log line → when looked,
     /// the text's length, the files there): looked at again now and then, not every frame.
     pics: HashMap<usize, AnswerPics>,
+    /// A permission being said no to: the note for the agent (by the ask's id).
+    pub ask_note: HashMap<String, String>,
+    /// A question's picks and its Other text (by ask id, question index).
+    pub ask_picks: HashMap<(String, usize), (HashSet<usize>, String)>,
+    /// Picking part of an answer / the terminal to add to the message (⌘L).
+    pub quote: Option<quote::Quote>,
 }
 
 /// When an answer's files were looked at, the text's length then, and the files that are there
@@ -120,6 +128,8 @@ struct Prefs {
     tab: Tab,
     /// The terminal under the inspector's tabs is expanded.
     term_open: bool,
+    /// Suggest the next message after a turn (Claude Haiku, `suggest.rs`).
+    suggest: bool,
 }
 
 impl Default for Prefs {
@@ -128,8 +138,20 @@ impl Default for Prefs {
             open: true,
             tab: Tab::Changes,
             term_open: true,
+            suggest: true,
         }
     }
+}
+
+/// Suggest the next message after a turn (the composer's ⚙; on by default).
+pub fn suggest_on(ctx: &egui::Context) -> bool {
+    prefs(ctx).suggest
+}
+
+pub(super) fn set_suggest(ctx: &egui::Context, on: bool) {
+    let mut p = prefs(ctx);
+    p.suggest = on;
+    set_prefs(ctx, p);
 }
 
 fn prefs_id() -> egui::Id {
@@ -322,6 +344,10 @@ pub(super) fn task_view(a: &mut Agents, ui: &mut egui::Ui, id: u64) -> Vec<TaskA
             text: c.to_string(),
         })
         .collect();
+    cx.snippets.push(crate::prompts::Snippet {
+        name: "/btw".into(),
+        text: "/btw ".into(),
+    });
     cx.snippets.extend(crate::prompts::builtin());
     cx.snippets.extend(a.snippets.iter().cloned());
     // the `@` menu needs the copy's files (cached a few seconds)
@@ -429,6 +455,13 @@ fn draw(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx) {
     // ---- a picture shown big over everything (its buttons ask for the inspector)
     if let Some(v) = cx.view.take() {
         t.x.wb.viewer = Some(v);
+    }
+    if let Some(s) = quote::window(&ctx, &mut t.x.wb.quote) {
+        quote::append(&mut t.input, &s);
+        t.x.wb.focus_input = true;
+        if t.pane == Pane::Terminal {
+            t.pane = Pane::Chat;
+        }
     }
     match crate::preview::viewer(&ctx, &mut t.x.wb.viewer) {
         Some(crate::preview::ViewerOut::Files(f)) => cx.show_file = Some(f),
@@ -598,10 +631,13 @@ fn main_terminal(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, runnin
     }
 }
 
-/// ⌘B inspector · ⌘L composer · ⌘⌥1–6 tabs · Esc stops a running turn.
+/// ⌘B inspector · ⌘L composer (with the Changes tab's picked lines added) · ⌘⌥1–6 tabs · Esc
+/// stops a running turn.
 fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
     use egui::{Key, Modifiers as M};
-    if cx.modal {
+    // a dialog / a window of egui's own over the page (the quote picker, the picture viewer)
+    // takes its keys
+    if cx.modal || t.x.wb.quote.is_some() || ctx.memory(|m| m.top_modal_layer().is_some()) {
         return;
     }
     let (toggle, focus, tab) = ctx.input_mut(|i| {
@@ -625,6 +661,11 @@ fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
         cx.toggle_inspector = true;
     }
     if focus {
+        // lines picked in the Changes tab go into the message (⌘L = add to chat)
+        if let Some(s) = t.review.selection_text() {
+            quote::append(&mut t.input, &s);
+            t.review.clear_selection();
+        }
         t.x.wb.focus_input = true;
         if t.pane == Pane::Terminal {
             t.pane = Pane::Chat;
@@ -1288,6 +1329,7 @@ mod tests {
             input: String::new(),
             started: Some(Instant::now()),
             runner: Some(Runner {
+                io: None,
                 rx,
                 child: std::sync::Arc::new(std::sync::Mutex::new(None)),
                 got_result: false,

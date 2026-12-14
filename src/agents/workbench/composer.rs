@@ -68,6 +68,9 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
             super::column(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 dev_server_pill(ui, t, cx, lk);
+                if t.x.btw.open {
+                    btw_panel(ui, t, lk);
+                }
                 let tray = tray(ui, t, lk);
                 let card = egui::Frame::new()
                     .fill(lk.panel)
@@ -269,7 +272,25 @@ fn card_body(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, text_max: 
     }
 
     // ---- the text
-    let hint = if running {
+    let steer = running && t.can_steer();
+    // the suggested next message: shown in the empty box, Tab takes it
+    let suggestion = (!running && t.input.is_empty())
+        .then(|| t.x.suggest.for_len(t.log.len()).map(str::to_string))
+        .flatten();
+    if let Some(sg) = &suggestion {
+        if focused && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+            t.input = sg.clone();
+            t.x.wb.focus_input = true;
+        }
+    }
+    let hint = if let Some(sg) = &suggestion {
+        format!("{sg}      ⇥ Tab")
+    } else if steer {
+        format!(
+            "Message {} — it reads it at its next step  ·  @ a file  ·  /btw a side question",
+            t.kind.name()
+        )
+    } else if running {
         format!(
             "Message {} — queued until this step finishes  ·  @ a file  ·  / commands",
             t.kind.name()
@@ -401,14 +422,20 @@ fn card_body(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, text_max: 
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let can = !t.input.trim().is_empty() || !t.x.wb.attached.is_empty();
-            let label = if running { "Queue ▸" } else { "Send ▸" };
+            let label = if running && !steer {
+                "Queue ▸"
+            } else {
+                "Send ▸"
+            };
             let c = if can {
                 p.on_accent
             } else {
                 theme::alpha(p.on_accent, 0.55)
             };
             if button_parts(ui, &[(label, c)], Btn::Primary, can)
-                .on_hover_text(if running {
+                .on_hover_text(if steer {
+                    "Goes in now — it reads it at its next step (Enter)"
+                } else if running {
                     "Sent when the agent finishes this step"
                 } else {
                     "Send (Enter)"
@@ -429,11 +456,136 @@ fn card_body(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, text_max: 
         });
     });
     if (send || enter || cmd_enter) && (!t.input.trim().is_empty() || !t.x.wb.attached.is_empty()) {
+        // `/btw …`: a side question, not part of the conversation
+        if let Some(q) = crate::agents::btw::parse(&t.input).map(str::to_string) {
+            t.input.clear();
+            t.btw_ask(&q, &ctx);
+            return;
+        }
         let msg = model::message(&t.input, &t.x.wb.attached);
         t.input.clear();
         t.x.wb.attached.clear();
         t.say(msg, &ctx);
         t.x.wb.focus_input = true;
+    }
+}
+
+/// The side chat (`/btw`) over the message box: its questions and answers, its own box,
+/// Add to message, ×. Nothing here goes into the conversation.
+fn btw_panel(ui: &mut egui::Ui, t: &mut Task, lk: &Look) {
+    use crate::agents::btw::State;
+    let p = lk.p;
+    let ctx = ui.ctx().clone();
+    let busy = t.x.btw.busy();
+    if busy {
+        ctx.request_repaint_after(std::time::Duration::from_millis(400));
+    }
+    let mut close = false;
+    let mut ask: Option<String> = None;
+    let mut add: Option<String> = None;
+    let max_h = (ui.ctx().content_rect().height() * 0.4).max(160.0);
+    egui::Frame::new()
+        .fill(lk.tray)
+        .stroke(Stroke::new(1.0, lk.card_line))
+        .corner_radius(12)
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Side chat")
+                        .size(12.5)
+                        .strong()
+                        .color(p.text_strong),
+                );
+                ui.label(
+                    RichText::new("· doesn't go into the conversation")
+                        .size(11.5)
+                        .color(p.faint),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if button(ui, "×", Btn::Icon, true)
+                        .on_hover_text("Close the side chat")
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+            egui::ScrollArea::vertical()
+                .id_salt(("agent_btw_scroll", t.id))
+                .max_height(max_h)
+                .stick_to_bottom(true)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for it in &t.x.btw.items {
+                        ui.label(
+                            RichText::new(format!("You: {}", it.q))
+                                .size(12.5)
+                                .color(p.subtext),
+                        );
+                        match &it.state {
+                            State::Running if it.a.is_empty() => {
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Spinner::new().size(12.0));
+                                    ui.label(RichText::new("Thinking…").size(12.0).color(p.faint));
+                                });
+                            }
+                            State::Failed(e) if it.a.is_empty() => {
+                                ui.label(RichText::new(format!("⚠ {e}")).size(12.0).color(p.red));
+                            }
+                            _ => {
+                                crate::markdown::show(ui, &it.a);
+                                if !matches!(it.state, State::Running)
+                                    && ui
+                                        .small_button("Add to message")
+                                        .on_hover_text("Quote this answer in the message box")
+                                        .clicked()
+                                {
+                                    add = Some(it.a.clone());
+                                }
+                            }
+                        }
+                        ui.add_space(4.0);
+                    }
+                });
+            let id = egui::Id::unique(("agent_btw_input", t.id));
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut t.x.btw.input)
+                    .id(id)
+                    .hint_text(if busy {
+                        "Answering…"
+                    } else {
+                        "Ask another side question — Enter"
+                    })
+                    .desired_width(f32::INFINITY),
+            );
+            if std::mem::take(&mut t.x.btw.focus) {
+                r.request_focus();
+            }
+            if r.lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                && !busy
+                && !t.x.btw.input.trim().is_empty()
+            {
+                ask = Some(std::mem::take(&mut t.x.btw.input));
+                t.x.btw.focus = true;
+            }
+        });
+    ui.add_space(8.0);
+    if let Some(q) = ask {
+        t.btw_ask(&q, &ctx);
+    }
+    if let Some(a) = add {
+        super::quote::append(
+            &mut t.input,
+            &super::quote::snippet(&a, false, "the side chat"),
+        );
+        t.x.wb.focus_input = true;
+    }
+    if close {
+        t.btw_clear();
     }
 }
 
@@ -489,6 +641,17 @@ fn options(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
             );
             ui.add_enabled(!t.x.pr_opened, egui::Checkbox::new(&mut t.x.auto_pr, label))
                 .on_disabled_hover_text("The pull request is open already");
+            let mut sg = super::suggest_on(ui.ctx());
+            if ui
+                .checkbox(&mut sg, "Suggest my next message (Tab takes it)")
+                .on_hover_text("After a turn, Claude Haiku guesses what you'd say next — a tiny call, under a thousand tokens. All chats.")
+                .changed()
+            {
+                super::set_suggest(ui.ctx(), sg);
+                if !sg {
+                    t.x.suggest.clear();
+                }
+            }
             ui.separator();
             ui.label(
                 RichText::new(match &t.profile {

@@ -138,17 +138,20 @@ pub enum WsAct {
 
 impl Task {
     pub(super) fn signals(&self) -> Signals {
-        let working = self.runner.is_some()
-            || self.creating.is_some()
-            || self.x.testing.is_some()
-            || (self.x.hook == hooks::State::Working && self.runner.is_none());
+        // it asks something (a permission, a question) and waits: that's you, not it
+        let waiting = !self.x.asks.is_empty();
+        let working = !waiting
+            && (self.runner.is_some()
+                || self.creating.is_some()
+                || self.x.testing.is_some()
+                || (self.x.hook == hooks::State::Working && self.runner.is_none()));
         let you = self.log.iter().rposition(|l| l.role == Role::You);
         let replied = self.status == Status::Idle
             && you.is_some_and(|i| self.log[i..].iter().any(|l| l.role == Role::Agent));
         Signals {
             merged: self.status == Status::Merged,
             working,
-            asks: matches!(self.x.hook, hooks::State::NeedsInput(_)),
+            asks: waiting || matches!(self.x.hook, hooks::State::NeedsInput(_)),
             failed: self.status == Status::Failed,
             changes: self.changes.0 + self.changes.1,
             replied,
@@ -158,10 +161,16 @@ impl Task {
     fn overview(&self) -> Ws {
         let s = self.signals();
         let group = classify(s);
-        let why = match &self.x.hook {
-            hooks::State::NeedsInput(w) if group == Group::NeedsYou => {
+        let why = match (&self.x.hook, self.x.asks.first()) {
+            (_, Some(a)) if a.is_question() => format!(
+                "asks: {}",
+                first_line(a.questions.first().map_or("", |q| q.question.as_str()), 70)
+            ),
+            (_, Some(a)) => format!("asks to {}: {}", a.verb(), first_line(&a.what(), 60)),
+            (hooks::State::NeedsInput(w), _) if group == Group::NeedsYou => {
                 format!("asks: {}", first_line(w, 70))
             }
+            _ if s.failed && self.x.resume_at.is_some() => "paused on a usage limit".into(),
             _ if s.failed => "stopped with an error".into(),
             _ if group == Group::NeedsYou => "answered — your turn".into(),
             _ => String::new(),
@@ -434,7 +443,7 @@ mod tests {
         // the fake agent writes a file where it runs
         let bin = tempfile::tempdir().unwrap();
         let exe = bin.path().join("claude");
-        std::fs::write(&exe, "#!/bin/sh\ncat > /dev/null\necho made > made.txt\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n").unwrap();
+        std::fs::write(&exe, "#!/bin/sh\nIFS= read -r line\necho made > made.txt\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n").unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let ctx = eframe::egui::Context::default();
         let mut a = Agents::new(
@@ -525,7 +534,7 @@ mod tests {
         git(&["commit", "-q", "-m", "first"]);
         let bin = tempfile::tempdir().unwrap();
         let exe = bin.path().join("claude");
-        std::fs::write(&exe, "#!/bin/sh\ncat > /dev/null\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n").unwrap();
+        std::fs::write(&exe, "#!/bin/sh\nIFS= read -r line\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'\n").unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let ctx = eframe::egui::Context::default();
         let mut a = Agents::new(

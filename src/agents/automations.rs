@@ -1775,7 +1775,7 @@ mod tests {
     fn fake_agent(dir: &Path, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let exe = dir.join("claude");
-        std::fs::write(&exe, format!("#!/bin/sh\ncat > /dev/null\n{body}\n")).unwrap();
+        std::fs::write(&exe, format!("#!/bin/sh\nIFS= read -r line\n{body}\n")).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         exe
     }

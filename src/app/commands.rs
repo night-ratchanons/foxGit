@@ -618,6 +618,12 @@ impl FoxGitApp {
                         self.agents.demo_long(id, arg == "big");
                     }
                 }
+                // what Claude Code asks / the side chat / a usage-limit pause (after `agentsfake`)
+                "chathost" => {
+                    if let Some(id) = self.tabs[i].agent_chat {
+                        self.agents.demo_host(id, arg);
+                    }
+                }
                 "chatpics" => {
                     if let Some(id) = self.tabs[i].agent_chat {
                         self.agents.demo_pictures(id, arg == "view");

@@ -270,9 +270,56 @@ pub enum ReviewAction {
     /// Send this message to the agent.
     Send(String),
     Open(String, Option<u32>),
+    /// Put this into the message box (the picked lines — Add to chat / ⌘L).
+    Quote(String),
+}
+
+/// The picked lines of a file's diff as a message snippet: where, then the lines.
+pub fn quote_lines(path: &str, rows: &[Row]) -> String {
+    let nums: Vec<u32> = rows.iter().filter_map(|r| r.new.or(r.old)).collect();
+    let (lo, hi) = (
+        nums.iter().min().copied().unwrap_or(0),
+        nums.iter().max().copied().unwrap_or(0),
+    );
+    let where_ = if lo == hi {
+        format!("line {lo}")
+    } else {
+        format!("lines {lo}–{hi}")
+    };
+    let body: Vec<String> = rows
+        .iter()
+        .filter(|r| r.kind != Kind::Hunk)
+        .map(|r| {
+            let m = match r.kind {
+                Kind::Added => "+",
+                Kind::Removed => "-",
+                _ => " ",
+            };
+            format!("{m}{}", r.text)
+        })
+        .collect();
+    format!(
+        "In `{path}` ({where_}):\n```diff\n{}\n```\n",
+        body.join("\n")
+    )
 }
 
 impl Review {
+    /// The lines picked in the open file's diff, as a message snippet (⌘L).
+    pub fn selection_text(&self) -> Option<String> {
+        let (a, b) = self.sel?;
+        let path = self.selected.as_ref()?;
+        let rows = match self.shown_rows() {
+            Some(Ok(Some(r))) => r,
+            _ => return None,
+        };
+        rows.get(a..=b).map(|r| quote_lines(path, r))
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.sel = None;
+    }
+
     /// Re-read the file list (and the open file) soon; what's shown stays meanwhile.
     pub fn invalidate(&mut self) {
         self.stale = true;
@@ -778,6 +825,14 @@ impl Review {
                     {
                         out.push(ReviewAction::Send(review_message(&[make(&self.comment)])));
                         self.comment.clear();
+                        self.sel = None;
+                    }
+                    if ui
+                        .small_button(format!("Add to chat {}", crate::theme::shortcut("L")))
+                        .on_hover_text("Put these lines into the message box")
+                        .clicked()
+                    {
+                        out.push(ReviewAction::Quote(quote_lines(&path, &rows[a..=b])));
                         self.sel = None;
                     }
                     if ui.small_button("×").clicked() {

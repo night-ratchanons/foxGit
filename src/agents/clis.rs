@@ -230,6 +230,16 @@ pub(super) fn is_text(k: AgentKind) -> bool {
     }
 }
 
+/// The effort levels an agent takes (Claude Code `--effort`, Codex `model_reasoning_effort`);
+/// empty = it has none.
+pub fn efforts(k: AgentKind) -> &'static [&'static str] {
+    match k {
+        AgentKind::Claude => &["low", "medium", "high", "xhigh", "max"],
+        AgentKind::Codex => &["low", "medium", "high"],
+        _ => &[],
+    }
+}
+
 pub(super) fn can_resume(k: AgentKind) -> bool {
     match k {
         AgentKind::Aider => false,
@@ -1177,9 +1187,10 @@ mod tests {
             r#"{"type":"assistant","message":{"type":"message","role":"assistant","content":[{"type":"text","text":"8"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"cache_creation_input_tokens":16256,"cache_read_input_tokens":0,"output_tokens":99,"max_tokens":968000}},"parent_tool_use_id":null,"session_id":"T-f994"}"#,
         );
         assert_eq!(evs[0], Ev::Say("8".into()));
-        assert!(
-            matches!(&evs[1], Ev::Usage(t) if t.tokens.output == 99 && t.tokens.cache_write == 16256)
-        );
+        assert!(evs.iter().any(
+            |e| matches!(e, Ev::Usage(t) if t.tokens.output == 99 && t.tokens.cache_write == 16256)
+        ));
+        assert!(evs.contains(&Ev::Context(16266)), "the context it read");
         let r = p(
             a,
             r#"{"type":"result","subtype":"error_during_execution","is_error":true,"error":"tool needs approval","duration_ms":1,"num_turns":1,"session_id":"T-f994"}"#,
@@ -1209,6 +1220,7 @@ mod tests {
             run_commands: true,
             model: "pro".into(),
             plan: false,
+            ..Default::default()
         };
         let cwd = Path::new("/w");
         let cmd = |k: AgentKind, o: &RunOpts, resume: Option<&str>| {
@@ -1266,6 +1278,7 @@ mod tests {
             model: "flash".into(),
             plan: true,
             run_commands: false,
+            ..Default::default()
         };
         assert_eq!(
             interactive(AgentKind::Gemini, "gemini", Some("s1"), Some("'go on'"), &o),

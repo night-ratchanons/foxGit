@@ -256,11 +256,14 @@ pub(super) fn context_line(ui: &mut egui::Ui, t: &mut Task, lk: &Look) {
             .on_hover_text(format!("It started from {}; Merge brings the work there", t.base));
         // ✨ model
         let label = overview::model_label(t.kind, &t.model);
-        let label = if label.is_empty() {
+        let mut label = if label.is_empty() {
             t.kind.name().to_string()
         } else {
             label
         };
+        if !t.x.effort.is_empty() {
+            label.push_str(&format!(" · {}", t.x.effort));
+        }
         let r = ctx_item(ui, &format!("✨ {label}"), p.subtext).on_hover_text(format!(
             "{} · {} — click to pick the model for the next message",
             t.kind.name(),
@@ -271,6 +274,8 @@ pub(super) fn context_line(ui: &mut egui::Ui, t: &mut Task, lk: &Look) {
             }
         ));
         egui::Popup::menu(&r).show(|ui| model_menu(ui, t));
+        // how full its context window is (Claude Code)
+        context_meter(ui, t, lk);
         // ClickUp tasks
         for (i, l) in t.x.links.iter().take(4).enumerate() {
             let mark = match l.state {
@@ -348,6 +353,114 @@ pub(super) fn model_menu(ui: &mut egui::Ui, t: &mut Task) {
     ui.separator();
     ui.label(RichText::new("Other model id:").small().weak());
     ui.text_edit_singleline(&mut t.model);
+    // effort, for the agents that take one
+    let efforts = crate::agents::clis::efforts(t.kind);
+    if !efforts.is_empty() {
+        ui.separator();
+        ui.label(RichText::new("Effort (next messages):").small().weak());
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add(egui::Button::selectable(t.x.effort.is_empty(), "Default"))
+                .clicked()
+            {
+                t.x.effort.clear();
+            }
+            for e in efforts {
+                if ui
+                    .add(egui::Button::selectable(t.x.effort == *e, *e))
+                    .on_hover_text("More effort: it thinks longer and costs more")
+                    .clicked()
+                {
+                    t.x.effort = e.to_string();
+                }
+            }
+        });
+    }
+}
+
+/// "◔ 34%" — how much of the model's context window the conversation fills (Claude Code tells
+/// after every call; the window comes with each turn's result). A click: Compact now, What fills
+/// it (`/context`).
+fn context_meter(ui: &mut egui::Ui, t: &mut Task, lk: &Look) {
+    let p = lk.p;
+    let (used, window) = t.x.context;
+    if used == 0 {
+        return;
+    }
+    let window = if window == 0 { 200_000 } else { window };
+    let frac = (used as f32 / window as f32).clamp(0.0, 1.0);
+    let color = if frac >= 0.85 {
+        p.red
+    } else if frac >= 0.6 {
+        p.yellow
+    } else {
+        p.faint
+    };
+    let text = format!("{}%", (frac * 100.0).round() as u32);
+    let g =
+        ui.painter()
+            .layout_no_wrap(text, egui::FontId::proportional(12.0), Color32::PLACEHOLDER);
+    let (rect, r) = ui.allocate_exact_size(vec2(g.size().x + 18.0, 18.0), egui::Sense::click());
+    let c = egui::pos2(rect.left() + 7.0, rect.center().y);
+    ring(ui.painter(), c, 5.5, frac, color, lk.line);
+    ui.painter().galley(
+        egui::pos2(rect.left() + 16.0, rect.center().y - g.size().y / 2.0),
+        g,
+        color,
+    );
+    let k = |n: u64| crate::usage::short(n);
+    let r = r
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "Context: {} of {} tokens in use — long chats get vaguer as it fills; Compact shortens what came before\n\nClick for Compact now / What fills it",
+            k(used),
+            k(window)
+        ));
+    let running = t.runner.is_some();
+    egui::Popup::menu(&r).show(|ui| {
+        ui.set_min_width(240.0);
+        ui.label(
+            RichText::new(format!("{} of {} tokens in use", k(used), k(window)))
+                .small()
+                .weak(),
+        );
+        let ctx = ui.ctx().clone();
+        if ui
+            .add_enabled(!running, egui::Button::new("Compact now"))
+            .on_hover_text("Summarize the conversation so far, so there's room again (/compact)")
+            .on_disabled_hover_text("Once this turn is done")
+            .clicked()
+        {
+            t.say_via("/compact".into(), "compact".into(), &ctx);
+            ui.close();
+        }
+        if ui
+            .add_enabled(!running, egui::Button::new("What fills it"))
+            .on_hover_text("The agent lists what takes the room (/context)")
+            .on_disabled_hover_text("Once this turn is done")
+            .clicked()
+        {
+            t.say_via("/context".into(), "context".into(), &ctx);
+            ui.close();
+        }
+    });
+}
+
+/// A ring with `frac` of it drawn (from 12 o'clock, clockwise).
+fn ring(painter: &egui::Painter, c: egui::Pos2, r: f32, frac: f32, color: Color32, bg: Color32) {
+    painter.circle_stroke(c, r, egui::Stroke::new(2.0, bg));
+    if frac <= 0.0 {
+        return;
+    }
+    let n = (frac * 40.0).ceil().max(2.0) as usize;
+    let pts: Vec<egui::Pos2> = (0..=n)
+        .map(|i| {
+            let a =
+                -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac * i as f32 / n as f32;
+            egui::pos2(c.x + r * a.cos(), c.y + r * a.sin())
+        })
+        .collect();
+    painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0, color)));
 }
 
 fn primary(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, prim: Primary) {

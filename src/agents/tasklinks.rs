@@ -598,7 +598,9 @@ mod tests {
         std::fs::write(
             &exe,
             r#"#!/bin/sh
-prompt=$(cat)
+IFS= read -r line
+prompt=$(printf '%s' "$line" | sed -e 's/^.*"text":"//' -e 's/","type":"text".*$//' -e 's/\\n/\
+/g' -e 's/\\"/"/g')
 id=$(printf '%s\n' "$prompt" | sed -n 's/^ClickUp task id: //p' | head -n 1)
 echo "$id" >> ../order.txt
 echo "$id" > "done-$id.txt"

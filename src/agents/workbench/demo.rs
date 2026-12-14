@@ -89,6 +89,7 @@ pub(in crate::agents) fn fill(a: &mut Agents, id: u64, which: &str) -> Option<u6
         open: true,
         tab: Tab::Changes,
         term_open: true,
+        suggest: true,
     };
     // a shell for the terminal area: no user config, a plain prompt
     let zdot = std::env::temp_dir().join("foxgit-demo-zdotdir");
@@ -116,6 +117,7 @@ pub(in crate::agents) fn fill(a: &mut Agents, id: u64, which: &str) -> Option<u6
                 rx,
                 child: Arc::new(Mutex::new(None)),
                 got_result: false,
+                io: None,
             });
             t.status = Status::Running;
             t.started = Instant::now().checked_sub(Duration::from_secs(133));
