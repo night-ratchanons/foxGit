@@ -38,6 +38,8 @@ pub struct NavUi {
     /// Dev only: a made-up GitHub repository for the demo projects.
     #[cfg(debug_assertions)]
     pub demo_github: bool,
+    /// The jump bar's chat search and a discarded chat's transcript (`app/chatsearch.rs`).
+    pub chat_search: crate::agents::chatsearch::Search,
 }
 
 /// Dev only: a chat's state in a demo.

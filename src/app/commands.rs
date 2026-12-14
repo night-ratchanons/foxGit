@@ -205,6 +205,10 @@ impl FoxGitApp {
             Cmd::OpenMain(p) => return self.go_main(p, ctx),
             Cmd::OpenChat(p, id) => return self.go_chat(p, *id, ctx),
             Cmd::OpenItem(repo, n, pr) => return self.open_inbox_item(repo, *n, *pr),
+            Cmd::ChatLine(..) | Cmd::ArchivedChat(..) => {
+                self.open_chat_hit(&cmd, ctx);
+                return;
+            }
             Cmd::OpenFile(repo, file) => {
                 if let Some(i) = self.tab_of(repo) {
                     match crate::editor::EditState::open(&self.tabs[i].path, file) {
@@ -646,6 +650,26 @@ impl FoxGitApp {
                 "chatmd" => {
                     if let Some(id) = self.tabs[i].agent_chat {
                         self.agents.demo_markdown(id);
+                    }
+                }
+                // the open chat's find bar on <query> (after `agentsfake`)
+                "chatfind" => {
+                    if let Some(id) = self.tabs[i].agent_chat {
+                        self.agents.find_in_chat(id, arg, None);
+                    }
+                }
+                // the jump bar searching every chat for <query>, with a made-up discarded chat
+                // (in memory only); `chatarchive[:<query>]` = that chat's transcript window
+                "chatsearch" | "chatarchive" => {
+                    let p = self.tabs[i].path.clone();
+                    let key = crate::agents::archive::demo_add(&p);
+                    if k == "chatsearch" {
+                        self.open_palette(ctx);
+                        self.palette
+                            .demo_query(if arg.is_empty() { "orders" } else { arg });
+                    } else {
+                        let q = if arg.is_empty() { "orders" } else { arg };
+                        self.navui.chat_search.open_transcript(&key, 3, q);
                     }
                 }
                 // text in the open chat's message box (after `agentsfake`), cursor at its end

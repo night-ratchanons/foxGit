@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 mod branchwf;
 mod browse_compare;
+mod chatsearch;
 mod chrome;
 mod commands;
 mod dashboard;
@@ -4987,6 +4988,7 @@ impl eframe::App for FoxGitApp {
         self.wc_frame(&ctx);
         self.shortcuts(&ctx, &mut actions);
         // the palette takes its keys (arrows, Enter, Esc) before the views see them
+        self.chat_search_feed(&ctx);
         if let Some(cmd) = self.palette.ui(&ctx) {
             self.run_cmd(cmd, &ctx, &mut actions);
         }
@@ -5097,6 +5099,7 @@ impl eframe::App for FoxGitApp {
         self.bw_windows(&ctx);
         self.file_hist.retain_mut(|f| f.ui(&ctx));
         self.browse_compare_windows(&ctx);
+        self.chat_search_window(&ctx);
         if self.show_log {
             self.log_window(&ctx);
         }

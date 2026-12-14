@@ -17,6 +17,7 @@
 mod asks;
 mod composer;
 mod convo;
+pub mod find;
 mod header;
 mod inspector;
 pub mod model;
@@ -101,6 +102,8 @@ pub struct ChatState {
     pub ask_picks: HashMap<(String, usize), (HashSet<usize>, String)>,
     /// Picking part of an answer / the terminal to add to the message (⌘L).
     pub quote: Option<quote::Quote>,
+    /// The find bar (⌘F, `find.rs`).
+    pub find: find::FindState,
 }
 
 /// When an answer's files were looked at, the text's length then, and the files that are there
@@ -637,8 +640,8 @@ fn main_terminal(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, runnin
     }
 }
 
-/// ⌘B inspector · ⌘L composer (with the Changes tab's picked lines added) · ⌘⌥1–6 tabs · Esc
-/// stops a running turn.
+/// ⌘B inspector · ⌘L composer (with the Changes tab's picked lines added) · ⌘F find · ⌘⌥1–6
+/// tabs · Esc closes the find bar, else stops a running turn.
 fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
     use egui::{Key, Modifiers as M};
     // a dialog / a window of egui's own over the page (the quote picker, the picture viewer)
@@ -688,6 +691,10 @@ fn shortcuts(ctx: &egui::Context, t: &mut Task, cx: &mut Cx, running: bool) {
                 Tab::Info,
             ][k],
         );
+    }
+    // ⌘F finds in the chat; Esc closes its bar before it would stop anything
+    if find::keys(ctx, t) {
+        return;
     }
     // Esc: stop — unless a menu / popup / rename / another text field wants it
     if running && ctx.input(|i| i.key_pressed(Key::Escape)) {

@@ -8,9 +8,11 @@
 //! When done, the work is reviewed (worktree opened as a tab), merged, or discarded.
 
 use crate::git;
+pub mod archive;
 pub mod attach;
 pub mod automations;
 pub mod btw;
+pub mod chatsearch;
 mod checkpoint;
 pub mod clis;
 pub mod custom;
@@ -2213,6 +2215,8 @@ impl Agents {
     }
 
     pub fn remove(&mut self, id: u64) {
+        // a discarded chat stays searchable (`archive.rs`)
+        archive::keep(self, id);
         if let Some(t) = self.tasks.iter().find(|t| t.id == id) {
             // the checkpoints of a discarded chat can go
             let mut all = t.x.checkpoints.clone();
