@@ -269,6 +269,8 @@ pub enum ViewerOut {
     Files(String),
     /// A page: in the Preview tab, live.
     Live(String),
+    /// Mark the picture up (`agents::markup`) and attach it to the chat's message.
+    MarkUp(std::path::PathBuf),
 }
 
 /// Draw the viewer (if any); `v` becomes None when it closes.
@@ -299,6 +301,11 @@ pub fn viewer(ctx: &egui::Context, v: &mut Option<Viewer>) -> Option<ViewerOut> 
     let r = egui::Modal::new(egui::Id::unique("picture_viewer")).show(ctx, |ui| {
         let p = pal(ui);
         ui.set_width(w);
+        // the picture as a file (an image, or a page's rendered look) can be marked up
+        let markable = match picture_source(ui.ctx(), &abs) {
+            Some(Ok(Source::File(f, ..))) => Some(f),
+            _ => None,
+        };
         // name · n of m · the buttons
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -344,6 +351,16 @@ pub fn viewer(ctx: &egui::Context, v: &mut Option<Viewer>) -> Option<ViewerOut> 
                     .clicked()
                 {
                     out = Some(ViewerOut::Files(name.clone()));
+                }
+                if let Some(f) = &markable {
+                    if button(ui, "", "Mark up & attach", Kind::Secondary, true, true)
+                        .on_hover_text(
+                            "Draw boxes, arrows and numbered notes on it, then attach it to your message",
+                        )
+                        .clicked()
+                    {
+                        out = Some(ViewerOut::MarkUp(f.clone()));
+                    }
                 }
                 if is_live_page(&name)
                     && button(ui, "play", "Live preview", Kind::Primary, true, true)

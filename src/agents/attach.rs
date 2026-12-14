@@ -292,7 +292,7 @@ pub fn thumbnail(path: &Path, max: usize) -> Option<egui::ColorImage> {
 }
 
 /// The file behind a mention: the worktree's copy, else the staged one.
-fn file_of(rel: &str, worktree: Option<&Path>) -> Option<PathBuf> {
+pub fn file_of(rel: &str, worktree: Option<&Path>) -> Option<PathBuf> {
     if let Some(wt) = worktree {
         let p = wt.join(rel);
         if p.is_file() {
@@ -422,9 +422,21 @@ pub fn poll_shot(ctx: &egui::Context, id: egui::Id, text: &mut String) -> Option
 
 /// The attached images of `text` as chips (thumbnail, name, ✕).
 pub fn image_chips(ui: &mut egui::Ui, text: &mut String, worktree: Option<&Path>) {
+    image_chips_with(ui, text, worktree, false);
+}
+
+/// [`image_chips`]; with `markup` each chip has a ✏ (its picture is clickable too). Returns the
+/// attachment whose markup was asked for.
+pub fn image_chips_with(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    worktree: Option<&Path>,
+    markup: bool,
+) -> Option<String> {
     let ctx = ui.ctx().clone();
     let p = crate::theme::pal(ui);
     let mut remove = None;
+    let mut edit = None;
     for rel in &mentions(text) {
         let file = file_of(rel, worktree);
         let name = Path::new(rel)
@@ -445,7 +457,16 @@ pub fn image_chips(ui: &mut egui::Ui, text: &mut String, worktree: Option<&Path>
                     match file.as_deref().and_then(|f| texture(&ctx, f, 28)) {
                         Some(tex) => {
                             let size = tex.size_vec2();
-                            let r = ui.add(egui::Image::new(&tex).fit_to_exact_size(size));
+                            let sense = if markup {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            };
+                            let r =
+                                ui.add(egui::Image::new(&tex).fit_to_exact_size(size).sense(sense));
+                            if markup && r.clicked() {
+                                edit = Some(rel.clone());
+                            }
                             if let Some(f) = &file {
                                 let big = texture(&ctx, f, 240);
                                 r.on_hover_ui(|ui| {
@@ -467,6 +488,15 @@ pub fn image_chips(ui: &mut egui::Ui, text: &mut String, worktree: Option<&Path>
                         } else {
                             format!("{name} — the file is gone")
                         });
+                    if markup
+                        && file.is_some()
+                        && ui
+                            .small_button("✏")
+                            .on_hover_text("Mark up — boxes, arrows and numbered notes on it")
+                            .clicked()
+                    {
+                        edit = Some(rel.clone());
+                    }
                     if ui
                         .small_button("×")
                         .on_hover_text("Remove from the message")
@@ -480,6 +510,7 @@ pub fn image_chips(ui: &mut egui::Ui, text: &mut String, worktree: Option<&Path>
     if let Some(r) = remove {
         remove_mention(text, &r);
     }
+    edit
 }
 
 /// Under a message box: the attached images as chips (thumbnail, ✕), 📷 Screenshot on macOS,

@@ -17,6 +17,7 @@ pub mod custom;
 mod files;
 pub mod hooks;
 pub mod host;
+mod markup;
 mod meter;
 pub mod overview;
 pub mod panes;

@@ -629,6 +629,13 @@ impl FoxGitApp {
                         self.agents.demo_pictures(id, arg == "view");
                     }
                 }
+                // a screenshot attached to the open chat's message and the markup editor open
+                // on it with made-up marks (after `agentsfake`); `done` = Done pressed too
+                "markup" => {
+                    if let Some(id) = self.tabs[i].agent_chat {
+                        self.agents.demo_markup(id, arg == "done");
+                    }
+                }
                 // an answer with a table and long list items in the open chat (after `agentsfake`)
                 // the open chat isn't signed in (after `agentsfake`); `window` = Sign in too
                 "signin" => {
