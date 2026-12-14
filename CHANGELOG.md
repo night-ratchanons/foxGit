@@ -5,6 +5,8 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-14
+
 ### New
 - **Answer Claude Code right in the chat.** When it wants to run a command or edit a file that
   needs your OK, a card shows what it wants — **Allow**, **Always allow** `Bash(npm install:*)`
