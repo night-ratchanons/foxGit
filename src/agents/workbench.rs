@@ -88,6 +88,8 @@ pub struct ChatState {
     pub big_input: bool,
     /// A picture shown big over the window (one clicked in the conversation).
     pub viewer: Option<crate::preview::Viewer>,
+    /// The markup editor (an image chip's ✏, the viewer's Mark up & attach).
+    pub markup: Option<super::markup::Editor>,
     /// Files the agent's answers name that can be shown (answer's log line → when looked,
     /// the text's length, the files there): looked at again now and then, not every frame.
     pics: HashMap<usize, AnswerPics>,
@@ -390,6 +392,8 @@ fn draw(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx) {
         }
     }
 
+    // the markup editor takes the keys (Esc, ⌘Z) and pasted images while it's open
+    cx.modal |= t.x.wb.markup.is_some();
     shortcuts(&ctx, t, cx, running);
 
     let full = ui.available_rect_before_wrap();
@@ -433,8 +437,10 @@ fn draw(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx) {
     match crate::preview::viewer(&ctx, &mut t.x.wb.viewer) {
         Some(crate::preview::ViewerOut::Files(f)) => cx.show_file = Some(f),
         Some(crate::preview::ViewerOut::Live(f)) => cx.preview_file = Some(f),
+        Some(crate::preview::ViewerOut::MarkUp(f)) => super::markup::open_new(t, f),
         None => {}
     }
+    super::markup::frame(&ctx, t);
 
     // ---- requests made while drawing
     if let Some(f) = cx.preview_file.take() {

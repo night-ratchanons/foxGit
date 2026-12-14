@@ -5,6 +5,15 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+### New
+- **Mark up a picture before you send it.** A pasted, dropped or 📷 screenshot in the chat's
+  message box has a **✏** on its chip (or click its picture): the picture opens big with a Pen,
+  a Box, an Arrow and numbered **Pins**, five colours, three widths, Undo / Redo (⌘Z / ⇧⌘Z) and
+  Clear. Each pin gets a note in the list beside the picture. **Done** puts a copy with your
+  marks in the chip's place — the original stays as it is — and adds the notes to your message
+  ("Notes on screenshot.png: 1. make this button bigger …"), so the agent reads both. Pictures
+  in the conversation have **Mark up & attach** too, in the big picture viewer.
+
 ## [0.6.6] - 2026-12-14
 
 ### New

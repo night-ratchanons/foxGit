@@ -220,7 +220,9 @@ fn card_body(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, text_max: 
                 attach::add_mention(&mut text, m);
             }
             let wt = t.worktree.clone();
-            attach::image_chips(ui, &mut text, Some(&wt));
+            if let Some(m) = attach::image_chips_with(ui, &mut text, Some(&wt), true) {
+                crate::agents::markup::open_chip(t, &m);
+            }
             let left = attach::mentions(&text);
             t.x.wb
                 .attached

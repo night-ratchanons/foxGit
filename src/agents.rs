@@ -15,6 +15,7 @@ pub mod clis;
 pub mod custom;
 mod files;
 pub mod hooks;
+mod markup;
 mod meter;
 pub mod overview;
 pub mod panes;
