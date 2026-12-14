@@ -1,7 +1,8 @@
-//! Home's big box (inside the "Start a task" card): what to do, in which project, from which
-//! branch, with which agent and model, Chat | Terminal, Plan first → Start (⌘↩) opens a new
-//! workspace with the agent working on it, or Open empty chat. Images: ⌘V / drop / the camera
-//! button; idea chips fill the box.
+//! Home's big box (inside the "Start a task" card) and the New chat page's: what to do, in which
+//! project, on its current branch (ticked by default: right in the project's folder) or in its
+//! own copy on a new branch from a base, with which agent and model, Chat | Terminal, Plan first
+//! → Start (⌘↩) opens a new workspace with the agent working on it, or Open empty chat. Images:
+//! ⌘V / drop / the camera button; idea chips fill the box.
 
 use super::{HomeData, HomeEvent, Pickable, Start};
 use crate::agents::attach;
@@ -20,9 +21,10 @@ pub struct Composer {
     pub repo: Option<PathBuf>,
     /// The base branch picked for `repo` (None = its current branch).
     pub base: Option<(PathBuf, String)>,
-    /// "Right here" picked for this project: the agent works in its folder, on its current
-    /// branch (no copy).
-    pub here: Option<PathBuf>,
+    /// Current branch unticked for this project: the chat gets its own copy on a new branch.
+    /// Otherwise (the default) the agent works right in the project's folder, on its current
+    /// branch.
+    pub copy: Option<PathBuf>,
     pub kind: Option<AgentKind>,
     /// The model picked for `kind` (None = the one used last).
     pub model: Option<(AgentKind, String)>,
@@ -46,6 +48,11 @@ impl Composer {
     pub fn fill(&mut self, text: &str) {
         self.text = text.to_string();
         self.focus = true;
+    }
+
+    /// The chat works right in `repo`'s folder on its current branch (Current branch ticked).
+    pub fn here_for(&self, repo: &std::path::Path) -> bool {
+        self.copy.as_deref() != Some(repo)
     }
 
     /// The project the box starts in: the one picked, else the first (= the current one).
@@ -100,6 +107,12 @@ impl Composer {
             (_, _, Some((_, head))) if !head.is_empty() => head.clone(),
             _ => "HEAD".to_string(),
         };
+        let here = repo.as_ref().is_some_and(|r| self.here_for(&r.path));
+        let head = d
+            .branches
+            .as_ref()
+            .map(|(_, h)| h.clone())
+            .filter(|h| !h.is_empty());
         let mut submit = false;
         let mut empty = false;
         ui.spacing_mut().item_spacing = vec2(7.0, 8.0);
@@ -108,9 +121,18 @@ impl Composer {
         let r = ui.add(
             egui::TextEdit::multiline(&mut self.text)
                 .id(Id::unique("home_composer_text"))
-                .hint_text(
-                    "Describe the work — it runs in its own copy of the project, on its own branch… (paste a screenshot with ⌘V)",
-                )
+                .hint_text(if here {
+                    format!(
+                        "Describe the work — it runs right in your folder, on {}… (paste a screenshot with {})",
+                        head.as_deref().unwrap_or("the current commit"),
+                        theme::shortcut("V")
+                    )
+                } else {
+                    format!(
+                        "Describe the work — it runs in its own copy of the project, on a new branch… (paste a screenshot with {})",
+                        theme::shortcut("V")
+                    )
+                })
                 .frame(
                     egui::Frame::new()
                         .fill(p.input)
@@ -188,6 +210,21 @@ impl Composer {
                 self.controls(ui, d, repo.as_ref(), &base, kind, mode, shot);
             });
         }
+        // another chat works right in this folder now: both would edit the same files
+        if let Some((_, title)) = repo
+            .as_ref()
+            .filter(|_| here)
+            .and_then(|r| d.here_busy.iter().find(|(p, _)| *p == r.path))
+        {
+            ui.label(
+                RichText::new(format!(
+                    "⚠ “{}” is working right in this folder now — both would edit the same files. Untick Current branch to give this chat its own copy.",
+                    crate::agents::first_line(title, 50)
+                ))
+                .size(12.5)
+                .color(p.orange),
+            );
+        }
         // the agent can't work until it's signed in: say so before it starts
         if let Some(k) = kind.filter(|k| d.signed_out.contains(k)) {
             ui.horizontal_wrapped(|ui| {
@@ -244,7 +281,7 @@ impl Composer {
         let has_text = !self.text.trim().is_empty();
         if (submit && (has_text || mode == StartMode::Terminal)) || empty {
             out.push(HomeEvent::Start(Start {
-                here: self.here.as_ref() == Some(&repo.path),
+                here: self.here_for(&repo.path),
                 repo: repo.path.clone(),
                 base,
                 prompt: if empty {
@@ -278,7 +315,12 @@ impl Composer {
         let gap = ui.spacing().item_spacing.x;
         let mut w = 0.0;
         w += self.project_pick(ui, d, repo).rect.width() + gap;
-        w += self.base_pick(ui, d, repo, base).rect.width() + gap;
+        if let Some(repo) = repo {
+            w += self.here_check(ui, d, repo).rect.width() + gap;
+            if !self.here_for(&repo.path) {
+                w += self.base_pick(ui, d, repo, base).rect.width() + gap;
+            }
+        }
         w += self.agent_pick(ui, d, kind).rect.width() + gap;
         let mut idx = usize::from(mode == StartMode::Terminal);
         let before = ui.cursor().left();
@@ -359,52 +401,55 @@ impl Composer {
         r
     }
 
-    fn base_pick(
+    /// ☑ Current branch · main — the agent works right in the project's folder (the default);
+    /// unticked, the chat gets its own copy on a new branch (the base picker follows).
+    fn here_check(
         &mut self,
         ui: &mut egui::Ui,
         d: &HomeData<'_>,
-        repo: Option<&Pickable>,
-        base: &str,
+        repo: &Pickable,
     ) -> egui::Response {
-        let p = pal(ui);
-        let here = repo.is_some_and(|r| self.here.as_ref() == Some(&r.path));
+        let here = self.here_for(&repo.path);
         let head = d
             .branches
             .as_ref()
             .map(|(_, h)| h.clone())
-            .filter(|h| !h.is_empty())
-            .unwrap_or_else(|| "HEAD".into());
+            .filter(|h| !h.is_empty());
+        let label = match (&head, here) {
+            (Some(h), true) => format!("Current branch · {h}"),
+            (None, true) => "Current commit".to_string(),
+            _ => "Current branch".to_string(),
+        };
+        let r = look::check(ui, Id::unique("home_here"), here, &label).on_hover_text(if here {
+            "Ticked: the agent works right in the project's folder, on its current branch — no copy, no new branch (commit from Git → Changes). Untick to give the chat its own copy on a new branch."
+        } else {
+            "Unticked: the chat gets its own copy of the project on a new branch — your folder isn't touched; review and merge when it's done. Tick to work right on the current branch."
+        });
+        if r.clicked() {
+            self.copy = if here { Some(repo.path.clone()) } else { None };
+        }
+        r
+    }
+
+    /// "new branch from main ▾": the branch the chat's own copy starts from.
+    fn base_pick(
+        &mut self,
+        ui: &mut egui::Ui,
+        d: &HomeData<'_>,
+        repo: &Pickable,
+        base: &str,
+    ) -> egui::Response {
+        let p = pal(ui);
         let r = look::picker(
             ui,
             Id::unique("home_pick_base"),
             Lead::Icon("branch"),
-            &if here {
-                format!("right here · {head}")
-            } else {
-                format!("from {base}")
-            },
+            &format!("new branch from {base}"),
         )
-        .on_hover_text(if here {
-            "The agent works right in the project's folder, on its current branch — no copy"
-        } else {
-            "The branch the new workspace starts from"
-        });
-        let Some(repo) = repo else { return r };
+        .on_hover_text("The chat's own copy starts on a new branch from this one");
         egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(240.0);
-            // right here: no copy, the folder's own branch
-            if ui
-                .selectable_label(here, format!("Right here — on {head}, in your folder"))
-                .on_hover_text(
-                    "No copy and no new branch: the agent edits the project's folder on its current branch, like running it in a terminal. Commit from Git → Changes.",
-                )
-                .clicked()
-            {
-                self.here = Some(repo.path.clone());
-                ui.close();
-            }
-            ui.separator();
-            ui.label(RichText::new("Its own copy, a new branch from:").small().color(p.faint));
+            ui.label(RichText::new("A new branch from:").small().color(p.faint));
             match &d.branches {
                 None => {
                     ui.horizontal(|ui| {
@@ -422,9 +467,8 @@ impl Composer {
                                 } else {
                                     b.clone()
                                 };
-                                if ui.selectable_label(!here && b == base, label).clicked() {
+                                if ui.selectable_label(b == base, label).clicked() {
                                     self.base = Some((repo.path.clone(), b.clone()));
-                                    self.here = None;
                                     ui.close();
                                 }
                             }

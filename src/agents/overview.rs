@@ -247,6 +247,15 @@ impl Agents {
         }
     }
 
+    /// Chats working right in a project's folder now (project, title).
+    pub fn here_working(&self) -> Vec<(PathBuf, String)> {
+        self.tasks
+            .iter()
+            .filter(|t| t.x.here && t.status != Status::Merged && t.signals().working)
+            .map(|t| (t.repo.clone(), t.title.clone()))
+            .collect()
+    }
+
     /// Start a chat right away (Home's composer: Start, or Open empty chat with no prompt).
     /// `exe` = the agent's program (found by the caller, so tests can pass a fake one).
     pub fn start_chat(&mut self, r: StartReq, exe: PathBuf) -> u64 {

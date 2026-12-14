@@ -303,6 +303,108 @@ pub fn turn_files(log: &[Line], from: usize) -> Vec<String> {
     v
 }
 
+/// "42 lines · 3,210 characters" under a long message (None for a short one).
+pub fn length_note(text: &str) -> Option<String> {
+    let lines = text.lines().count();
+    let chars = text.chars().count();
+    if lines < 6 && chars < 400 {
+        return None;
+    }
+    let mut digits = chars.to_string();
+    let mut i = digits.len() as isize - 3;
+    while i > 0 {
+        digits.insert(i as usize, ',');
+        i -= 3;
+    }
+    Some(format!("{} · {digits} characters", plural(lines, "line")))
+}
+
+/// A long message shown folded: its first lines (None = short enough to show whole).
+pub fn folded(text: &str, max_lines: usize, max_chars: usize) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= max_lines + 2 && text.chars().count() <= max_chars + 200 {
+        return None;
+    }
+    let mut out = String::new();
+    for l in lines.iter().take(max_lines) {
+        if out.chars().count() + l.chars().count() > max_chars {
+            let room = max_chars.saturating_sub(out.chars().count());
+            out.extend(l.chars().take(room));
+            out.push('…');
+            return Some(out);
+        }
+        out.push_str(l);
+        out.push('\n');
+    }
+    Some(out.trim_end().to_string())
+}
+
+/// Extensions of the files an answer can show: pictures, pages, SVG, PDF.
+const SHOWN_EXT: [&str; 12] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "svgz", "pdf", "html", "htm",
+];
+
+/// Files an answer points at that can be shown — pictures, pages, SVG, PDF — in order, each
+/// once: `code` spans, Markdown images and links, and bare paths ("Saved to out/a.png.").
+/// Addresses (`https://…`) aren't files; `file://` ones are.
+pub fn mentioned_files(text: &str) -> Vec<String> {
+    use std::sync::OnceLock;
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r#"`([^`\n]+)`|\]\(\s*<([^>\n]+)>|\]\(\s*([^)\s]+)|([^\s`()\[\]<>"'*|,;]+)"#,
+        )
+        .expect("valid regex")
+    });
+    let mut out = Vec::new();
+    for c in re.captures_iter(text) {
+        let raw = (1..=4).find_map(|k| c.get(k)).map_or("", |m| m.as_str());
+        if let Some(p) = clean_mention(raw) {
+            push_once(&mut out, p);
+        }
+    }
+    out
+}
+
+/// A mention as a path, when it names a file that can be shown.
+fn clean_mention(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    // `--out=shots/a.png` → the value
+    if let Some((_, v)) = s.rsplit_once('=') {
+        s = v;
+    }
+    if let Some(r) = s.strip_prefix("file://") {
+        s = r;
+    } else if s.contains("://") {
+        return None;
+    }
+    s = s.trim_start_matches(['(', '[', '"', '\'', '*', '_', '<', '@']);
+    s = s.trim_end_matches([
+        '.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\'', '*', '_',
+    ]);
+    // "index.html:12" → the file
+    if let Some((f, line)) = s.rsplit_once(':') {
+        if !line.is_empty() && line.chars().all(|c| c.is_ascii_digit()) {
+            s = f;
+            if let Some((f2, l2)) = s.rsplit_once(':') {
+                if !l2.is_empty() && l2.chars().all(|c| c.is_ascii_digit()) {
+                    s = f2;
+                }
+            }
+        }
+    }
+    let s = s.strip_prefix("./").unwrap_or(s);
+    if s.is_empty() || s.len() > 300 || s.starts_with('-') || s.contains(['$', '{', '}', '\n']) {
+        return None;
+    }
+    let (stem, ext) = s.rsplit_once('.')?;
+    let name = stem.rsplit('/').next().unwrap_or(stem);
+    if name.is_empty() || !SHOWN_EXT.contains(&ext.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    Some(s.to_string())
+}
+
 /// How many tests passed, from a test run's output (cargo test — every "test result" line
 /// added up —, jest / vitest "Tests: … N passed", pytest "N passed in …").
 pub fn tests_passed(out: &str) -> Option<u32> {
@@ -717,6 +819,63 @@ pub fn file_hits<'a>(files: &'a [String], q: &str, max: usize) -> Vec<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_messages_fold_and_count() {
+        assert_eq!(length_note("Fix the login loop"), None);
+        let brief: String = (1..=40).map(|k| format!("{k}. a step\n")).collect();
+        assert_eq!(
+            length_note(&brief).as_deref(),
+            Some("40 lines · 431 characters")
+        );
+        assert_eq!(
+            length_note(&"ก".repeat(1234)).as_deref(),
+            Some("1 line · 1,234 characters")
+        );
+        // folded: its first lines; short enough (a couple of lines over) shows whole
+        let f = folded(&brief, 12, 1200).unwrap();
+        assert!(f.starts_with("1. a step\n") && f.ends_with("12. a step"));
+        assert_eq!(folded("one\ntwo", 12, 1200), None);
+        let fourteen: String = (1..=14).map(|k| format!("{k}\n")).collect();
+        assert_eq!(folded(&fourteen, 12, 1200), None);
+        // one huge line: cut at the characters
+        let f = folded(&"x".repeat(5000), 12, 1200).unwrap();
+        assert_eq!(f.chars().count(), 1201);
+        assert!(f.ends_with('…'));
+    }
+
+    #[test]
+    fn answers_point_at_files_to_show() {
+        // the answer that made mock-ups: `code` spans, in order, each once
+        let text = "ผมทำ mockup หน้าแทงหวยไว้ 2 ภาพ\n\n- **Desktop:** `.foxgit/mockups/lotto-bet/desktop.png`\n- **Mobile:** `.foxgit/mockups/lotto-bet/mobile.png`\n- ต้นฉบับ HTML อยู่ที่ `.foxgit/mockups/lotto-bet/index.html` เปิดดูได้\n\nAgain: `.foxgit/mockups/lotto-bet/desktop.png`.";
+        assert_eq!(
+            mentioned_files(text),
+            [
+                ".foxgit/mockups/lotto-bet/desktop.png",
+                ".foxgit/mockups/lotto-bet/mobile.png",
+                ".foxgit/mockups/lotto-bet/index.html",
+            ]
+        );
+        // Markdown images and links (spaces inside <…>), bare paths with punctuation after them
+        assert_eq!(
+            mentioned_files(
+                "![shot](docs/a.png \"the shot\") and [the page](<site/my page.html>). Saved to out/b.JPG. See (shots/c.webp)"
+            ),
+            ["docs/a.png", "site/my page.html", "out/b.JPG", "shots/c.webp"]
+        );
+        // addresses aren't files; file:// ones are; flags, line numbers, ./ and @ go
+        assert_eq!(
+            mentioned_files(
+                "https://x.dev/a.png file:///tmp/shot.png --out=shots/d.svg index.html:12:4 ./e.pdf @f.gif"
+            ),
+            ["/tmp/shot.png", "shots/d.svg", "index.html", "e.pdf", "f.gif"]
+        );
+        // what can't be shown, or isn't a file name
+        assert!(
+            mentioned_files("Edited src/main.rs and README.md, e.g. .png files ${name}.png")
+                .is_empty()
+        );
+    }
 
     #[test]
     fn task_messages_fold_into_a_card() {

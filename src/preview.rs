@@ -253,6 +253,217 @@ pub fn thumb(ui: &mut egui::Ui, abs: &Path, size: egui::Vec2) -> egui::Response 
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Pictures shown big over the window (one clicked in a chat): ‹ › or the arrow keys go
+/// between them; Esc, × or a click beside it closes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Viewer {
+    /// (the path as the chat names it, the file)
+    pub files: Vec<(String, std::path::PathBuf)>,
+    pub at: usize,
+}
+
+/// What the viewer asks for besides itself.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ViewerOut {
+    /// Show the file in the Files tab.
+    Files(String),
+    /// A page: in the Preview tab, live.
+    Live(String),
+}
+
+/// Draw the viewer (if any); `v` becomes None when it closes.
+pub fn viewer(ctx: &egui::Context, v: &mut Option<Viewer>) -> Option<ViewerOut> {
+    let st = v.as_mut()?;
+    if st.files.is_empty() {
+        *v = None;
+        return None;
+    }
+    st.at = st.at.min(st.files.len() - 1);
+    let n = st.files.len();
+    let mut out = None;
+    let mut close = false;
+    if n > 1 && !egui::Popup::is_any_open(ctx) {
+        ctx.input(|i| {
+            if i.key_pressed(egui::Key::ArrowRight) {
+                st.at = (st.at + 1) % n;
+            }
+            if i.key_pressed(egui::Key::ArrowLeft) {
+                st.at = (st.at + n - 1) % n;
+            }
+        });
+    }
+    let (name, abs) = st.files[st.at].clone();
+    let screen = ctx.content_rect();
+    let w = (screen.width() - 80.0).clamp(320.0, 1500.0);
+    let h = (screen.height() - 150.0).max(200.0);
+    let r = egui::Modal::new(egui::Id::unique("picture_viewer")).show(ctx, |ui| {
+        let p = pal(ui);
+        ui.set_width(w);
+        // name · n of m · the buttons
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&name)
+                        .monospace()
+                        .size(13.0)
+                        .color(p.text_strong),
+                )
+                .truncate(),
+            )
+            .on_hover_text(abs.display().to_string());
+            if n > 1 {
+                ui.label(
+                    RichText::new(format!("{} of {n}", st.at + 1))
+                        .size(12.0)
+                        .color(p.faint),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                use crate::look::{button, Kind};
+                if button(ui, "x", "", Kind::Secondary, true, true)
+                    .on_hover_text("Close (Esc)")
+                    .clicked()
+                {
+                    close = true;
+                }
+                if button(ui, "", "Reveal", Kind::Secondary, true, true)
+                    .on_hover_text("Show it in the file manager")
+                    .clicked()
+                {
+                    crate::tabs::reveal_in_file_manager(&abs);
+                }
+                if button(ui, "upright", "Open", Kind::Secondary, true, true)
+                    .on_hover_text("Open it with its app")
+                    .clicked()
+                {
+                    let _ = crate::desktop::open_with_system(&abs);
+                }
+                if button(ui, "file", "Show in Files", Kind::Secondary, true, true)
+                    .on_hover_text("The file in the chat's Files tab")
+                    .clicked()
+                {
+                    out = Some(ViewerOut::Files(name.clone()));
+                }
+                if is_live_page(&name)
+                    && button(ui, "play", "Live preview", Kind::Primary, true, true)
+                        .on_hover_text(
+                            "The page in the Preview tab — links and scripts work, and it reloads by itself when its files change",
+                        )
+                        .clicked()
+                {
+                    out = Some(ViewerOut::Live(name.clone()));
+                }
+            });
+        });
+        ui.add_space(6.0);
+        // the picture, as big as it fits (never blown up past 4×)
+        let (area, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        ui.painter().rect_filled(area, 8.0, p.surface0);
+        let painter = ui.painter_at(area);
+        match picture_source(ui.ctx(), &abs) {
+            Some(Ok(src)) => {
+                let got = imagediff::images(ui.ctx())
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(ui.ctx(), &src);
+                match got {
+                    Got::Ready(pic) => {
+                        let s = pic.size_vec();
+                        let body = area.shrink(10.0);
+                        let scale = imagediff::fit(s, body.size(), imagediff::max_zoom(s));
+                        let r = egui::Rect::from_center_size(body.center(), s * scale);
+                        painter.image(
+                            pic.tex.id(),
+                            r,
+                            egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        painter.text(
+                            pos2(area.right() - 10.0, area.bottom() - 8.0),
+                            egui::Align2::RIGHT_BOTTOM,
+                            pic.info(),
+                            FontId::proportional(11.5),
+                            p.faint,
+                        );
+                    }
+                    Got::Loading => {
+                        ui.put(
+                            egui::Rect::from_center_size(area.center(), vec2(24.0, 24.0)),
+                            egui::Spinner::new().size(18.0),
+                        );
+                    }
+                    Got::Failed(e) => {
+                        painter.text(
+                            area.center(),
+                            egui::Align2::CENTER_CENTER,
+                            e,
+                            FontId::proportional(13.0),
+                            p.red,
+                        );
+                    }
+                }
+            }
+            Some(Err(e)) => {
+                painter.text(
+                    area.center(),
+                    egui::Align2::CENTER_CENTER,
+                    e,
+                    FontId::proportional(13.0),
+                    p.red,
+                );
+            }
+            None => {
+                ui.put(
+                    egui::Rect::from_center_size(area.center(), vec2(24.0, 24.0)),
+                    egui::Spinner::new().size(18.0),
+                );
+            }
+        }
+        // ‹ › at the sides
+        if n > 1 {
+            for (left, glyph) in [(true, "‹"), (false, "›")] {
+                let c = if left {
+                    pos2(area.left() + 26.0, area.center().y)
+                } else {
+                    pos2(area.right() - 26.0, area.center().y)
+                };
+                let b = egui::Rect::from_center_size(c, vec2(36.0, 52.0));
+                let resp = ui
+                    .interact(b, egui::Id::unique(("picture_viewer_step", left)), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(if left { "Previous (←)" } else { "Next (→)" });
+                let fill = if resp.hovered() {
+                    Color32::from_black_alpha(150)
+                } else {
+                    Color32::from_black_alpha(90)
+                };
+                ui.painter().rect_filled(b, 8.0, fill);
+                ui.painter().text(
+                    b.center(),
+                    egui::Align2::CENTER_CENTER,
+                    glyph,
+                    FontId::proportional(28.0),
+                    Color32::WHITE,
+                );
+                if resp.clicked() {
+                    st.at = if left { (st.at + n - 1) % n } else { (st.at + 1) % n };
+                }
+            }
+        }
+    });
+    if close || out.is_some() || (r.should_close() && !egui::Popup::is_any_open(ctx)) {
+        *v = None;
+    }
+    out
+}
+
+/// A page the Preview tab can show live (HTML).
+pub fn is_live_page(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".html") || lower.ends_with(".htm")
+}
+
 /// A picture fitted into the space left, with its size underneath.
 fn picture(ui: &mut egui::Ui, src: &Source) {
     let p = pal(ui);

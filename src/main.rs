@@ -41,6 +41,7 @@ mod inbox;
 mod instance;
 mod lfs;
 mod linear;
+mod liveserve;
 mod look;
 mod markdown;
 mod menubar;

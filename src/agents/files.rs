@@ -24,6 +24,8 @@ pub enum FilesAction {
     Notify(String),
     /// A file was saved (the toast's text).
     Saved(String),
+    /// A page: show it live in the chat's Preview tab.
+    Preview(String),
 }
 
 /// A file read for the Files tab: its preview, and its text for the editor when it's UTF-8 text
@@ -55,6 +57,8 @@ pub struct Files {
     pending: Option<String>,
     /// A page / SVG / PDF shown as its source instead of rendered.
     source: bool,
+    /// Pages offer Live preview (the chat's Preview tab) — set by the chat's inspector.
+    pub live_tab: bool,
     was_running: bool,
     #[cfg(debug_assertions)]
     demo_done: bool,
@@ -551,19 +555,42 @@ impl Files {
                 },
             );
         // what this kind of file offers: Rendered | Source, Preview | Edit, Save / Revert, browser
-        let offers =
-            editing || crate::quicklook::renders(&path) || crate::quicklook::is_page(&path);
+        let offers = editing
+            || crate::quicklook::renders(&path)
+            || crate::quicklook::is_page(&path)
+            || preview::is_live_page(&path);
         if offers {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                // a page: in the browser (scripts and links work there)
+                // a page: live, in the chat's Preview tab
+                if self.live_tab
+                    && preview::is_live_page(&path)
+                    && crate::look::button(
+                        ui,
+                        "play",
+                        "Live preview",
+                        crate::look::Kind::Primary,
+                        true,
+                        true,
+                    )
+                    .on_hover_text(
+                        "The page in the Preview tab — links and scripts work, and it reloads by itself when its files change",
+                    )
+                    .clicked()
+                {
+                    out = Some(FilesAction::Preview(path.clone()));
+                }
+                // a page: in the browser (scripts and links work there; served live, so it
+                // reloads by itself there too)
                 if crate::quicklook::is_page(&path)
                     && ui
                         .button("Open in browser")
-                        .on_hover_text("The page in your browser — scripts and links work there")
+                        .on_hover_text("The page in your browser — scripts and links work there, and it reloads by itself when its files change")
                         .clicked()
                 {
-                    let url = format!("file://{}", dir.join(&path).display());
+                    let url = crate::liveserve::url_for(dir, &path).unwrap_or_else(|_| {
+                        format!("file://{}", dir.join(&path).display())
+                    });
                     ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                 }
                 // a page / SVG / PDF: as rendered, or its source

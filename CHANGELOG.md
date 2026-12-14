@@ -5,6 +5,30 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-14
+
+### New
+- **Pictures in the agent's answers.** When an answer names an image, a page, an SVG or a PDF
+  (`mockups/desktop.png`, a Markdown image or link, a bare path), it shows under the answer as a
+  picture with its name. Click a picture to see it big — ‹ › or the arrow keys go between them,
+  with Show in Files, Open and Reveal. Pictures the agent made with a command (a screenshot)
+  show too, not only files it edited.
+- **Live preview of the chat's own pages.** Click a page (`index.html`) in the chat, use **Live
+  preview** in the Files tab, or type a file path in the Preview tab's address bar: the page
+  opens in the Preview tab with its CSS, scripts and pictures, and reloads by itself whenever
+  the page or a file it uses changes (● Live). The Preview tab lists the chat's pages when it
+  has no page yet. Open in browser serves the page the same way, so it reloads there too.
+- **New chats work on the current branch by default.** The New chat page and Home have a
+  **Current branch · main** tick, on by default: the agent works right in the project's folder,
+  on its branch. Untick it to give the chat its own copy on a new branch (from the branch you
+  pick). It warns when another chat is already working in that folder.
+- **Long briefs.** The message box grows with what you type, up to a third of the chat, then
+  scrolls; **⤢** makes it most of the chat's height. Long messages show how many lines and
+  characters they are, and once sent they're folded to their first lines (Show all ▾).
+
+### Fixed
+- Quitting FoxLayers after the Preview tab had shown a page no longer crashes on the way out.
+
 ## [0.6.5] - 2026-12-11
 
 ### Fixed

@@ -2,8 +2,10 @@
 //! chips, ⏸ Pause / ▶ Run, edit ▾ = the full steps editor); in it the attachments (files
 //! mentioned with `@`, pasted / dropped / 📷 images), the text (Enter sends, Shift+Enter is a
 //! new line, `@` opens the file menu, `/` the snippet menu) and a row of controls: model,
-//! Chat | Plan, ⚙ options (run commands, Auto-test, Auto PR, profile), 📎, 📷 and Send ⌘↩
-//! (Queue while the agent works).
+//! Chat | Plan, ⚙ options (run commands, Auto-test, Auto PR, profile), 📎, 📷, ⤢ and Send ⌘↩
+//! (Queue while the agent works). The text grows with what's typed up to about a third of the
+//! chat's height, then scrolls; ⤢ makes it most of the height, for a long brief (its lines and
+//! characters counted beside Send).
 
 use super::model;
 use super::{button, button_parts, chip, input_id, segmented, Btn, Cx, Look};
@@ -43,7 +45,17 @@ fn shot_id(task: u64) -> egui::Id {
     egui::Id::unique(("agent_wb_shot", task))
 }
 
+/// How tall the text may grow in a chat area `avail` high (then it scrolls).
+pub(super) fn text_max_height(avail: f32, big: bool) -> f32 {
+    if big {
+        (avail * 0.68).max(160.0)
+    } else {
+        (avail * 0.34).clamp(90.0, 340.0)
+    }
+}
+
 pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
+    let text_max = text_max_height(ui.available_height(), t.x.wb.big_input);
     egui::Panel::bottom(("agent_wb_composer", t.id))
         .frame(egui::Frame::new().fill(lk.bg).inner_margin(Margin {
             left: 16,
@@ -79,7 +91,7 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 6.0;
-                        card_body(ui, t, cx, lk);
+                        card_body(ui, t, cx, lk, text_max);
                     })
                     .response;
                 if let (Some(m), true) = (menu(t), menu_open(ui.ctx(), t)) {
@@ -155,7 +167,7 @@ fn dev_server_pill(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
     ui.add_space(8.0);
 }
 
-fn card_body(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
+fn card_body(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, text_max: f32) {
     let p = lk.p;
     let ctx = ui.ctx().clone();
     let id = input_id(t.id);
@@ -271,19 +283,35 @@ fn card_body(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
         )
     };
     let before = t.input.clone();
-    let r = ui.add(
-        egui::TextEdit::multiline(&mut t.input)
-            .id(id)
-            .frame(egui::Frame::NONE)
-            .hint_text(RichText::new(hint).color(p.faint))
-            .font(egui::FontId::proportional(13.0))
-            .desired_rows(2)
-            .desired_width(f32::INFINITY)
-            .return_key(egui::KeyboardShortcut::new(
-                egui::Modifiers::SHIFT,
-                egui::Key::Enter,
-            )),
-    );
+    // as tall as the text up to `text_max`, then it scrolls (the cursor stays in view); ⤢ = a
+    // big box from the start
+    let big = t.x.wb.big_input;
+    let rows = if big {
+        (text_max / 18.0).floor().max(4.0) as usize
+    } else {
+        2
+    };
+    let r = egui::ScrollArea::vertical()
+        .id_salt(("agent_wb_input_scroll", t.id))
+        .max_height(text_max)
+        .min_scrolled_height(text_max.min(if big { text_max } else { 40.0 }))
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut t.input)
+                    .id(id)
+                    .frame(egui::Frame::NONE)
+                    .hint_text(RichText::new(hint).color(p.faint))
+                    .font(egui::FontId::proportional(13.0))
+                    .desired_rows(rows)
+                    .desired_width(f32::INFINITY)
+                    .return_key(egui::KeyboardShortcut::new(
+                        egui::Modifiers::SHIFT,
+                        egui::Key::Enter,
+                    )),
+            )
+        })
+        .inner;
     if t.input != before {
         t.x.wb.menu_sel = 0;
         if t.x.wb.menu_closed.as_deref() != Some(t.input.as_str()) {
@@ -359,6 +387,18 @@ fn card_body(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
                 attach::start_shot(ui.ctx(), shot);
             }
         }
+        // ⤢ a big box for a long brief / ⤡ back to the small one
+        if button(ui, if big { "⤡" } else { "⤢" }, Btn::Icon, true)
+            .on_hover_text(if big {
+                "A smaller message box"
+            } else {
+                "A big message box — for a long brief (Shift+Enter starts a new line)"
+            })
+            .clicked()
+        {
+            t.x.wb.big_input = !big;
+            t.x.wb.focus_input = true;
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let can = !t.input.trim().is_empty() || !t.x.wb.attached.is_empty();
             let label = if running { "Queue ▸" } else { "Send ▸" };
@@ -382,6 +422,10 @@ fn card_body(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
                     .size(11.0)
                     .color(p.faint),
             );
+            // a long brief: how long it is
+            if let Some(n) = model::length_note(&t.input) {
+                ui.label(RichText::new(n).size(11.0).color(p.faint));
+            }
         });
     });
     if (send || enter || cmd_enter) && (!t.input.trim().is_empty() || !t.x.wb.attached.is_empty()) {

@@ -1,14 +1,18 @@
-//! The inspector's Preview tab: the chat's dev server (the first address its runs printed) or
-//! any address, in a browser inside the window (`crate::browser`, macOS). Back / forward /
-//! reload, the address bar, Desktop · Tablet · Phone widths, Pick (click an element of the page:
-//! its selector, text and size go into the message box) and the page's console errors /
-//! warnings (Send to chat). Elsewhere than macOS: the address and Open in browser.
+//! The inspector's Preview tab: the chat's dev server (the first address its runs printed), a
+//! page of its own (`site/index.html` — served live by `crate::liveserve`: it reloads by itself
+//! when the page or a file it uses changes) or any address, in a browser inside the window
+//! (`crate::browser`, macOS). Back / forward / reload, the address bar (an address, or a file of
+//! the chat's copy), Desktop · Tablet · Phone widths, Pick (click an element of the page: its
+//! selector, text and size go into the message box) and the page's console errors / warnings
+//! (Send to chat). Elsewhere than macOS: the address and Open in browser.
 
-use super::{Cx, Look};
-use crate::agents::Task;
+use super::{model, Cx, Look};
+use crate::agents::{Role, Task};
 use crate::browser::{self, Cmd, Event};
+use crate::liveserve;
 use eframe::egui;
 use egui::{vec2, Margin, RichText};
+use std::path::{Path, PathBuf};
 
 /// The Preview tab's state (per chat, not saved).
 #[derive(Default)]
@@ -25,10 +29,117 @@ pub struct PreviewState {
     pub console: Vec<(bool, String)>,
     /// A line over the page for a few seconds ("Reloaded — the agent changed 2 files").
     pub note: Option<(String, std::time::Instant)>,
+    /// The chat's pages (what it made or named) for the empty tab, read at this log length.
+    pages: Option<(usize, Vec<String>)>,
     /// Dev only (`FOXGIT_PREVIEW_PNG=<path>`): a picture of the page once it loaded goes to
     /// that file — 0 waiting for the page, 1 asked, 2 written.
     #[cfg(debug_assertions)]
     pub demo_png: u8,
+}
+
+impl PreviewState {
+    /// Show `url` (it loads in the browser now).
+    pub fn go(&mut self, key: u64, url: String) {
+        self.input = shown(&url);
+        self.url = url.clone();
+        browser::command(key, Cmd::Load(url));
+    }
+}
+
+/// What the address bar shows for `url`: a live page's path in its folder, else the address.
+pub fn shown(url: &str) -> String {
+    match liveserve::file_of(url) {
+        Some((_, rel)) if rel.is_empty() => "./".into(),
+        Some((_, rel)) => rel,
+        None => url.to_string(),
+    }
+}
+
+/// A file the chat names (`site/index.html`, an absolute path, `file://…`) on disk.
+fn path_of(worktree: &Path, f: &str) -> PathBuf {
+    let f = f.strip_prefix("file://").unwrap_or(f);
+    let p = Path::new(f);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        worktree.join(p)
+    }
+}
+
+/// The live address of a file or folder the chat names: from the chat's copy when it's in
+/// there (links between its pages work), else from the file's own folder.
+pub fn live_url(worktree: &Path, f: &str) -> Result<String, String> {
+    let abs = path_of(worktree, f);
+    let rel_in = |root: &Path, abs: &Path| -> Option<String> {
+        abs.strip_prefix(root).ok().map(|r| {
+            r.components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+    };
+    if let Some(rel) = rel_in(worktree, &abs) {
+        return liveserve::url_for(worktree, &rel);
+    }
+    // the same folder under another name (macOS's /tmp → /private/tmp …)
+    if let (Ok(w), Ok(a)) = (worktree.canonicalize(), abs.canonicalize()) {
+        if let Some(rel) = rel_in(&w, &a) {
+            return liveserve::url_for(&w, &rel);
+        }
+    }
+    if abs.is_dir() {
+        return liveserve::url_for(&abs, "");
+    }
+    match (abs.parent(), abs.file_name()) {
+        (Some(dir), Some(name)) => liveserve::url_for(dir, &name.to_string_lossy()),
+        _ => Err(format!("Can't preview {f}")),
+    }
+}
+
+/// What the address bar's text names on disk, when it's a file or folder (of the live page's
+/// folder, the chat's copy, or an absolute path) rather than an address.
+fn typed_file(worktree: &Path, live_root: Option<&Path>, input: &str) -> Option<PathBuf> {
+    let s = input.trim();
+    let local = s.strip_prefix("file://");
+    let s = local.unwrap_or(s);
+    if s.is_empty() || (local.is_none() && s.contains("://")) {
+        return None;
+    }
+    let p = Path::new(s);
+    if p.is_absolute() {
+        return p.exists().then(|| p.to_path_buf());
+    }
+    let s = s.strip_prefix("./").unwrap_or(s);
+    live_root
+        .into_iter()
+        .chain([worktree])
+        .map(|r| r.join(s))
+        .find(|a| a.exists())
+}
+
+/// Pages the chat made or named (newest first, each once, still there).
+fn chat_pages(t: &Task) -> Vec<String> {
+    let mut all = Vec::new();
+    for l in &t.log {
+        match l.role {
+            Role::Tool => {
+                if let model::Tool::Edit(p) = model::tool(&l.text) {
+                    all.push(p);
+                }
+            }
+            Role::Agent => all.extend(model::mentioned_files(&l.text)),
+            _ => {}
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for f in all.into_iter().rev() {
+        if crate::preview::is_live_page(&f) && !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out.retain(|f| path_of(&t.worktree, f).is_file());
+    out.truncate(6);
+    out
 }
 
 /// Width of the page for a device (None = all there is).
@@ -102,7 +213,7 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
     for e in browser::take_events(key) {
         match e {
             Event::Location(u) => {
-                st.input = u.clone();
+                st.input = shown(&u);
                 st.url = u;
                 #[cfg(debug_assertions)]
                 if st.demo_png == 0 && std::env::var_os("FOXGIT_PREVIEW_PNG").is_some() {
@@ -169,6 +280,19 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
             }
         }
     }
+    // the chat's pages, for the empty tab (read again when the log grows)
+    let worktree = t.worktree.clone();
+    if t.x.wb.preview.url.is_empty()
+        && t.x
+            .wb
+            .preview
+            .pages
+            .as_ref()
+            .is_none_or(|(n, _)| *n != t.log.len())
+    {
+        let pages = chat_pages(t);
+        t.x.wb.preview.pages = Some((t.log.len(), pages));
+    }
     let st = &mut t.x.wb.preview;
     // ---- the bar: ← → ↻ · address · Desktop | Tablet | Phone · Pick · open outside
     egui::Panel::top(("agent_wb_preview_bar", key))
@@ -198,19 +322,39 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
                     browser::command(key, Cmd::Reload);
                 }
                 ui.add_space(4.0);
+                // a page of the chat's own, served live: it reloads by itself
+                let live = liveserve::file_of(&st.url);
+                if live.is_some() {
+                    super::pill(
+                        ui,
+                        "● Live",
+                        p.green,
+                        crate::theme::alpha(p.green, 0.12),
+                        crate::theme::alpha(p.green, 0.35),
+                    )
+                    .on_hover_text(
+                        "Served from the chat's files — it reloads by itself when the page or a file it uses changes",
+                    );
+                }
                 let right = 6.0 * 28.0 + 14.0;
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut st.input)
-                        .hint_text("localhost:5173 — or any address")
+                        .hint_text("localhost:5173, a file like site/index.html, or any address")
                         .font(egui::FontId::monospace(12.0))
                         .desired_width((ui.available_width() - right).max(80.0)),
                 );
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    let u = browser::normalize_url(&st.input);
-                    if !u.is_empty() {
-                        st.input = u.clone();
-                        st.url = u.clone();
-                        browser::command(key, Cmd::Load(u));
+                    let root = live.as_ref().map(|(r, _)| r.as_path());
+                    if let Some(abs) = typed_file(&worktree, root, &st.input) {
+                        match live_url(&worktree, &abs.to_string_lossy()) {
+                            Ok(u) => st.go(key, u),
+                            Err(e) => cx.notify(e),
+                        }
+                    } else {
+                        let u = browser::normalize_url(&st.input);
+                        if !u.is_empty() {
+                            st.go(key, u);
+                        }
                     }
                 }
                 ui.add_space(4.0);
@@ -309,17 +453,38 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
         .show(ui, |ui| {
             let area = ui.available_rect_before_wrap();
             if st.url.is_empty() {
+                let pages = st.pages.as_ref().map(|(_, v)| v.clone()).unwrap_or_default();
                 ui.add_space(30.0);
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new("No page yet").size(14.0).color(p.text));
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(
-                            "Start the chat's dev server (Terminal ▸ Run app) — its address shows here by itself — or type one above.",
+                            "Start the chat's dev server (Terminal ▸ Run app) — its address shows here by itself — or type an address or a file of the chat above.",
                         )
                         .size(12.5)
                         .color(p.subtext),
                     );
+                    if !pages.is_empty() {
+                        ui.add_space(14.0);
+                        ui.label(
+                            RichText::new("Pages in this chat — live, they reload by themselves")
+                                .size(12.0)
+                                .color(p.faint),
+                        );
+                        ui.add_space(4.0);
+                        for f in &pages {
+                            if super::button(ui, &format!("▶  {f}"), super::Btn::Plain, true)
+                                .on_hover_text("Show it here, live")
+                                .clicked()
+                            {
+                                match live_url(&worktree, f) {
+                                    Ok(u) => st.go(key, u),
+                                    Err(e) => cx.notify(e),
+                                }
+                            }
+                        }
+                    }
                 });
                 return;
             }
@@ -391,6 +556,46 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_files_are_served_live() {
+        let d = std::env::temp_dir().join(format!("foxlayers-typed-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("site")).unwrap();
+        std::fs::write(d.join("site/index.html"), "<p>hi").unwrap();
+        // a file of the chat's copy (./ or not), an absolute path, file://
+        assert_eq!(
+            typed_file(&d, None, "site/index.html"),
+            Some(d.join("site/index.html"))
+        );
+        assert_eq!(
+            typed_file(&d, None, "./site/index.html"),
+            Some(d.join("site/index.html"))
+        );
+        let abs = d.join("site/index.html").to_string_lossy().into_owned();
+        assert_eq!(typed_file(&d, None, &abs), Some(d.join("site/index.html")));
+        assert_eq!(
+            typed_file(&d, None, &format!("file://{abs}")),
+            Some(d.join("site/index.html"))
+        );
+        // addresses aren't files
+        assert_eq!(typed_file(&d, None, "localhost:5173"), None);
+        assert_eq!(typed_file(&d, None, "https://example.com/site"), None);
+        assert_eq!(typed_file(&d, None, "nope.html"), None);
+        // the live address shows the file's path in the address bar
+        let url = live_url(&d, "site/index.html").unwrap();
+        assert!(url.starts_with("http://127.0.0.1:"));
+        assert_eq!(shown(&url), "site/index.html");
+        assert_eq!(shown("http://localhost:5173/"), "http://localhost:5173/");
+        // a file outside the copy: from its own folder
+        let other =
+            std::env::temp_dir().join(format!("foxlayers-typed-out-{}", std::process::id()));
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("a.html"), "<p>a").unwrap();
+        let url = live_url(&d, &other.join("a.html").to_string_lossy()).unwrap();
+        assert_eq!(shown(&url), "a.html");
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&other);
+    }
 
     #[test]
     fn what_preview_puts_in_the_message_box() {

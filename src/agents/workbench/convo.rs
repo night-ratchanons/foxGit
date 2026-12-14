@@ -14,6 +14,9 @@ use egui::{pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Ric
 
 /// Rows past which off-screen ones are skipped (their height is remembered).
 const CULL_FROM: usize = 120;
+/// Your messages longer than this show folded (their first lines, Show all ▾).
+const FOLD_LINES: usize = 12;
+const FOLD_CHARS: usize = 1200;
 
 pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look) {
     egui::CentralPanel::default()
@@ -141,8 +144,14 @@ fn line(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runni
                     .on_hover_text("Copy the message (Markdown)")
                     .clicked()
                 {
-                    ui.ctx().copy_text(text);
+                    ui.ctx().copy_text(text.clone());
                 }
+            }
+            // the pictures / pages it names (`mockups/desktop.png`), there to click
+            let pics = answer_pics(t, i, &text);
+            if !pics.is_empty() {
+                ui.add_space(-4.0);
+                pictures(ui, cx, lk, &pics, vec2(232.0, 148.0), true);
             }
             // "/status isn't available in this environment." — its own interface has it
             if let Some(cmd) = terminal_only {
@@ -380,12 +389,18 @@ fn you(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runnin
     // a ClickUp task handed to the chat: a card, its whole text on request
     let card = model::task_card(&body);
     let unfolded = t.x.wb.expanded.contains(&i);
+    // a long brief: its first lines, the whole of it on request
+    let long = card.is_none() && model::folded(&body, FOLD_LINES, FOLD_CHARS).is_some();
+    let shown = match (long, unfolded) {
+        (true, false) => model::folded(&body, FOLD_LINES, FOLD_CHARS).unwrap_or_default(),
+        _ => body.clone(),
+    };
     let avail = ui.available_width();
     let max = (avail * 0.8).max(160.0);
     let font = FontId::proportional(14.0);
     let measured = match (&card, unfolded) {
         (Some(c), false) => format!("{}  {}", c.key, c.name),
-        _ => body.clone(),
+        _ => shown.clone(),
     };
     let tg = ui.painter().layout(measured, font, p.text_strong, max);
     let mg = ui
@@ -423,16 +438,20 @@ fn you(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runnin
                         }
                         if card.is_none() || unfolded {
                             ui.add(
-                                egui::Label::new(RichText::new(&body).color(p.text_strong))
+                                egui::Label::new(RichText::new(&shown).color(p.text_strong))
                                     .wrap()
                                     .selectable(true),
                             );
                         }
-                        if card.is_some() {
-                            let label = if unfolded {
-                                "Hide the task's text ▴"
-                            } else {
-                                "The whole task ▾"
+                        if card.is_some() || long {
+                            let label = match (card.is_some(), unfolded) {
+                                (true, true) => "Hide the task's text ▴".to_string(),
+                                (true, false) => "The whole task ▾".to_string(),
+                                (false, true) => "Show less ▴".to_string(),
+                                (false, false) => format!(
+                                    "Show all · {} ▾",
+                                    model::plural(body.lines().count(), "line")
+                                ),
                             };
                             if ui
                                 .add(
@@ -643,7 +662,7 @@ fn activity(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, a: &Activit
     let pics: Vec<(String, std::path::PathBuf)> = a
         .edits
         .iter()
-        .filter(|f| crate::preview::pictured(f))
+        .filter(|f| crate::preview::pictured(f) || crate::preview::is_live_page(f))
         .map(|f| {
             let path = std::path::Path::new(f);
             let abs = if path.is_absolute() {
@@ -657,17 +676,7 @@ fn activity(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, a: &Activit
         .take(4)
         .collect();
     if !pics.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            for (f, abs) in &pics {
-                if crate::preview::thumb(ui, abs, vec2(168.0, 112.0))
-                    .on_hover_text(format!("{f}\nClick to open it in the inspector"))
-                    .clicked()
-                {
-                    cx.show_file = Some(f.clone());
-                }
-            }
-        });
+        pictures(ui, cx, lk, &pics, vec2(168.0, 112.0), false);
     }
     if toggle {
         let e = &mut t.x.wb.expanded;
@@ -675,6 +684,121 @@ fn activity(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, a: &Activit
             e.insert(a.first);
         }
     }
+}
+
+/// The files an answer names that can be shown and are there (looked at again every few
+/// seconds, not every frame).
+fn answer_pics(t: &mut Task, i: usize, text: &str) -> Vec<(String, std::path::PathBuf)> {
+    if let Some((at, len, v)) = t.x.wb.pics.get(&i) {
+        if *len == text.len() && at.elapsed().as_secs() < 4 {
+            return v.clone();
+        }
+    }
+    let v: Vec<(String, std::path::PathBuf)> = model::mentioned_files(text)
+        .into_iter()
+        .filter_map(|f| {
+            let p = std::path::Path::new(&f);
+            let abs = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                t.worktree.join(p)
+            };
+            abs.is_file().then_some((f, abs))
+        })
+        .take(8)
+        .collect();
+    t.x.wb
+        .pics
+        .insert(i, (std::time::Instant::now(), text.len(), v.clone()));
+    v
+}
+
+/// Pictures of files (images, and pages / SVG / PDF as they look): a click shows a picture big
+/// (‹ › between them), a page live in the Preview tab. Pages without a picture (not macOS) are
+/// a chip. `names` = the file name under each.
+fn pictures(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    lk: &Look,
+    files: &[(String, std::path::PathBuf)],
+    size: egui::Vec2,
+    names: bool,
+) {
+    let p = lk.p;
+    let size = if ui.available_width() < size.x {
+        size * (ui.available_width() / size.x).max(0.3)
+    } else {
+        size
+    };
+    let shown: Vec<(String, std::path::PathBuf)> = files
+        .iter()
+        .filter(|(f, _)| crate::preview::pictured(f))
+        .cloned()
+        .collect();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
+        for (f, abs) in files {
+            let page = crate::preview::is_live_page(f);
+            let at = shown.iter().position(|(x, _)| x == f);
+            let clicked = match at {
+                Some(_) => {
+                    // a box of known size, so the row wraps before it
+                    let h = size.y + if names { 17.0 } else { 0.0 };
+                    ui.allocate_ui_with_layout(
+                        vec2(size.x, h),
+                        Layout::top_down(Align::Center),
+                        |ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        let r = crate::preview::thumb(ui, abs, size).on_hover_text(if page {
+                            format!("{f}\nClick for a live preview — links and scripts work, and it reloads by itself")
+                        } else {
+                            format!("{f}\nClick to see it big")
+                        });
+                        if names {
+                            let name = f.rsplit('/').next().unwrap_or(f);
+                            ui.add_sized(
+                                vec2(size.x, 14.0),
+                                egui::Label::new(
+                                    RichText::new(if page {
+                                        format!("▶ {name}")
+                                    } else {
+                                        name.to_string()
+                                    })
+                                    .size(11.5)
+                                    .color(p.subtext),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        r.clicked()
+                        },
+                    )
+                    .inner
+                }
+                None if page => chip(ui, &[("▶ ", p.accent), (short_file(f).as_str(), p.text)], lk)
+                    .on_hover_text(format!("{f}\nA live preview — it reloads by itself when the page changes"))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked(),
+                None => false,
+            };
+            if clicked {
+                if page {
+                    cx.preview_file = Some(f.clone());
+                } else if let Some(at) = at {
+                    let only_pictures: Vec<_> = shown
+                        .iter()
+                        .filter(|(x, _)| !crate::preview::is_live_page(x))
+                        .cloned()
+                        .collect();
+                    let at = only_pictures.iter().position(|(x, _)| x == f).unwrap_or(at);
+                    cx.view = Some(crate::preview::Viewer {
+                        files: only_pictures,
+                        at,
+                    });
+                }
+            }
+        }
+    });
 }
 
 /// File chips (≤ 3, then "+n"); edited ones show their +/− from the Changes tab.

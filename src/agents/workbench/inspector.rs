@@ -306,7 +306,11 @@ fn files(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, running: bool) {
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
+            t.x.files.live_tab = true;
             match t.x.files.ui(ui, &t.worktree, t.worktree_ready, running) {
+                Some(crate::agents::files::FilesAction::Preview(path)) => {
+                    cx.preview_file = Some(path);
+                }
                 Some(crate::agents::files::FilesAction::Mention(path)) => {
                     if !t.x.wb.attached.contains(&path) {
                         t.x.wb.attached.push(path);

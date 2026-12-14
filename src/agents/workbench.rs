@@ -84,7 +84,18 @@ pub struct ChatState {
     exe_ok: Option<(Instant, bool)>,
     /// The Preview tab: its address, device, Pick, console.
     pub preview: preview::PreviewState,
+    /// The message box is big (⤢): most of the chat's height, for a long brief.
+    pub big_input: bool,
+    /// A picture shown big over the window (one clicked in the conversation).
+    pub viewer: Option<crate::preview::Viewer>,
+    /// Files the agent's answers name that can be shown (answer's log line → when looked,
+    /// the text's length, the files there): looked at again now and then, not every frame.
+    pics: HashMap<usize, AnswerPics>,
 }
+
+/// When an answer's files were looked at, the text's length then, and the files that are there
+/// (the path as the answer names it, the file).
+type AnswerPics = (Instant, usize, Vec<(String, PathBuf)>);
 
 /// The inspector's tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -223,6 +234,10 @@ pub(super) struct Cx {
     /// Inspector requests: show it, on this tab, with this file picked.
     pub show_tab: Option<Tab>,
     pub show_file: Option<String>,
+    /// A page of the chat to show live in the Preview tab.
+    pub preview_file: Option<String>,
+    /// Pictures to show big (a click on one in the conversation).
+    pub view: Option<crate::preview::Viewer>,
     pub toggle_inspector: bool,
     /// Group runs of this chat (1 of n · compare).
     pub group_size: usize,
@@ -411,7 +426,29 @@ fn draw(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx) {
         convo::show(ui, t, cx, &lk);
     }
 
+    // ---- a picture shown big over everything (its buttons ask for the inspector)
+    if let Some(v) = cx.view.take() {
+        t.x.wb.viewer = Some(v);
+    }
+    match crate::preview::viewer(&ctx, &mut t.x.wb.viewer) {
+        Some(crate::preview::ViewerOut::Files(f)) => cx.show_file = Some(f),
+        Some(crate::preview::ViewerOut::Live(f)) => cx.preview_file = Some(f),
+        None => {}
+    }
+
     // ---- requests made while drawing
+    if let Some(f) = cx.preview_file.take() {
+        match preview::live_url(&t.worktree, &f) {
+            Ok(url) => {
+                if !crate::browser::supported() {
+                    ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
+                }
+                t.x.wb.preview.go(t.id, url);
+                cx.show_tab = Some(Tab::Preview);
+            }
+            Err(e) => cx.notify(e),
+        }
+    }
     if let Some(tab) = cx.show_tab.take() {
         pr.tab = tab;
         if wide {
@@ -709,7 +746,9 @@ impl Task {
         };
         // the page in Preview shows what the turn changed (a dev server that hot-reloads
         // already does; this catches the rest)
-        if stats.files > 0 && !self.x.wb.preview.url.is_empty() {
+        // (a page of the chat's own, served live, reloads by itself)
+        let url = &self.x.wb.preview.url;
+        if stats.files > 0 && !url.is_empty() && crate::liveserve::file_of(url).is_none() {
             crate::browser::command(self.id, crate::browser::Cmd::Reload);
             self.x.wb.preview.note = Some((
                 format!(

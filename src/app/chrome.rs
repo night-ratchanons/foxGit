@@ -967,6 +967,13 @@ impl FoxGitApp {
                     }
                     Some(crate::agents::overview::FilesAction::Notify(e)) => note = Some(e),
                     Some(crate::agents::overview::FilesAction::Saved(msg)) => saved = Some(msg),
+                    // (no Preview tab here: pages open in the browser, served live)
+                    Some(crate::agents::overview::FilesAction::Preview(f)) => {
+                        match crate::liveserve::url_for(&dir, &f) {
+                            Ok(url) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
+                            Err(e) => note = Some(e),
+                        }
+                    }
                     None => {}
                 }
             });

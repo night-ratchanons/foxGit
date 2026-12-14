@@ -195,6 +195,9 @@ pub struct HomeData<'a> {
     pub clickup_connected: bool,
     /// Projects for the Tasks panel's "in …" picker and ClickUp (open first).
     pub repos: Vec<(PathBuf, String)>,
+    /// Chats working right in a project's folder now (project, title): a new one there would
+    /// edit the same files.
+    pub here_busy: Vec<(PathBuf, String)>,
 }
 
 /// Branches of a project that isn't open, read on a thread.

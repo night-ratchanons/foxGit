@@ -135,6 +135,7 @@ impl FoxGitApp {
             last_models: self.agents.last_models.clone(),
         };
         let clickup_connected = self.clickup.connected();
+        let here_busy = self.agents.here_working();
         let clickup = &mut self.clickup;
         let cu_repos = repos.clone();
         let mut d = HomeData {
@@ -161,6 +162,7 @@ impl FoxGitApp {
             },
             repos,
             clickup_connected,
+            here_busy,
         };
         let events = crate::home::ui(ui, &mut self.home, &mut d);
         drop(d);

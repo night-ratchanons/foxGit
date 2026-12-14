@@ -612,9 +612,15 @@ impl FoxGitApp {
                         self.agents.show_preview(id, url);
                     }
                 }
+                // a long brief sent and another in the box (after `agentsfake`); `big` = ⤢
+                "chatlong" => {
+                    if let Some(id) = self.tabs[i].agent_chat {
+                        self.agents.demo_long(id, arg == "big");
+                    }
+                }
                 "chatpics" => {
                     if let Some(id) = self.tabs[i].agent_chat {
-                        self.agents.demo_pictures(id);
+                        self.agents.demo_pictures(id, arg == "view");
                     }
                 }
                 // an answer with a table and long list items in the open chat (after `agentsfake`)

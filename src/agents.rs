@@ -1337,11 +1337,17 @@ impl Agents {
     }
 
     /// Show a chat's Preview tab, on `url` when given (the menu bar's / a demo's request).
+    /// `url` may be a file of the chat's copy (`site/index.html`): shown live.
     pub fn show_preview(&mut self, id: u64, url: Option<String>) {
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
             t.pane = Pane::Preview;
-            if let Some(u) = url {
-                t.x.wb.preview.input = u.clone();
+            if let Some(mut u) = url {
+                if !u.contains("://") && t.worktree.join(&u).exists() {
+                    if let Ok(live) = workbench::preview::live_url(&t.worktree, &u) {
+                        u = live;
+                    }
+                }
+                t.x.wb.preview.input = workbench::preview::shown(&u);
                 t.x.wb.preview.url = u;
             }
         }
@@ -2109,6 +2115,13 @@ impl Agents {
         }
     }
 
+    /// The New chat dialog that's open works right in the project's folder (or in a copy).
+    pub fn set_new_here(&mut self, here: bool) {
+        if let Some(f) = &mut self.new_task {
+            f.here = here;
+        }
+    }
+
     /// Open the "New agent chat" dialog (`prompt` prefills the first message).
     pub fn open_new(&mut self, repo: &Path, repo_name: &str, base: &str, prompt: &str) {
         let installed: Vec<_> = AgentKind::all().iter().map(|k| (*k, k.find())).collect();
@@ -2740,7 +2753,7 @@ impl Agents {
     /// Dev only (`FOXGIT_DEMO=…,chatpics`): the open chat made a page and an image (written into
     /// its copy) — their pictures under the step, Rendered in the Files tab.
     #[cfg(debug_assertions)]
-    pub fn demo_pictures(&mut self, id: u64) {
+    pub fn demo_pictures(&mut self, id: u64, view: bool) {
         let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) else {
             return;
         };
@@ -2761,6 +2774,63 @@ impl Agents {
             Role::Agent,
             "Done — `site/checkout.html` with the cart card and the logo next to it.".into(),
         );
+        // mock-ups made with a command (not an edit), named in the answer
+        let dir = wt.join(".foxgit/mockups/lotto-bet");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = demo_mockup(1280, 800, 4).save(dir.join("desktop.png"));
+        let _ = demo_mockup(390, 844, 1).save(dir.join("mobile.png"));
+        let _ = std::fs::write(
+            dir.join("index.html"),
+            "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><link rel=stylesheet href=style.css><header>แทงหวย · Lotto</header><main><div class=card><h2>3 ตัวบน</h2><input placeholder=\"เลข 3 หลัก\"><button>แทงเลย</button></div><div class=card><h2>2 ตัวล่าง</h2><input placeholder=\"เลข 2 หลัก\"><button>แทงเลย</button></div></main>",
+        );
+        let _ = std::fs::write(
+            dir.join("style.css"),
+            "body{margin:0;font-family:-apple-system,system-ui;background:#f6f6f8}header{background:#d23a3a;color:#fff;padding:16px 24px;font-size:20px;font-weight:600}main{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px;padding:24px}.card{background:#fff;border-radius:14px;padding:18px;box-shadow:0 3px 12px #0001}input{width:100%;box-sizing:border-box;padding:10px;border:1px solid #ddd;border-radius:8px;margin:8px 0}button{background:#d23a3a;color:#fff;border:0;border-radius:8px;padding:10px 16px;font-size:15px}",
+        );
+        t.push(Role::You, "ทำ mockup หน้าแทงหวยให้ดูหน่อย".into());
+        t.push(
+            Role::Tool,
+            "Write .foxgit/mockups/lotto-bet/index.html".into(),
+        );
+        t.push(
+            Role::Tool,
+            "Bash: npx playwright screenshot .foxgit/mockups/lotto-bet/index.html".into(),
+        );
+        t.push(
+            Role::Agent,
+            "ผมทำ mockup หน้าแทงหวยไว้ 2 ภาพ ยังไม่ได้แก้โค้ดจริง รอคุณดูและเลือกก่อน\n\n- **Desktop:** `.foxgit/mockups/lotto-bet/desktop.png`\n- **Mobile:** `.foxgit/mockups/lotto-bet/mobile.png`\n- ต้นฉบับ HTML อยู่ที่ `.foxgit/mockups/lotto-bet/index.html` เปิดดูในเบราว์เซอร์ได้".into(),
+        );
+        if view {
+            t.x.wb.viewer = Some(crate::preview::Viewer {
+                files: ["desktop.png", "mobile.png"]
+                    .iter()
+                    .map(|n| (format!(".foxgit/mockups/lotto-bet/{n}"), dir.join(n)))
+                    .collect(),
+                at: 0,
+            });
+        }
+    }
+
+    /// Dev only (`FOXGIT_DEMO=…,chatlong[:big]`): a long brief sent (folded) and another one
+    /// in the open chat's message box (`big` = the big box).
+    #[cfg(debug_assertions)]
+    pub fn demo_long(&mut self, id: u64, big: bool) {
+        let brief = |n: usize| {
+            let mut s = String::from("Rework the checkout flow — the brief:\n");
+            for k in 1..=n {
+                s.push_str(&format!(
+                    "{k}. Step {k}: keep the cart total in sync with the server and show ฿ prices with two decimals\n"
+                ));
+            }
+            s.push_str("Run the tests before you finish.");
+            s
+        };
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.push(Role::You, brief(30));
+            t.push(Role::Agent, "On it — starting with the cart total.".into());
+            t.input = brief(40);
+            t.x.wb.big_input = big;
+        }
     }
 
     /// Dev only (`FOXGIT_DEMO=newchat:here`): New chat with "Right here" ticked.
@@ -3464,6 +3534,37 @@ impl Agents {
 }
 
 /// Top-level list items of a message (a plan's steps), when there are 2–8 of them.
+/// Dev only: a made-up page mock-up (a red header, `cols` columns of cards with a button).
+#[cfg(debug_assertions)]
+fn demo_mockup(w: u32, h: u32, cols: u32) -> image::RgbaImage {
+    let mut img = image::RgbaImage::from_pixel(w, h, image::Rgba([246, 246, 248, 255]));
+    let mut fill = |x0: u32, y0: u32, ww: u32, hh: u32, c: [u8; 4]| {
+        for y in y0..(y0 + hh).min(h) {
+            for x in x0..(x0 + ww).min(w) {
+                img.put_pixel(x, y, image::Rgba(c));
+            }
+        }
+    };
+    let head = h / 12;
+    fill(0, 0, w, head, [210, 58, 58, 255]);
+    fill(w / 40, head / 3, w / 6, head / 3, [255, 255, 255, 255]);
+    let pad = (w / 40).max(12);
+    let cw = (w - pad * (cols + 1)) / cols;
+    let ch = (cw * 2 / 3).max(150);
+    let mut y = head + pad;
+    while y + ch < h {
+        for c in 0..cols {
+            let x = pad + c * (cw + pad);
+            fill(x, y, cw, ch, [255, 255, 255, 255]);
+            fill(x + 14, y + 16, cw / 2, 14, [60, 60, 70, 255]);
+            fill(x + 14, y + 44, cw - 28, 30, [236, 236, 240, 255]);
+            fill(x + 14, y + ch - 50, cw / 3, 34, [210, 58, 58, 255]);
+        }
+        y += ch + pad;
+    }
+    img
+}
+
 fn plan_steps(text: &str) -> Vec<String> {
     let steps: Vec<String> = crate::markdown::parse(text)
         .into_iter()

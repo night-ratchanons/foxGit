@@ -97,7 +97,9 @@ impl FoxGitApp {
             },
             clickup_connected: false,
             repos: Vec::new(),
+            here_busy: self.agents.here_working(),
         };
+        let here = self.navui.new_chat.here_for(&path);
         let mut out = Vec::new();
         let mut fill: Option<(String, bool)> = None;
         let mut more = false;
@@ -118,9 +120,11 @@ impl FoxGitApp {
                             ui.vertical(|ui| {
                                 ui.set_width(w);
                                 ui.add_space(44.0);
-                                let lead = format!(
-                                    "Each chat works in its own copy of {name}, on its own branch — or right here on {here_branch}."
-                                );
+                                let lead = if here {
+                                    format!("Right in {name}'s folder, on {here_branch} — or untick Current branch for a copy on a new branch.")
+                                } else {
+                                    format!("In its own copy of {name}, on a new branch — or tick Current branch to work on {here_branch}.")
+                                };
                                 look::page_header(
                                     ui,
                                     &format!("New chat · {name}"),
@@ -176,12 +180,13 @@ impl FoxGitApp {
         if let Some((text, here)) = fill {
             let c = &mut self.navui.new_chat;
             c.fill(&text);
-            c.here = here.then(|| path.clone());
+            c.copy = (!here).then(|| path.clone());
         }
         if more {
             let base = self.base_of(i);
             let text = std::mem::take(&mut self.navui.new_chat.text);
             self.agents.open_new(&path, &name, &base, &text);
+            self.agents.set_new_here(here);
         }
         if tasks {
             self.go(Place::Project(i, Item::Tasks), &ctx);

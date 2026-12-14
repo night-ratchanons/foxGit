@@ -90,8 +90,38 @@ impl Slot {
     }
 }
 
+/// The views, per key. At the end of the process the views are let go of without dropping
+/// them: a `WebView` dropped while the main thread's thread-locals are being torn down reaches
+/// wry's own (gone already) and aborts the process — a crash on every quit after a preview.
+#[derive(Default)]
+struct Slots(HashMap<u64, Slot>);
+
+impl std::ops::Deref for Slots {
+    type Target = HashMap<u64, Slot>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Slots {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for Slots {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        for (_, mut slot) in self.0.drain() {
+            if let Some(v) = slot.view.take() {
+                std::mem::forget(v);
+            }
+        }
+    }
+}
+
 thread_local! {
-    static SLOTS: RefCell<HashMap<u64, Slot>> = RefCell::new(HashMap::new());
+    static SLOTS: RefCell<Slots> = RefCell::new(Slots::default());
 }
 
 /// While drawing: browser `key` (a chat id) shows `url` over `rect` this frame.
