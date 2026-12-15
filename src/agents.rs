@@ -769,7 +769,15 @@ struct Runner {
     got_result: bool,
     /// Claude Code: its open stdin for the turn (answers, messages typed meanwhile, Stop).
     io: Option<Arc<Mutex<host::Io>>>,
+    /// Since its last turn's result, with nothing new taken in: only its background tasks keep
+    /// the run (and its stdin) going — closed after `BG_IDLE` so a dev server it left running
+    /// doesn't keep the chat "working" for ever.
+    idle_since: Option<Instant>,
 }
+
+/// How long a run that only waits on its background tasks keeps its stdin open for new
+/// messages (Claude Code then stops them itself — like before, 10 minutes after its last turn).
+const BG_IDLE: Duration = Duration::from_secs(10 * 60);
 
 impl Runner {
     /// Write a line on the turn's open stdin (false = it's closed, or not that kind of run).
@@ -3641,6 +3649,14 @@ impl Agents {
                     }
                 }
             }
+            // only its background tasks keep it going, for long: no more new messages (Claude
+            // Code then stops them and ends the run, as it did before)
+            if let Some(r) = &mut t.runner {
+                if r.idle_since.is_some_and(|at| at.elapsed() > BG_IDLE) {
+                    r.idle_since = None;
+                    r.with_io(|io| io.result());
+                }
+            }
             let msgs: Vec<Msg> = match &t.runner {
                 Some(r) => r.rx.try_iter().collect(),
                 None => continue,
@@ -3649,9 +3665,19 @@ impl Agents {
             for m in msgs {
                 match m {
                     Msg::Ev(ev) => {
-                        if matches!(ev, Ev::Result { .. }) {
-                            if let Some(r) = &mut t.runner {
-                                r.got_result = true;
+                        if let Some(r) = &mut t.runner {
+                            match ev {
+                                Ev::Result { .. } => {
+                                    r.got_result = true;
+                                    r.idle_since = Some(Instant::now());
+                                }
+                                // a message sent while it waited on background tasks: a new
+                                // turn in this run (it works again, not "waiting on …")
+                                Ev::Taken if r.idle_since.is_some() => {
+                                    r.got_result = false;
+                                    r.idle_since = None;
+                                }
+                                _ => {}
                             }
                         }
                         t.apply(ev);
@@ -4447,12 +4473,16 @@ impl Task {
             .and_then(|r| r.with_io(|io| io.send(msg)))
             == Some(true);
         if ok {
+            // its answer is in and only its background tasks run: it takes it at once
+            let waiting = self.runner.as_ref().is_some_and(|r| r.idle_since.is_some());
             self.push_meta(
                 Role::You,
                 msg.to_string(),
-                workbench::model::Meta::Via(
-                    "sent while it worked — it reads it at its next step".into(),
-                ),
+                workbench::model::Meta::Via(if waiting {
+                    "sent while its background tasks run — they carry on".into()
+                } else {
+                    "sent while it worked — it reads it at its next step".into()
+                }),
             );
         }
         ok
@@ -5335,16 +5365,43 @@ fn spawn_run(spec: RunSpec, ctx: egui::Context) -> Runner {
             });
         }
         if let Some(out) = stdout {
+            // Claude Code's background tasks running now: while any does, its stdin stays open
+            // after the turn's result, so a message typed meanwhile goes straight in (a new turn
+            // in this same run, the tasks carry on) instead of waiting for them all to end
+            let mut bg: Vec<String> = Vec::new();
+            // its last result is in and nothing new was taken since
+            let mut idle = false;
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 for ev in parse_line(spec.kind, &line, &spec.worktree) {
                     if let Some(io) = &io2 {
                         if let Ok(mut g) = io.lock() {
-                            match ev {
-                                Ev::Taken => g.took(),
+                            match &ev {
+                                Ev::Taken => {
+                                    g.took();
+                                    idle = false;
+                                }
                                 // the turn is over unless a message typed meanwhile is still
-                                // to be read (that one runs next, in this same run)
+                                // to be read (that one runs next, in this same run) or
+                                // background tasks still run
                                 Ev::Result { .. } => {
-                                    g.result();
+                                    idle = true;
+                                    if bg.is_empty() {
+                                        g.result();
+                                    }
+                                }
+                                Ev::Bg(b) => {
+                                    match b {
+                                        background::BgEv::Running(set) => {
+                                            bg = set.iter().map(|t| t.id.clone()).collect();
+                                        }
+                                        background::BgEv::Ended { id, .. } => {
+                                            bg.retain(|x| x != id);
+                                        }
+                                    }
+                                    // the last one ended while it waited: done with stdin
+                                    if idle && bg.is_empty() {
+                                        g.result();
+                                    }
                                 }
                                 _ => {}
                             }
@@ -5378,6 +5435,7 @@ fn spawn_run(spec: RunSpec, ctx: egui::Context) -> Runner {
         rx,
         child,
         got_result: false,
+        idle_since: None,
         io,
     }
 }
@@ -5794,6 +5852,131 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"It finish
         assert_eq!(t.status, Status::Idle);
         let ws = agents.workspaces();
         assert_eq!(ws.iter().find(|w| w.id == id).unwrap().bg, 0);
+    }
+
+    /// While only its background tasks keep the run going, a message typed in goes straight in
+    /// (a new turn in the same run — the tasks carry on); once the last one ended and the agent
+    /// answered, its stdin is closed so the run can end.
+    #[test]
+    #[cfg(unix)]
+    fn a_message_goes_in_while_background_tasks_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tempfile::tempdir().unwrap();
+        let r = repo.path();
+        let git = |args: &[&str]| {
+            let out = git::run_git(
+                r,
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                None,
+            );
+            assert!(out.ok, "{}", out.text);
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.com"]);
+        std::fs::write(r.join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        let bin = tempfile::tempdir().unwrap();
+        let go = bin.path().join("go");
+        let exe = bin.path().join("claude");
+        // its stdin: the first message, then ours typed while the dev server runs, then EOF —
+        // a stdin left open would keep it waiting (the run would never end)
+        std::fs::write(
+            &exe,
+            format!(
+                r#"#!/bin/sh
+IFS= read -r line
+echo '{{"type":"system","subtype":"init","session_id":"sess-m"}}'
+echo '{{"type":"user","isReplay":true,"message":{{"role":"user","content":"start the dev server"}}}}'
+echo '{{"type":"system","subtype":"background_tasks_changed","tasks":[{{"task_id":"dev1","task_type":"local_bash","description":"Start the dev server"}}]}}'
+echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"server is up"}}]}}}}'
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"server is up","session_id":"sess-m"}}'
+IFS= read -r line || exit 3
+echo '{{"type":"user","isReplay":true,"message":{{"role":"user","content":"add a footer"}}}}'
+echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"footer added"}}]}}}}'
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"footer added","session_id":"sess-m"}}'
+while [ ! -f '{go}' ]; do sleep 0.05; done
+echo '{{"type":"system","subtype":"task_notification","task_id":"dev1","status":"killed","summary":"Background command \"Start the dev server\" was stopped"}}'
+echo '{{"type":"system","subtype":"background_tasks_changed","tasks":[]}}'
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"footer added","session_id":"sess-m"}}'
+while IFS= read -r line; do :; done
+"#,
+                go = go.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = egui::Context::default();
+        let mut agents = Agents::new(
+            &ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            Vec::new(),
+        );
+        let wt_root = tempfile::tempdir().unwrap();
+        agents.worktree_root = wt_root.path().to_path_buf();
+        let id = agents.create(
+            NewTask {
+                here: false,
+                repo: r.to_path_buf(),
+                repo_name: "demo".into(),
+                base: "main".into(),
+                prompt: "start the dev server".into(),
+                kind: AgentKind::Claude,
+                also: Vec::new(),
+                copies: 1,
+                mode: StartMode::Chat,
+                run_commands: false,
+                model: String::new(),
+                plan: false,
+                profile: None,
+                auto_pr: false,
+                installed: Vec::new(),
+                focus: false,
+                target: None,
+            },
+            exe.clone(),
+        );
+        let poll_until = |agents: &mut Agents, what: &str, ok: &dyn Fn(&Task) -> bool| {
+            for _ in 0..1200 {
+                agents.poll();
+                if ok(agents.tasks.iter().find(|t| t.id == id).unwrap()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("never got: {what}");
+        };
+        poll_until(&mut agents, "waiting on the dev server", &|t| {
+            t.waiting_on_background().is_some()
+        });
+        // typed now: it goes straight in, not into the queue
+        let t = agents.tasks.iter_mut().find(|t| t.id == id).unwrap();
+        assert!(t.can_steer(), "its stdin is still open");
+        t.say("add a footer".into(), &ctx);
+        assert!(t.queue.is_empty(), "not queued");
+        assert!(t.log.iter().any(|l| l.role == Role::You
+            && l.text == "add a footer"
+            && matches!(&l.meta, Some(workbench::model::Meta::Via(v)) if v.contains("background tasks run"))));
+        poll_until(&mut agents, "the answer to it", &|t| {
+            t.log
+                .iter()
+                .any(|l| l.role == Role::Agent && l.text == "footer added")
+        });
+        // still in the same run, the server still runs
+        let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+        assert!(t.runner.is_some());
+        assert_eq!(t.x.bg.running(), 1);
+        // the server stops → the agent's last word → stdin closed → the run ends
+        std::fs::write(&go, "").unwrap();
+        poll_until(&mut agents, "the run's end", &|t| t.runner.is_none());
+        let t = agents.tasks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(t.status, Status::Idle, "{:?}", t.log);
+        assert!(t.queue.is_empty());
     }
 
     /// Steps run one after another; a failing step pauses the rest.

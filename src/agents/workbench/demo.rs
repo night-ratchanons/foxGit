@@ -117,6 +117,7 @@ pub(in crate::agents) fn fill(a: &mut Agents, id: u64, which: &str) -> Option<u6
                 rx,
                 child: Arc::new(Mutex::new(None)),
                 got_result: false,
+                idle_since: None,
                 io: None,
             });
             t.status = Status::Running;

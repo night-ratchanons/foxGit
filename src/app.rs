@@ -1450,9 +1450,7 @@ impl FoxGitApp {
         let scale = ctx
             .input(|i| i.viewport().native_pixels_per_point)
             .unwrap_or(2.0);
-        // the quick panel or a floating window activated FoxLayers: that isn't "opened again"
-        let holds = self.popover.open || self.floating.holds_app();
-        let events = self.menubar.tick(ctx, &ws, self.keep_running, scale, holds);
+        let events = self.menubar.tick(ctx, &ws, self.keep_running, scale);
         for e in events {
             match e {
                 crate::menubar::Event::Popover(anchor) => {

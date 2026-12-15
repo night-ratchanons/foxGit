@@ -45,7 +45,6 @@ impl Default for FloatSaved {
 #[derive(Default)]
 struct Shared {
     snap: Snapshot,
-    hovered: bool,
     events: Vec<OrbEv>,
     /// Its window on the screen (moved by a drag).
     outer: Option<Rect>,
@@ -87,9 +86,6 @@ pub(super) struct Floating {
     /// keyboard — the focus moves between our own windows in two steps, so a click elsewhere
     /// only counts after a moment.
     away: (Option<f64>, Option<f64>),
-    /// The last time the capsule or its panel was used (`fl::clock`): FoxLayers becoming the
-    /// active app right after isn't "opened again" (`holds_app`).
-    touched: f64,
     /// A chat in its own window: its project, id, where the window opened.
     chat: Option<(PathBuf, u64, Pos2)>,
     /// Bubbles waiting / shown (newest last).
@@ -127,7 +123,6 @@ impl Floating {
     pub fn new(saved: FloatSaved) -> Self {
         Floating {
             saved,
-            touched: f64::NEG_INFINITY,
             ..Default::default()
         }
     }
@@ -176,18 +171,6 @@ impl Floating {
         }
     }
 
-    /// One of its windows is in use (the panel, the chat window, the pointer on the capsule, a
-    /// click just now): FoxLayers became the active app because of it — the menu bar mustn't
-    /// take that for "opened again" and bring the main window back.
-    pub fn holds_app(&self) -> bool {
-        let on_it = self
-            .shared
-            .lock()
-            .map(|s| s.hovered || !s.events.is_empty())
-            .unwrap_or(false);
-        self.panel_open || self.chat.is_some() || on_it || fl::clock() - self.touched < 2.0
-    }
-
     fn close_panel(&mut self) {
         self.panel_open = false;
         self.pinned = false;
@@ -212,7 +195,6 @@ impl FoxGitApp {
             self.floating.placed = None;
             if let Ok(mut sh) = self.floating.shared.lock() {
                 sh.outer = None;
-                sh.hovered = false;
             }
             self.floating.drawn = None;
             self.floating_ask_for_pass(ctx);
@@ -331,23 +313,18 @@ impl FoxGitApp {
                 .with_position(pos),
             move |ui, _| {
                 let snap = shared.lock().map(|s| s.snap.clone()).unwrap_or_default();
-                let mut hovered = false;
                 let mut evs = Vec::new();
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
-                        (hovered, evs) = fl::capsule(ui, &snap);
+                        (_, evs) = fl::capsule(ui, &snap);
                     });
                 #[cfg(debug_assertions)]
                 probe(ui, "orb");
                 let outer = ui.input(|i| i.viewport().outer_rect);
                 let focused = ui.input(|i| i.viewport().focused).unwrap_or(false);
                 if let Ok(mut sh) = shared.lock() {
-                    let changed = sh.hovered != hovered
-                        || !evs.is_empty()
-                        || sh.outer != outer
-                        || sh.focused != focused;
-                    sh.hovered = hovered;
+                    let changed = !evs.is_empty() || sh.outer != outer || sh.focused != focused;
                     sh.events.extend(evs);
                     sh.outer = outer;
                     sh.focused = focused;
@@ -357,22 +334,18 @@ impl FoxGitApp {
                 }
             },
         );
-        let (hovered, events, cap_focused) = {
+        let (events, cap_focused) = {
             let mut sh = self
                 .floating
                 .shared
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            (sh.hovered, std::mem::take(&mut sh.events), sh.focused)
+            (std::mem::take(&mut sh.events), sh.focused)
         };
         let orb = here
             .filter(|_| put.is_none())
             .unwrap_or_else(|| Rect::from_min_size(pos, vec2(width, fl::H)));
-        if hovered {
-            self.floating.touched = now;
-        }
         for e in events {
-            self.floating.touched = now;
             match e {
                 // a click opens the panel, another closes it (no hover: only clicks)
                 OrbEv::Click => {
@@ -536,9 +509,6 @@ impl FoxGitApp {
             },
         );
         self.floating.draft = draft;
-        if !evs.is_empty() || over {
-            self.floating.touched = fl::clock();
-        }
         self.floating.panel_focused = focused;
         if (h - self.floating.panel_h).abs() > 1.0 {
             self.floating.panel_h = h;

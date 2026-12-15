@@ -5,6 +5,19 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-12-15
+
+### Changed
+- **Keep talking while background tasks run.** When an agent has started something in the
+  background (a dev server, a watcher, a long test run) and answered, a message you type now
+  goes straight in as a new turn — the background tasks carry on — instead of waiting until
+  they all end. The chat's message says "sent while its background tasks run".
+
+### Fixed
+- **FoxLayers couldn't be opened again after closing its window.** After a click on the
+  floating status, opening FoxLayers from Finder, Spotlight, Launchpad or the Dock did nothing.
+  It now answers macOS's "open again" request directly, whatever was clicked before.
+
 ## [0.7.6] - 2026-12-15
 
 ### Changed

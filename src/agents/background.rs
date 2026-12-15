@@ -2,8 +2,11 @@
 //! `Monitor`, a background agent … From its stream-json `system` events (seen with Claude Code
 //! 2.1.330): `background_tasks_changed` (the whole set running now), `task_updated` (a status
 //! patch) and `task_notification` (it ended, with a summary — the agent then carries on in the
-//! same run). Claude Code keeps the run open while they work, after the turn's answer, and stops
-//! them 10 minutes after its last turn; a run that ends stops whatever is left.
+//! same run). Claude Code keeps the run open while they work, after the turn's answer; FoxLayers
+//! keeps its stdin open meanwhile, so a message typed then goes straight in as a new turn and
+//! the tasks carry on (`spawn_run`, `Runner::idle_since`); stdin is closed once the last one
+//! ended, or after `BG_IDLE` (then Claude Code stops what's left); a run that ends stops whatever
+//! is left.
 //!
 //! `Background` = `Extra::bg` (for this run only, never saved): the strip over the message box
 //! (`strip`), the live line ("waiting on 2 background tasks"), the Dashboard's cards and pulses.

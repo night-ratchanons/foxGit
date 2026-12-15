@@ -131,6 +131,64 @@ pub enum Event {
 
 pub use imp::MenuBar;
 
+/// FoxLayers was opened again — from Finder, Spotlight, Launchpad, the Dock or `open`, while it
+/// runs (macOS's "reopen" Apple event, `reopen::install`). This one doesn't depend on FoxLayers
+/// becoming the active app: after a click on the floating status it already is, and opening it
+/// again did nothing.
+#[cfg(target_os = "macos")]
+static REOPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+mod reopen {
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject};
+    use objc2::{define_class, msg_send, sel, AnyThread};
+    use objc2_foundation::NSAppleEventManager;
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements; `Reopen` has no Drop.
+        #[unsafe(super(NSObject))]
+        #[name = "FoxLayersReopenHandler"]
+        struct Reopen;
+
+        impl Reopen {
+            /// `kAEReopenApplication`: show the window (`MenuBar::tick`).
+            #[unsafe(method(handleReopen:withReplyEvent:))]
+            fn handle(&self, _event: *mut AnyObject, _reply: *mut AnyObject) {
+                super::REOPENED.store(true, std::sync::atomic::Ordering::Relaxed);
+                if let Some(ctx) = crate::instance::CTX.get() {
+                    ctx.request_repaint();
+                }
+            }
+        }
+    );
+
+    /// Once, on the main thread (the handler is kept for the whole run).
+    pub fn install() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(install_now);
+    }
+
+    fn install_now() {
+        let this = Reopen::alloc().set_ivars(());
+        // SAFETY: NSObject's designated initializer on a freshly allocated object
+        let h: Retained<Reopen> = unsafe { msg_send![super(this), init] };
+        let m = NSAppleEventManager::sharedAppleEventManager();
+        // SAFETY: the handler has `handleReopen:withReplyEvent:`; the class / id are
+        // FourCharCodes ('aevt' / 'rapp' = kCoreEventClass / kAEReopenApplication)
+        unsafe {
+            let _: () = msg_send![
+                &*m,
+                setEventHandler: &*h,
+                andSelector: sel!(handleReopen:withReplyEvent:),
+                forEventClass: u32::from_be_bytes(*b"aevt"),
+                andEventID: u32::from_be_bytes(*b"rapp")
+            ];
+        }
+        std::mem::forget(h);
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use super::*;
@@ -141,6 +199,7 @@ mod imp {
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     };
 
+    #[derive(Default)]
     pub struct MenuBar {
         tray: Option<TrayIcon>,
         /// Couldn't make the status item: closing the window quits.
@@ -155,28 +214,8 @@ mod imp {
         clicks: Option<Receiver<TrayIconEvent>>,
         /// The window is hidden in the menu bar.
         pub hidden: bool,
-        /// The app was active last time we looked (hidden: activated again → show the window).
-        was_active: bool,
         /// ⌘Q is ours (`trap_quit`).
         quit_trapped: bool,
-    }
-
-    impl Default for MenuBar {
-        fn default() -> Self {
-            MenuBar {
-                tray: None,
-                failed: false,
-                icons: HashMap::new(),
-                shown: "",
-                built: None,
-                ids: Vec::new(),
-                events: None,
-                clicks: None,
-                hidden: false,
-                was_active: true,
-                quit_trapped: false,
-            }
-        }
     }
 
     fn png(name: &str) -> Option<&'static [u8]> {
@@ -279,16 +318,13 @@ mod imp {
 
         /// Every frame (also while hidden, from `App::logic`): the wolf's frame, the menu, and
         /// what was clicked. Asks for the next tick itself.
-        /// `scale` = pixels per point (the icon's position comes in pixels); `popover` = the quick
-        /// panel or one of the floating status windows is in use (the app is active because of it,
-        /// not opened again).
+        /// `scale` = pixels per point (the icon's position comes in pixels).
         pub fn tick(
             &mut self,
             ctx: &egui::Context,
             ws: &[Ws],
             keep: bool,
             scale: f32,
-            popover: bool,
         ) -> Vec<Event> {
             if self.failed {
                 return Vec::new();
@@ -318,14 +354,12 @@ mod imp {
             }
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.05)));
             self.rebuild(ws, keep);
-            // opened again from Finder / Spotlight / the Dock while hidden
+            // opened again from Finder / Spotlight / Launchpad / the Dock: macOS's reopen event
+            // (not "FoxLayers became the active app" — a click on the floating status or its
+            // panel does that too, and then opening it again did nothing)
             let mut out = Vec::new();
-            if self.hidden {
-                let active = app().is_some_and(|a| a.isActive());
-                if active && !self.was_active && !popover {
-                    out.push(Event::Open);
-                }
-                self.was_active = active;
+            if super::REOPENED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                out.push(Event::Open);
             }
             if let Some(rx) = &self.events {
                 while let Ok(e) = rx.try_recv() {
@@ -369,6 +403,7 @@ mod imp {
         }
 
         fn create(&mut self, ctx: &egui::Context) {
+            super::reopen::install();
             let Some(first) = icon("sleep1") else {
                 self.failed = true;
                 return;
@@ -448,9 +483,6 @@ mod imp {
                 a.hide(None);
             }
             self.hidden = true;
-            // FoxLayers is still the active app until macOS has hidden it: only becoming active
-            // again after that counts as "opened again" (else the window came straight back)
-            self.was_active = true;
         }
 
         /// Back: the Dock icon, the window, in front.
@@ -464,7 +496,6 @@ mod imp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.hidden = false;
-            self.was_active = true;
         }
     }
 }
@@ -483,14 +514,7 @@ mod imp {
         pub fn available(&self) -> bool {
             false
         }
-        pub fn tick(
-            &mut self,
-            _: &egui::Context,
-            _: &[Ws],
-            _: bool,
-            _: f32,
-            _: bool,
-        ) -> Vec<Event> {
+        pub fn tick(&mut self, _: &egui::Context, _: &[Ws], _: bool, _: f32) -> Vec<Event> {
             Vec::new()
         }
         pub fn activate(&self) {}

@@ -1,6 +1,7 @@
 //! FoxLayers as Claude Code's host. A Claude Code turn runs with
 //! `--input-format stream-json --permission-prompt-tool stdio --replay-user-messages`, and its
-//! stdin stays open until the turn's `result`. That lets the chat:
+//! stdin stays open until the turn's `result` — longer while background tasks it started still
+//! run (`spawn_run`: a message typed then is a new turn in the same run). That lets the chat:
 //! - **answer what it asks** — a `control_request` / `can_use_tool` before a command or an edit
 //!   that needs permission, and `AskUserQuestion` (`requires_user_interaction`) → [`Ask`] → a
 //!   card in the chat → [`allow_line`] / [`deny_line`] / [`answer_line`];

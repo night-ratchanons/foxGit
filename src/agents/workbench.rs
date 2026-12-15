@@ -1401,6 +1401,7 @@ mod tests {
                 rx,
                 child: std::sync::Arc::new(std::sync::Mutex::new(None)),
                 got_result: false,
+                idle_since: None,
             }),
             pane: Pane::Chat,
             run: crate::runner::RunPanel::embedded(Vec::new()),
