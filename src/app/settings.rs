@@ -576,15 +576,16 @@ impl FoxGitApp {
                 ui.label("Floating status");
                 ui.checkbox(
                     &mut self.floating.saved.on,
-                    "Show FoxLayers on your screen while you're in another app",
+                    "Keep a FoxLayers status on your screen, over every app",
                 )
                 .on_hover_text(
                     "A small FoxLayers capsule at the edge of your screen that says what's going \
                      on (1 needs you · 2 working · 1 ready): light runs round its icon while \
                      agents work, it glows yellow when a chat needs you. Click it for every \
                      project's chats; click a chat to answer it in a window of its own (Esc or a \
-                     click anywhere else closes it). Drag it anywhere. While it's shown, \
-                     notifications are speech bubbles above it.",
+                     click anywhere else closes it). It stays on screen — with FoxLayers in \
+                     front, in another app or closed into the menu bar. Drag it anywhere, onto \
+                     any screen. Notifications are speech bubbles above it.",
                 );
                 ui.end_row();
             });

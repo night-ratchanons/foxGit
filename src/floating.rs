@@ -237,51 +237,121 @@ pub fn parts(s: &Snapshot) -> Vec<(Group, usize, String)> {
 // Where it goes
 // ---------------------------------------------------------------------------
 
-/// Where it starts: the bottom right of the screen, above the Dock (just the mark's width).
-pub fn start_pos(monitor: Vec2) -> Pos2 {
+/// Seconds on a clock that also runs while FoxLayers' window is hidden: egui's `i.time` stands
+/// still then (the app only gets logic passes, no ui pass reads the time), so the floating
+/// status' timing — bubbles, "a click anywhere else", "just used" — goes by this one.
+pub fn clock() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+}
+
+/// The screens' usable areas (no menu bar, no Dock) in points, with the top-left origin window
+/// positions use — a screen left of / above the main one has negative coordinates. The main
+/// screen (the one with the menu bar) comes first.
+#[cfg(target_os = "macos")]
+pub fn screens(zoom: f32) -> Vec<Rect> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return Vec::new();
+    };
+    let all = NSScreen::screens(mtm);
+    // AppKit's screen coordinates grow upwards from the main screen's bottom left (winit
+    // flips them the same way)
+    let Some(main_h) = all.iter().next().map(|s| s.frame().size.height) else {
+        return Vec::new();
+    };
+    let zoom = if zoom > 0.0 { zoom } else { 1.0 };
+    all.iter()
+        .map(|s| {
+            let f = s.visibleFrame();
+            let top = main_h - (f.origin.y + f.size.height);
+            Rect::from_min_size(
+                pos2(f.origin.x as f32, top as f32),
+                vec2(f.size.width as f32, f.size.height as f32),
+            ) / zoom
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn screens(_zoom: f32) -> Vec<Rect> {
+    Vec::new()
+}
+
+/// The screen a window at `r` is on: the one holding its centre, else the nearest one.
+pub fn screen_of(r: Rect, screens: &[Rect]) -> Rect {
+    let c = r.center();
+    screens
+        .iter()
+        .find(|s| s.contains(c))
+        .or_else(|| {
+            screens
+                .iter()
+                .min_by(|a, b| a.distance_sq_to_pos(c).total_cmp(&b.distance_sq_to_pos(c)))
+        })
+        .copied()
+        .unwrap_or_else(any_screen)
+}
+
+/// When no screen is known (tests, other systems): 1440 × 900 under a menu bar.
+fn any_screen() -> Rect {
+    Rect::from_min_size(pos2(0.0, 24.0), vec2(1440.0, 876.0))
+}
+
+/// Where it starts: the bottom right of the main screen, above the Dock (just the mark's width).
+pub fn start_pos(screens: &[Rect]) -> Pos2 {
+    let main = screens.first().copied().unwrap_or_else(any_screen);
     clamp_pos(
-        pos2(monitor.x - H - 16.0, monitor.y - H - 104.0),
+        pos2(main.right() - H - 16.0, main.bottom() - H - 16.0),
         H,
-        monitor,
+        &[main],
     )
 }
 
-/// Kept on the screen (a place saved on a bigger screen, a capsule that grew).
-pub fn clamp_pos(p: Pos2, width: f32, monitor: Vec2) -> Pos2 {
+/// Kept on the screen it's on (a place saved with another set of screens, a capsule that grew):
+/// any screen, also one left of or above the main one.
+pub fn clamp_pos(p: Pos2, width: f32, screens: &[Rect]) -> Pos2 {
+    let s = screen_of(Rect::from_min_size(p, vec2(width, H)), screens);
     pos2(
-        p.x.clamp(0.0, (monitor.x - width).max(0.0)),
-        p.y.clamp(24.0, (monitor.y - H).max(24.0)),
+        p.x.clamp(s.left(), (s.right() - width).max(s.left())),
+        p.y.clamp(s.top(), (s.bottom() - H).max(s.top())),
     )
 }
 
 /// Where a window of `size` goes by the capsule at `at`: over it (under it when there's no
-/// room above), lined up with its right edge when it's on the right half of the screen, else
-/// with its left edge; on the screen.
-pub fn above(at: Rect, size: Vec2, monitor: Vec2) -> Pos2 {
+/// room above), lined up with its right edge when it's on the right half of its screen, else
+/// with its left edge; on that screen.
+pub fn above(at: Rect, size: Vec2, screens: &[Rect]) -> Pos2 {
+    let s = screen_of(at, screens);
     let gap = 8.0;
-    let x = if at.center().x > monitor.x / 2.0 {
+    let x = if at.center().x > s.center().x {
         at.right() - size.x
     } else {
         at.left()
     };
-    let y = if at.top() - gap - size.y >= 24.0 {
+    let y = if at.top() - gap - size.y >= s.top() {
         at.top() - gap - size.y
     } else {
         at.bottom() + gap
     };
     pos2(
-        x.clamp(0.0, (monitor.x - size.x).max(0.0)),
-        y.clamp(24.0, (monitor.y - size.y).max(24.0)),
+        x.clamp(s.left(), (s.right() - size.x).max(s.left())),
+        y.clamp(s.top(), (s.bottom() - size.y).max(s.top())),
     )
 }
 
 /// Where the capsule's window goes when its width changes from `old` to `new`: it stays put
-/// at the edge it's nearer to (on the right half of the screen it grows to the left).
-pub fn regrow(at: Pos2, old: f32, new: f32, monitor: Vec2) -> Pos2 {
-    if at.x + old / 2.0 > monitor.x / 2.0 {
-        clamp_pos(pos2(at.x + old - new, at.y), new, monitor)
+/// at the edge it's nearer to (on the right half of its screen it grows to the left).
+pub fn regrow(at: Pos2, old: f32, new: f32, screens: &[Rect]) -> Pos2 {
+    let s = screen_of(Rect::from_min_size(at, vec2(old, H)), screens);
+    if at.x + old / 2.0 > s.center().x {
+        clamp_pos(pos2(at.x + old - new, at.y), new, screens)
     } else {
-        clamp_pos(at, new, monitor)
+        clamp_pos(at, new, screens)
     }
 }
 
@@ -993,31 +1063,84 @@ mod tests {
 
     #[test]
     fn where_it_goes() {
-        let m = vec2(1440.0, 900.0);
-        let p = start_pos(m);
-        assert!(p.x + H <= m.x && p.x > m.x - 120.0, "at the right: {p:?}");
-        assert!(p.y + H <= m.y - 100.0, "above the Dock: {p:?}");
+        // one screen: 1440 × 900 with the menu bar and a Dock left out
+        let main = Rect::from_min_max(pos2(0.0, 25.0), pos2(1440.0, 820.0));
+        let m = [main];
+        let p = start_pos(&m);
+        assert!(
+            p.x + H <= main.right() && p.x > main.right() - 120.0,
+            "at the right: {p:?}"
+        );
+        assert!(p.y + H <= main.bottom(), "above the Dock: {p:?}");
         // a place saved on a bigger screen comes back onto this one
         assert_eq!(
-            clamp_pos(pos2(3000.0, 2000.0), 200.0, m),
-            pos2(m.x - 200.0, m.y - H)
+            clamp_pos(pos2(3000.0, 2000.0), 200.0, &m),
+            pos2(1440.0 - 200.0, 820.0 - H)
         );
         // on the right half it grows to the left, on the left half to the right
         assert_eq!(
-            regrow(pos2(1376.0, 700.0), H, 260.0, m),
+            regrow(pos2(1376.0, 700.0), H, 260.0, &m),
             pos2(1376.0 + H - 260.0, 700.0)
         );
-        assert_eq!(regrow(pos2(20.0, 700.0), H, 260.0, m), pos2(20.0, 700.0));
+        assert_eq!(regrow(pos2(20.0, 700.0), H, 260.0, &m), pos2(20.0, 700.0));
         // the panel over the capsule, lined up with its right edge (left edge on the left)
         let cap = Rect::from_min_size(pos2(1200.0, 700.0), vec2(220.0, H));
         assert_eq!(
-            above(cap, vec2(PANEL_W, 300.0), m),
+            above(cap, vec2(PANEL_W, 300.0), &m),
             pos2(1420.0 - PANEL_W, 700.0 - 8.0 - 300.0)
         );
         let left = Rect::from_min_size(pos2(10.0, 700.0), vec2(220.0, H));
-        assert_eq!(above(left, vec2(PANEL_W, 300.0), m).x, 10.0);
+        assert_eq!(above(left, vec2(PANEL_W, 300.0), &m).x, 10.0);
         // no room above: under it
         let top = Rect::from_min_size(pos2(1200.0, 40.0), vec2(220.0, H));
-        assert_eq!(above(top, vec2(PANEL_W, 300.0), m).y, 40.0 + H + 8.0);
+        assert_eq!(above(top, vec2(PANEL_W, 300.0), &m).y, 40.0 + H + 8.0);
+    }
+
+    #[test]
+    fn it_stays_on_whichever_screen_it_was_put() {
+        // this Mac: a wide main screen and a portrait one to its left, higher up — its
+        // coordinates are negative
+        let main = Rect::from_min_max(pos2(0.0, 33.0), pos2(3360.0, 1418.0));
+        let side = Rect::from_min_max(pos2(-1080.0, -622.0), pos2(0.0, 1298.0));
+        let both = [main, side];
+        assert_eq!(
+            screen_of(
+                Rect::from_min_size(pos2(-500.0, 900.0), vec2(220.0, H)),
+                &both
+            ),
+            side
+        );
+        // dragged onto the side screen: it stays there (it used to snap back to x = 0)
+        assert_eq!(
+            clamp_pos(pos2(-500.0, 900.0), 220.0, &both),
+            pos2(-500.0, 900.0)
+        );
+        // half off the side screen's bottom: pulled up onto it, not onto the main screen
+        assert_eq!(
+            clamp_pos(pos2(-500.0, 1290.0), 220.0, &both),
+            pos2(-500.0, 1298.0 - H)
+        );
+        // the side screen unplugged: back onto the nearest screen there is
+        assert_eq!(
+            clamp_pos(pos2(-500.0, 900.0), 220.0, &[main]),
+            pos2(0.0, 900.0)
+        );
+        // growing on the side screen's right half goes left, the panel opens over it there
+        let at = pos2(-300.0, 900.0);
+        assert_eq!(regrow(at, H, 260.0, &both), pos2(-300.0 + H - 260.0, 900.0));
+        let cap = Rect::from_min_size(pos2(-300.0, 900.0), vec2(220.0, H));
+        assert_eq!(
+            above(cap, vec2(PANEL_W, 300.0), &both),
+            pos2(-80.0 - PANEL_W, 900.0 - 8.0 - 300.0)
+        );
+        // the first start puts it on the main screen whichever window is where
+        let p = start_pos(&both);
+        assert!(main.contains(p) && p.x > 3000.0, "{p:?}");
+        // nothing known about the screens (other systems, tests): still somewhere sensible
+        let q = clamp_pos(pos2(5000.0, 5000.0), 220.0, &[]);
+        assert!(
+            q.x >= 0.0 && q.y >= 24.0 && q.x <= 1440.0 && q.y <= 900.0,
+            "{q:?}"
+        );
     }
 }

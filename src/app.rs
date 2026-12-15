@@ -1451,7 +1451,7 @@ impl FoxGitApp {
             .input(|i| i.viewport().native_pixels_per_point)
             .unwrap_or(2.0);
         // the quick panel or a floating window activated FoxLayers: that isn't "opened again"
-        let holds = self.popover.open || self.floating.holds_app(ctx.input(|i| i.time));
+        let holds = self.popover.open || self.floating.holds_app();
         let events = self.menubar.tick(ctx, &ws, self.keep_running, scale, holds);
         for e in events {
             match e {
@@ -5247,6 +5247,8 @@ impl eframe::App for FoxGitApp {
         self.update_offer_ui(&ctx);
         self.toast_ui(&ctx);
         self.popover_ui(&ctx, &ws);
+        // the floating status' panel / bubble / chat window (windows are made in a pass only)
+        self.floating_windows(&ctx);
         #[cfg(debug_assertions)]
         self.floating_demo(&ctx);
         // the chats' Preview browsers go where they were drawn (hidden under egui's windows)
@@ -5409,7 +5411,7 @@ fn os_notify(
         return;
     }
     // the floating status shows it as a speech bubble instead
-    if float.note(title, body, chat, ctx.input(|i| i.time)) {
+    if float.note(title, body, chat) {
         ctx.request_repaint();
         return;
     }

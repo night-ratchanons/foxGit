@@ -299,7 +299,8 @@ mod imp {
                     return Vec::new();
                 }
             }
-            let now = ctx.input(|i| i.time);
+            // a clock that runs while the window is hidden too (egui's time stands still then)
+            let now = crate::floating::clock();
             let (name, wait) = frame_at(mood(ws), now);
             if name != self.shown {
                 let ic = match self.icons.get(name) {
@@ -447,7 +448,9 @@ mod imp {
                 a.hide(None);
             }
             self.hidden = true;
-            self.was_active = false;
+            // FoxLayers is still the active app until macOS has hidden it: only becoming active
+            // again after that counts as "opened again" (else the window came straight back)
+            self.was_active = true;
         }
 
         /// Back: the Dock icon, the window, in front.

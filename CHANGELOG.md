@@ -5,6 +5,28 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.7.6] - 2026-12-15
+
+### Changed
+- **The floating status stays on screen (macOS).** It no longer hides when FoxLayers comes in
+  front: it's there all the time — over FoxLayers, over other apps, and with FoxLayers closed
+  into the menu bar (it used to vanish with the window).
+
+### Fixed
+- **A crash while FoxLayers was closed into the menu bar.** A speech bubble, the floating panel
+  or its chat window opening while the main window was hidden or minimized could crash
+  FoxLayers ("the user callback was never called").
+- **The floating status flickered.** Every time FoxLayers came in front or went behind, its
+  window was closed and made again, and macOS faded the old one out beside the new one — it
+  looked like it blinked and doubled.
+- **Closing the window could bring it straight back.** Closing FoxLayers into the menu bar
+  sometimes opened the window again at once.
+- **Two screens.** The floating status can now live on any screen, also one to the left of or
+  above the main one (it used to snap back), starts on the main screen whichever screen
+  FoxLayers' window is on (it could start off-screen), and dragging it is no longer fought.
+- While FoxLayers was hidden, bubbles didn't go away, a click elsewhere didn't close the panel
+  or chat window, and the menu bar wolf stopped moving.
+
 ## [0.7.5] - 2026-12-15
 
 ### Changed
