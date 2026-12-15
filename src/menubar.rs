@@ -540,6 +540,7 @@ mod tests {
             id,
             repo: PathBuf::from("/w/shop-api"),
             title: title.into(),
+            said: String::new(),
             branch: "agent/x".into(),
             base: "main".into(),
             kind: AgentKind::Claude,

@@ -2169,7 +2169,7 @@ impl FoxGitApp {
                     }
                     self.notify(
                         if n == 1 {
-                            "Merged chat removed — ⌘K still finds it".to_string()
+                            "Chat deleted — ⌘K still finds it".to_string()
                         } else {
                             format!("{n} merged chats removed — ⌘K still finds them")
                         },
@@ -3971,7 +3971,7 @@ impl FoxGitApp {
             Dialog::Clone { .. } => "Clone repository",
             Dialog::Confirm { title, .. } => title.as_str(),
             Dialog::AddRemote { .. } => "Add remote",
-            Dialog::DiscardAgent { .. } => "Discard agent work",
+            Dialog::DiscardAgent { .. } => "Delete chat and its work",
             Dialog::EditRemote { .. } => "Edit remote",
         }
         .to_string();
@@ -4277,9 +4277,9 @@ impl FoxGitApp {
                     }
                     Dialog::DiscardAgent { branch, .. } => {
                         ui.label(format!(
-                            "Delete the agent's copy of the repository and its branch {branch}?\nAnything not merged is lost. Your own folder is not touched."
+                            "Delete this chat with its copy of the project and its branch {branch}?\nIts work that isn't merged is lost. Your own folder is not touched, and ⌘K still finds the conversation."
                         ));
-                        ok_label = "Discard";
+                        ok_label = "Delete";
                     }
                     Dialog::EditRemote {
                         original,

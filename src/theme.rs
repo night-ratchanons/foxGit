@@ -156,7 +156,7 @@ pub fn alpha(c: Color32, a: f32) -> Color32 {
 }
 
 // ---------------------------------------------------------------------------
-// Fonts: Inter (Latin), Noto Sans Thai, JetBrains Mono — variable fonts, so text can ask for any
+// Fonts: Inter (Latin), Noto Sans Thai Looped, JetBrains Mono — variable fonts, so text can ask for any
 // weight (`RichText::variation("wght", …)` / `TextFormat::coords`) instead of faux bold.
 // ---------------------------------------------------------------------------
 
@@ -169,10 +169,12 @@ pub const BOLD: f32 = 700.0;
 pub fn install_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontFamily, FontInsert, FontPriority, InsertFontFamily};
     let fam = |family, priority| InsertFontFamily { family, priority };
-    // Thai first, then Inter in front of it: Latin from Inter, Thai from Noto Sans Thai
+    // Thai first, then Inter in front of it: Latin from Inter, Thai from Noto Sans Thai Looped
+    // (the looped letters most Thai text is set in — like macOS's Thonburi — read far more
+    // easily at chat sizes than the loopless Noto Sans Thai, which looks like Latin)
     ctx.add_font(FontInsert::new(
-        "NotoSansThai",
-        FontData::from_static(include_bytes!("../assets/fonts/NotoSansThai.ttf")),
+        "NotoSansThaiLooped",
+        FontData::from_static(include_bytes!("../assets/fonts/NotoSansThaiLooped.ttf")),
         vec![
             fam(FontFamily::Proportional, FontPriority::Highest),
             fam(FontFamily::Monospace, FontPriority::Lowest),

@@ -348,7 +348,8 @@ impl Style {
     pub const CHAT: Style = Style {
         body: 14.0,
         gap: 10.0,
-        line: 1.55,
+        // Thai stacks marks above and below its letters: a little more room between lines
+        line: 1.6,
         measure: 680.0,
     };
 }
@@ -450,16 +451,25 @@ fn paragraph(ui: &mut egui::Ui, text: &str, size: f32, color: Color32, line: f32
 /// A list item's "3." / "•", on its text's first line (same line height, so the same
 /// baseline), selectable with it.
 fn marker(ui: &mut egui::Ui, text: &str, size: f32, color: Color32, line: f32) {
-    let mut job = LayoutJob::default();
-    job.append(
-        text,
-        0.0,
-        TextFormat {
-            line_height: (line > 0.0).then_some((size * line).round()),
-            ..TextFormat::simple(FontId::proportional(size), color)
-        },
-    );
-    let galley = ui.painter().layout_job(job);
+    let job = |t: &str| {
+        let mut job = LayoutJob::default();
+        job.append(
+            t,
+            0.0,
+            TextFormat {
+                line_height: (line > 0.0).then_some((size * line).round()),
+                ..TextFormat::simple(FontId::proportional(size), color)
+            },
+        );
+        job
+    };
+    let galley = ui.painter().layout_job(job(text));
+    // numbers sit right-aligned in a slot as wide as "88." — the digits aren't all as wide
+    // ("1." is narrower than "2."), and the items' text should start in one column
+    if text.ends_with('.') {
+        let slot = ui.painter().layout_job(job("88.")).size().x;
+        ui.add_space((slot - galley.size().x).max(0.0));
+    }
     let (_, resp) = ui.allocate_exact_size(galley.size(), text_sense());
     text_at(ui, &resp, galley, color, &Vec::new());
 }
@@ -493,35 +503,66 @@ fn inline_job(
         line_height: (line > 0.0).then_some((size * line).round()),
         ..TextFormat::simple(FontId::proportional(size), color)
     };
-    for span in inline(text) {
-        let (t, fmt, link) = match span {
-            Span::Text(t) => (t, base.clone(), None),
-            Span::Bold(t) => (
+    let mut parts = Vec::new();
+    styled(inline(text), &base, p, size, 0, &mut parts);
+    for (t, fmt, link) in parts {
+        let n = t.chars().count();
+        if let Some(url) = link {
+            links.push((chars, chars + n, url));
+        }
+        chars += n;
+        job.append(&t, 0.0, fmt);
+    }
+    (job, links)
+}
+
+/// Spans → (text, format, link) pieces. Bold / italic / struck text is parsed again inside, so
+/// `**use PIN `123456` here**` keeps its code (and links) instead of showing the backticks.
+fn styled(
+    spans: Vec<Span>,
+    base: &TextFormat,
+    p: &theme::Palette,
+    size: f32,
+    depth: u8,
+    out: &mut Vec<(String, TextFormat, Option<String>)>,
+) {
+    let weight = |w: f32| egui::epaint::text::VariationCoords::new([(b"wght", w)]);
+    let inner = |t: String, fmt: TextFormat, out: &mut Vec<_>| {
+        if depth < 2 {
+            styled(inline(&t), &fmt, p, size, depth + 1, out);
+        } else {
+            out.push((t, fmt, None));
+        }
+    };
+    for span in spans {
+        match span {
+            Span::Text(t) => out.push((t, base.clone(), None)),
+            Span::Bold(t) => inner(
                 t,
                 TextFormat {
                     color: p.text_strong,
                     coords: weight(theme::BOLD),
                     ..base.clone()
                 },
-                None,
+                out,
             ),
-            Span::Italic(t) => (
+            Span::Italic(t) => inner(
                 t,
                 TextFormat {
                     italics: true,
                     ..base.clone()
                 },
-                None,
+                out,
             ),
-            Span::Strike(t) => (
+            Span::Strike(t) => inner(
                 t,
                 TextFormat {
-                    strikethrough: Stroke::new(1.0, color),
+                    strikethrough: Stroke::new(1.0, base.color),
                     ..base.clone()
                 },
-                None,
+                out,
             ),
-            Span::Code(t) => (
+            Span::Code(t) => out.push((
                 t,
                 TextFormat {
                     // a monospace's letters run big: ~86 % of the text keeps it from
@@ -534,11 +575,12 @@ fn inline_job(
                     valign: egui::Align::Center,
                     background: theme::alpha(p.text, 0.10),
                     coords: Default::default(),
+                    italics: false,
                     ..base.clone()
                 },
                 None,
-            ),
-            Span::Link(t, url) => (
+            )),
+            Span::Link(t, url) => out.push((
                 t,
                 TextFormat {
                     color: p.accent_hover,
@@ -546,16 +588,9 @@ fn inline_job(
                     ..base.clone()
                 },
                 Some(url),
-            ),
-        };
-        let n = t.chars().count();
-        if let Some(url) = link {
-            links.push((chars, chars + n, url));
+            )),
         }
-        chars += n;
-        job.append(&t, 0.0, fmt);
     }
-    (job, links)
 }
 
 /// Links in a galley drawn at `rect`: the hand pointer + URL on hover, opened on click.
@@ -1067,6 +1102,25 @@ mod tests {
             inline("my_var_name ภาษาไทย"),
             [Span::Text("my_var_name ภาษาไทย".into())]
         );
+    }
+
+    #[test]
+    fn code_and_links_inside_bold_keep_their_look() {
+        let p = theme::palette(true);
+        let base = TextFormat::simple(FontId::proportional(14.0), p.text);
+        let mut out = Vec::new();
+        let text = "**เปลี่ยนเบอร์ แต่ใช้ PIN `123456` [ดู](https://x.io) เหมือนเดิม**";
+        styled(inline(text), &base, p, 14.0, 0, &mut out);
+        let texts: Vec<&str> = out.iter().map(|(t, _, _)| t.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["เปลี่ยนเบอร์ แต่ใช้ PIN ", "123456", " ", "ดู", " เหมือนเดิม"]
+        );
+        // no backticks left; the code is monospace, the words around it bold
+        assert_eq!(out[1].1.font_id.family, egui::FontFamily::Monospace);
+        assert_eq!(out[0].1.color, p.text_strong);
+        assert_eq!(out[3].2.as_deref(), Some("https://x.io"));
+        assert_eq!(out[4].1.color, p.text_strong);
     }
 
     #[test]

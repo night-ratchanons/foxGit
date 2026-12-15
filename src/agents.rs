@@ -2231,6 +2231,26 @@ impl Agents {
             .collect()
     }
 
+    /// Delete a chat (the sidebar's Delete chat): straight away when nothing would be lost — it
+    /// works right in the project's folder, its copy is gone, or it's merged / has no commits
+    /// and nothing uncommitted (the conversation stays in the archive, ⌘K finds it) —, else the
+    /// Discard question (work that isn't merged would go). Running chats always ask.
+    pub fn delete_action(&self, id: u64) -> Option<TaskAction> {
+        let t = self.tasks.iter().find(|t| t.id == id)?;
+        let idle = t.runner.is_none() && t.creating.is_none();
+        let copy = t.worktree != t.repo && t.worktree.exists();
+        let nothing_lost = (t.status == Status::Merged || t.changes.1 == 0) && t.uncommitted() == 0;
+        if idle && copy && nothing_lost {
+            return Some(TaskAction::RemoveDone(vec![(
+                t.id,
+                t.repo.clone(),
+                t.worktree.clone(),
+                t.branch.clone(),
+            )]));
+        }
+        self.ws_action(id, overview::WsAct::Discard)
+    }
+
     /// Take merged chats off the list (`ids`): only the ones whose copy has nothing left that
     /// isn't merged — the others stay. None = none to remove.
     pub fn remove_done_action(&self, ids: &[u64]) -> Option<TaskAction> {
@@ -6949,6 +6969,57 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","tot
             creating: None,
             x: Extra::default(),
         }
+    }
+
+    #[test]
+    fn delete_asks_only_when_work_would_be_lost() {
+        let ctx = egui::Context::default();
+        let mut agents = Agents::new(
+            &ctx,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            Vec::new(),
+        );
+        let repo = tempfile::tempdir().unwrap();
+        let copy = tempfile::tempdir().unwrap();
+        for d in [repo.path(), copy.path()] {
+            let ok = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(d)
+                .status()
+                .unwrap();
+            assert!(ok.success());
+        }
+        let mut t = new_task(7);
+        t.status = Status::Idle;
+        t.repo = repo.path().to_path_buf();
+        t.worktree = copy.path().to_path_buf();
+        t.branch = "agent/x".into();
+        agents.tasks.push(t);
+        let asks = |a: Option<TaskAction>| matches!(a, Some(TaskAction::Discard { .. }));
+        // no commits, nothing uncommitted: deleted at once
+        assert!(matches!(
+            agents.delete_action(7),
+            Some(TaskAction::RemoveDone(ref l)) if l.len() == 1 && l[0].0 == 7
+        ));
+        // commits that aren't merged: it asks
+        agents.tasks[0].changes = (0, 2);
+        assert!(asks(agents.delete_action(7)));
+        // merged: at once again
+        agents.tasks[0].status = Status::Merged;
+        assert!(!asks(agents.delete_action(7)));
+        // a file not committed in its copy: it asks
+        std::fs::write(copy.path().join("new.txt"), "x").unwrap();
+        assert!(asks(agents.delete_action(7)));
+        // the file gone again, no commits: at once
+        std::fs::remove_file(copy.path().join("new.txt")).unwrap();
+        agents.tasks[0].changes = (0, 0);
+        agents.tasks[0].status = Status::Idle;
+        assert!(!asks(agents.delete_action(7)));
+        assert!(agents.delete_action(99).is_none());
     }
 
     #[test]

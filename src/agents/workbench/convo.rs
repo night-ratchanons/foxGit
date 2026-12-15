@@ -8,7 +8,7 @@
 
 use super::model::{self, Activity, Meta, Outcome, Row, TurnStats};
 use super::{button, chip, Btn, Cx, Look, SignInAct};
-use crate::agents::{attach, overview, plan_steps, signin, Role, Task};
+use crate::agents::{attach, overview, signin, Role, Task};
 use eframe::egui;
 use egui::{pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, RichText, Stroke};
 
@@ -91,10 +91,11 @@ fn log_rows(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, viewport: e
                     Row::Activity(a) => activity(ui, t, cx, lk, a),
                     Row::Line(i) => line(ui, t, cx, lk, *i, running),
                 }
-                // the plan in the latest answer: approve it, or split it into parallel agents
+                // Plan mode: approve the plan in the latest answer (only then — nothing else
+                // appears under an answer, so the text never moves)
                 if let Row::Line(i) = row {
-                    if Some(*i) == last_agent && !running {
-                        plan_buttons(ui, t, cx, lk, *i, &mut approve);
+                    if Some(*i) == last_agent && !running && t.plan {
+                        plan_buttons(ui, lk, &mut approve);
                     }
                 }
             })
@@ -996,46 +997,21 @@ fn turn_card(
     }
 }
 
-fn plan_buttons(
-    ui: &mut egui::Ui,
-    t: &mut Task,
-    cx: &mut Cx,
-    lk: &Look,
-    i: usize,
-    approve: &mut bool,
-) {
+/// Plan mode: "Approve plan & go" under the latest answer. (Running a plan's steps as parallel
+/// agents is in the ⋯ menu.)
+fn plan_buttons(ui: &mut egui::Ui, lk: &Look, approve: &mut bool) {
     let p = lk.p;
-    let steps = plan_steps(&t.log[i].text);
-    if !(t.plan || steps.len() >= 2) {
-        return;
+    if ui
+        .add(
+            egui::Button::new(RichText::new("✔ Approve plan & go").color(p.on_accent))
+                .fill(p.green)
+                .stroke(Stroke::NONE),
+        )
+        .on_hover_text("Turn Plan mode off and tell it to go ahead")
+        .clicked()
+    {
+        *approve = true;
     }
-    ui.horizontal(|ui| {
-        if t.plan
-            && ui
-                .add(
-                    egui::Button::new(RichText::new("✔ Approve plan & go").color(p.on_accent))
-                        .fill(p.green)
-                        .stroke(Stroke::NONE),
-                )
-                .on_hover_text("Turn Plan mode off and tell it to go ahead")
-                .clicked()
-        {
-            *approve = true;
-        }
-        if steps.len() >= 2
-            && ui
-                .button(format!(
-                    "⚡ Run the {} steps as parallel agents",
-                    steps.len()
-                ))
-                .on_hover_text(
-                    "One chat per step, each in its own copy — compare and merge them on the board",
-                )
-                .clicked()
-        {
-            cx.fan = Some(steps.clone());
-        }
-    });
 }
 
 /// "● editing tests/orders.rs · 0:42 · Esc to stop" while the agent works.

@@ -29,7 +29,8 @@ enum ShellEv {
     /// A chat's right-click menu.
     Rename(usize, u64),
     Hide(u64),
-    Discard(u64),
+    /// Delete chat: at once when nothing would be lost, else the Discard question.
+    Delete(u64),
     /// Take a project's merged chats off the list.
     ClearDone(PathBuf),
     /// A project dragged to another place in the list.
@@ -1018,11 +1019,8 @@ impl FoxGitApp {
                     ),
                 }
             }
-            ShellEv::Discard(id) => {
-                if let Some(a) = self
-                    .agents
-                    .ws_action(id, crate::agents::overview::WsAct::Discard)
-                {
+            ShellEv::Delete(id) => {
+                if let Some(a) = self.agents.delete_action(id) {
                     self.apply_agent_actions(vec![a]);
                 }
             }
@@ -1124,11 +1122,15 @@ fn chat_menu(ui: &mut egui::Ui, i: usize, id: u64, ev: &mut Vec<ShellEv>) {
     }
     ui.separator();
     if ui
-        .button(egui::RichText::new("Discard chat…").color(theme::pal(ui).red))
-        .on_hover_text("Delete the chat, its copy of the project and its branch (asks first)")
+        .button(egui::RichText::new("Delete chat").color(theme::pal(ui).red))
+        .on_hover_text(
+            "Deletes the chat with its copy of the project and its branch — at once when nothing \
+             would be lost, it asks first when there's work that isn't merged. ⌘K still finds \
+             the conversation.",
+        )
         .clicked()
     {
-        ev.push(ShellEv::Discard(id));
+        ev.push(ShellEv::Delete(id));
         ui.close();
     }
 }

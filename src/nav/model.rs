@@ -529,6 +529,7 @@ mod tests {
             id: 1,
             repo: PathBuf::from("/r"),
             title: "Fix login".into(),
+            said: String::new(),
             branch: "agent/fix".into(),
             base: "main".into(),
             kind: AgentKind::Claude,

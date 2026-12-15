@@ -5,6 +5,26 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.7.8] - 2026-12-15
+
+### Changed
+- **Thai is easier to read.** Thai text now uses Noto Sans Thai Looped — the looped letters most
+  Thai is set in (like macOS's Thonburi, which Orca shows) — instead of the loopless Noto Sans
+  Thai, which looked like Latin at chat sizes. Answers get a little more room between lines.
+- **Nothing pops up under an answer any more.** "Run the n steps as parallel agents" no longer
+  appears under the latest answer (it moved the text as it came and went); it's in the chat's ⋯
+  menu. Plan mode's Approve plan & go stays.
+- **Delete chat** in a chat's right-click menu (in place of Discard chat…): a chat with nothing to
+  lose — merged, or no commits and nothing uncommitted — goes at once; one with work that isn't
+  merged still asks first. ⌘K still finds the conversation.
+- **The Dashboard's cards lead with what you said last** — what the chat is on now — instead of
+  its first message; the chat's title is in the card's hover.
+
+### Fixed
+- Code inside bold text (``**use PIN `123456`**``) showed its backticks; links in bold text
+  weren't links.
+- The items of a numbered list didn't line up ("1." is narrower than "2.").
+
 ## [0.7.7] - 2026-12-15
 
 ### Changed

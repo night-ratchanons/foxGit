@@ -674,10 +674,11 @@ fn live_map(ui: &mut egui::Ui, d: &Data<'_>, w: f32, time: f64, out: &mut Vec<Ev
                 let rg = painter.layout_no_wrap(right, FontId::monospace(11.0), c);
                 let rw = rg.size().x;
                 painter.galley(pos2(cr.right() - 12.0 - rw, cr.top() + 11.0), rg, c);
+                // what you said last: what it's on now (the title is in the hover)
                 text_left(
                     &painter,
                     pos2(cr.left() + 14.0, cr.top() + 18.0),
-                    &w.title,
+                    &w.said,
                     FontId::proportional(13.0),
                     p.text_strong,
                     cr.width() - 40.0 - rw,
@@ -781,7 +782,8 @@ fn live_map(ui: &mut egui::Ui, d: &Data<'_>, w: f32, time: f64, out: &mut Vec<Ev
                 let r = r
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(format!(
-                        "Open here · {}-click: the chat's page",
+                        "{}\nOpen here · {}-click: the chat's page",
+                        w.title,
                         crate::theme::shortcut("").trim_end_matches('+')
                     ));
                 if r.clicked() {
@@ -1031,6 +1033,7 @@ mod tests {
             id,
             repo: PathBuf::from(repo),
             title: format!("chat {id}"),
+            said: String::new(),
             branch: String::new(),
             base: "main".into(),
             kind: AgentKind::Claude,

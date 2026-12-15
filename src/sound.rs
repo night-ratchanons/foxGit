@@ -428,6 +428,7 @@ mod tests {
             id,
             repo: PathBuf::from("/r/shop"),
             title: format!("chat {id}"),
+            said: String::new(),
             branch: String::new(),
             base: "main".into(),
             kind: AgentKind::Claude,

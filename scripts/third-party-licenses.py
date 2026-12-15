@@ -58,7 +58,7 @@ for pid in sorted(seen, key=lambda i: (pkgs[i]["name"].lower(), pkgs[i]["version
 FONT_DIR = os.path.join(os.path.dirname(__file__), "..", "assets", "fonts")
 for label, repo, f in [
     ("Inter (font)", "https://github.com/rsms/inter", "OFL-Inter.txt"),
-    ("Noto Sans Thai (font)", "https://github.com/notofonts/thai", "OFL-NotoSansThai.txt"),
+    ("Noto Sans Thai Looped (font)", "https://github.com/notofonts/thai", "OFL-NotoSansThaiLooped.txt"),
     ("JetBrains Mono (font)", "https://github.com/JetBrains/JetBrainsMono", "OFL-JetBrainsMono.txt"),
 ]:
     entries.append((label, "OFL-1.1", repo))
@@ -71,7 +71,7 @@ w("FoxLayers — third-party software\n")
 w("=" * 72 + "\n\n")
 w("FoxLayers is MIT licensed (see LICENSE). It includes the open-source components below,\n")
 w("including libgit2 (GPLv2 with linking exception), the fonts bundled by egui and FoxLayers's own\n"
-  "fonts (Inter, Noto Sans Thai, JetBrains Mono).\n\n")
+  "fonts (Inter, Noto Sans Thai Looped, JetBrains Mono).\n\n")
 w(f"Components ({len(entries)}):\n\n")
 for label, lic, repo in entries:
     w(f"  {label:<48} {lic}\n")

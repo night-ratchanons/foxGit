@@ -72,6 +72,9 @@ pub struct Ws {
     pub id: u64,
     pub repo: PathBuf,
     pub title: String,
+    /// The latest message you sent it, on one line (`last_said`; the title when there's none) —
+    /// what the Dashboard's cards lead with: it says what the chat is on now.
+    pub said: String,
     pub branch: String,
     pub base: String,
     pub kind: AgentKind,
@@ -184,6 +187,7 @@ impl Task {
             id: self.id,
             repo: self.repo.clone(),
             title: self.title.clone(),
+            said: last_said(&self.log).unwrap_or_else(|| self.title.clone()),
             branch: self.branch.clone(),
             base: self.base.clone(),
             kind: self.kind,
@@ -217,6 +221,23 @@ impl Task {
             },
         }
     }
+}
+
+/// The latest message you sent a chat, on one line: picture mentions left out, a ClickUp task
+/// handed over as "CU-12 · its name". None = nothing said yet (or only pictures).
+pub fn last_said(log: &[super::Line]) -> Option<String> {
+    let line = log.iter().rev().find(|l| l.role == Role::You)?;
+    if let Some(card) = super::workbench::model::task_card(&line.text) {
+        return Some(format!("{} · {}", card.key, card.name));
+    }
+    let attachments = format!("@{}/", super::attach::DIR);
+    let words: Vec<&str> = line
+        .text
+        .split_whitespace()
+        .filter(|w| !w.starts_with(&attachments))
+        .collect();
+    let said = first_line(&words.join(" "), 200);
+    (!said.is_empty()).then_some(said)
 }
 
 /// A batch of tasks to start in one repository (Home → Tasks → ▶ One by one / ⚡ Side by side).
@@ -395,6 +416,32 @@ mod tests {
 
     fn sig() -> Signals {
         Signals::default()
+    }
+
+    #[test]
+    fn cards_lead_with_the_latest_message() {
+        use crate::agents::Line;
+        let you = |t: &str| Line::new(Role::You, t.into());
+        let agent = |t: &str| Line::new(Role::Agent, t.into());
+        assert_eq!(last_said(&[agent("hi")]), None);
+        let log = [
+            you("Write tests for the orders API"),
+            agent("Done."),
+            you("ทำไมตอนสมัคร google\nขึ้นว่ามีบัญชีอยู่แล้ว @.foxgit/attachments/shot-1.png"),
+            agent("Because …"),
+        ];
+        assert_eq!(
+            last_said(&log).as_deref(),
+            Some("ทำไมตอนสมัคร google ขึ้นว่ามีบัญชีอยู่แล้ว")
+        );
+        // only a picture: nothing to show (the card keeps its title)
+        assert_eq!(last_said(&[you("@.foxgit/attachments/a.png")]), None);
+        // a ClickUp task handed over: its key and name, not the whole brief
+        let task = "Work on ClickUp task CU-12: Fix the login page\nLink: https://app.clickup.com/t/12\nStatus: open";
+        assert_eq!(
+            last_said(&[you(task)]).as_deref(),
+            Some("CU-12 · Fix the login page")
+        );
     }
 
     #[test]

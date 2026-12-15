@@ -3,7 +3,7 @@ FoxLayers — third-party software
 
 FoxLayers is MIT licensed (see LICENSE). It includes the open-source components below,
 including libgit2 (GPLv2 with linking exception), the fonts bundled by egui and FoxLayers's own
-fonts (Inter, Noto Sans Thai, JetBrains Mono).
+fonts (Inter, Noto Sans Thai Looped, JetBrains Mono).
 
 Components (554):
 
@@ -559,7 +559,7 @@ Components (554):
   zvariant_derive 5.15.1                           MIT
   zvariant_utils 4.2.0                             MIT
   Inter (font)                                     OFL-1.1
-  Noto Sans Thai (font)                            OFL-1.1
+  Noto Sans Thai Looped (font)                     OFL-1.1
   JetBrains Mono (font)                            OFL-1.1
 
 
@@ -14514,13 +14514,13 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 Used by:
-  - Noto Sans Thai (font) (assets/fonts/OFL-NotoSansThai.txt)
+  - Noto Sans Thai Looped (font) (assets/fonts/OFL-NotoSansThaiLooped.txt)
 
 Copyright 2022 The Noto Project Authors (https://github.com/notofonts/thai)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
-https://scripts.sil.org/OFL
+https://openfontlicense.org
 
 
 -----------------------------------------------------------

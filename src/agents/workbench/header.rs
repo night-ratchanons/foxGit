@@ -635,6 +635,27 @@ fn more_menu(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, running: bool, inspec
             cx.fork = true;
             ui.close();
         }
+        // the plan in the latest answer, one chat per step (read only while the menu is open)
+        let steps = t
+            .log
+            .iter()
+            .rposition(|l| l.role == Role::Agent)
+            .map(|i| crate::agents::plan_steps(&t.log[i].text))
+            .unwrap_or_default();
+        if steps.len() >= 2
+            && ui
+                .add_enabled(
+                    !running,
+                    egui::Button::new(format!("Run the plan's {} steps as parallel agents", steps.len())),
+                )
+                .on_hover_text(
+                    "One chat per step of the latest answer, each in its own copy — compare and merge them on the board",
+                )
+                .clicked()
+        {
+            cx.fan = Some(steps);
+            ui.close();
+        }
         ui.menu_button("Review with…", |ui| {
             for k in AgentKind::all() {
                 if ui
