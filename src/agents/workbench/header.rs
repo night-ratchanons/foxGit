@@ -635,11 +635,31 @@ fn more_menu(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, running: bool, inspec
             cx.fork = true;
             ui.close();
         }
-        // the plan in the latest answer, one chat per step (read only while the menu is open)
-        let steps = t
-            .log
-            .iter()
-            .rposition(|l| l.role == Role::Agent)
+        // the latest answer: copy it, quote part of it, or run its plan's steps as parallel
+        // agents (read only while the menu is open)
+        let answer = t.log.iter().rposition(|l| l.role == Role::Agent);
+        if let Some(i) = answer {
+            if ui
+                .button("Copy the latest answer")
+                .on_hover_text(format!("As Markdown — or select text in the chat and press {}", crate::theme::shortcut("C")))
+                .clicked()
+            {
+                ctx.copy_text(t.log[i].text.clone());
+                ui.close();
+            }
+            if ui
+                .button("Quote from the latest answer…")
+                .on_hover_text(format!(
+                    "Pick part of it to put in your message — or select text in the chat and press {}",
+                    crate::theme::shortcut("L")
+                ))
+                .clicked()
+            {
+                t.x.wb.quote = Some(super::quote::Quote::answer(t.kind.name(), &t.log[i].text));
+                ui.close();
+            }
+        }
+        let steps = answer
             .map(|i| crate::agents::plan_steps(&t.log[i].text))
             .unwrap_or_default();
         if steps.len() >= 2

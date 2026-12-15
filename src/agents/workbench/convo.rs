@@ -140,50 +140,23 @@ fn line(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runni
     let p = lk.p;
     let l = &t.log[i];
     match l.role {
-        Role::You => you(ui, t, cx, lk, i, running),
+        Role::You => you(ui, t, lk, i),
         Role::Agent => {
             let text = l.text.clone();
             let terminal_only = signin::terminal_only(&text);
             let max = ui.available_width();
-            let r = ui
-                .scope(|ui| {
-                    ui.set_max_width(max);
-                    // shell blocks get ▶ Run, their output under them
-                    crate::markdown::show_hooked(
-                        ui,
-                        &text,
-                        crate::markdown::Style::CHAT,
-                        &mut |ui, code| super::coderun::hook(ui, t, lk, i, code),
-                    );
-                })
-                .response;
-            if ui.rect_contains_pointer(r.rect.expand(4.0)) {
-                let b = egui::Rect::from_min_size(
-                    pos2(r.rect.right() - 46.0, r.rect.top() - 2.0),
-                    vec2(46.0, 18.0),
+            // nothing appears over an answer on hover (it moved the text): select + ⌘C copies,
+            // ⌘L quotes the selection; the ⋯ menu copies / quotes the latest answer whole
+            ui.scope(|ui| {
+                ui.set_max_width(max);
+                // shell blocks get ▶ Run, their output under them
+                crate::markdown::show_hooked(
+                    ui,
+                    &text,
+                    crate::markdown::Style::CHAT,
+                    &mut |ui, code| super::coderun::hook(ui, t, lk, i, code),
                 );
-                if ui
-                    .put(b, egui::Button::new(RichText::new("Copy").small()))
-                    .on_hover_text("Copy the message (Markdown)")
-                    .clicked()
-                {
-                    ui.ctx().copy_text(text.clone());
-                }
-                let q = egui::Rect::from_min_size(
-                    pos2(r.rect.right() - 104.0, r.rect.top() - 2.0),
-                    vec2(54.0, 18.0),
-                );
-                if ui
-                    .put(q, egui::Button::new(RichText::new("Quote…").small()))
-                    .on_hover_text(format!(
-                        "Pick part of this answer to put in your message ({})",
-                        crate::theme::shortcut("L")
-                    ))
-                    .clicked()
-                {
-                    t.x.wb.quote = Some(super::quote::Quote::answer(t.kind.name(), &text));
-                }
-            }
+            });
             // the pictures / pages it names (`mockups/desktop.png`), there to click
             let pics = answer_pics(t, i, &text);
             if !pics.is_empty() {
@@ -411,7 +384,7 @@ fn signin_card(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize
 }
 
 /// One of your messages: a bubble on the right, with how it was sent over the text.
-fn you(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, running: bool) {
+fn you(ui: &mut egui::Ui, t: &mut Task, lk: &Look, i: usize) {
     let p = lk.p;
     let l = &t.log[i];
     let (body, queued) = model::split_queued(&l.text);
@@ -452,88 +425,67 @@ fn you(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, i: usize, runnin
         .min(max)
         .ceil();
     let mut fold = false;
-    let r = ui
-        .horizontal(|ui| {
-            ui.add_space((avail - w - 26.0).max(0.0));
-            egui::Frame::new()
-                .fill(lk.you_fill)
-                .stroke(Stroke::new(1.0, lk.you_line))
-                .corner_radius(CornerRadius {
-                    nw: 12,
-                    ne: 12,
-                    sw: 12,
-                    se: 4,
-                })
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.set_width(w);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        ui.label(RichText::new(&meta).size(10.5).color(p.faint));
-                        if let Some(c) = &card {
-                            task_card(ui, lk, c);
-                        }
-                        if card.is_none() || unfolded {
-                            ui.add(
-                                egui::Label::new(RichText::new(&shown).color(p.text_strong))
-                                    .wrap()
-                                    .selectable(true),
-                            );
-                        }
-                        if card.is_some() || long {
-                            let label = match (card.is_some(), unfolded) {
-                                (true, true) => "Hide the task's text ▴".to_string(),
-                                (true, false) => "The whole task ▾".to_string(),
-                                (false, true) => "Show less ▴".to_string(),
-                                (false, false) => format!(
-                                    "Show all · {} ▾",
-                                    model::plural(body.lines().count(), "line")
-                                ),
-                            };
-                            if ui
-                                .add(
-                                    egui::Label::new(
-                                        RichText::new(label).size(11.5).color(p.accent_hover),
-                                    )
-                                    .sense(egui::Sense::click()),
+    ui.horizontal(|ui| {
+        ui.add_space((avail - w - 26.0).max(0.0));
+        egui::Frame::new()
+            .fill(lk.you_fill)
+            .stroke(Stroke::new(1.0, lk.you_line))
+            .corner_radius(CornerRadius {
+                nw: 12,
+                ne: 12,
+                sw: 12,
+                se: 4,
+            })
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(w);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.label(RichText::new(&meta).size(10.5).color(p.faint));
+                    if let Some(c) = &card {
+                        task_card(ui, lk, c);
+                    }
+                    if card.is_none() || unfolded {
+                        ui.add(
+                            egui::Label::new(RichText::new(&shown).color(p.text_strong))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    }
+                    if card.is_some() || long {
+                        let label = match (card.is_some(), unfolded) {
+                            (true, true) => "Hide the task's text ▴".to_string(),
+                            (true, false) => "The whole task ▾".to_string(),
+                            (false, true) => "Show less ▴".to_string(),
+                            (false, false) => format!(
+                                "Show all · {} ▾",
+                                model::plural(body.lines().count(), "line")
+                            ),
+                        };
+                        if ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(label).size(11.5).color(p.accent_hover),
                                 )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                fold = true;
-                            }
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            fold = true;
                         }
-                        if images {
-                            attach::thumbs(ui, &body);
-                        }
-                    });
-                })
-                .response
-        })
-        .inner;
+                    }
+                    if images {
+                        attach::thumbs(ui, &body);
+                    }
+                });
+            });
+    });
     if fold && !t.x.wb.expanded.remove(&i) {
         t.x.wb.expanded.insert(i);
     }
-    // ↶ restore the files to before this message
-    if !running && ui.rect_contains_pointer(r.rect.expand2(vec2(190.0, 0.0))) {
-        if let Some(k) = t.x.checkpoints.iter().position(|c| c.log_len == i) {
-            let b = egui::Rect::from_min_size(
-                pos2(r.rect.left() - 176.0, r.rect.top()),
-                vec2(170.0, 20.0),
-            );
-            if !t.x.here
-                && ui
-                    .put(
-                        b,
-                        egui::Button::new(RichText::new("↶ Restore files to here").small()),
-                    )
-                    .on_hover_text("Put the agent's copy back to how it was before this message")
-                    .clicked()
-            {
-                cx.restore = Some(k);
-            }
-        }
-    }
+    // (nothing pops up beside a message on hover — it moved the text; the turn card's
+    // "checkpoint ↶" and the Info tab restore the files)
 }
 
 /// A ClickUp task in your message: its key and name, the facts line; the key opens it.

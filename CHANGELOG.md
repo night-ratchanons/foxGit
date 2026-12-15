@@ -5,6 +5,14 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.7.9] - 2026-12-15
+
+### Changed
+- **Nothing pops up over the chat on hover any more.** Copy / Quote… over an answer and ↶ Restore
+  files to here beside your messages appeared as the mouse passed and moved the text. Select text
+  and press ⌘C / ⌘L; the chat's ⋯ menu has Copy the latest answer and Quote from the latest
+  answer…; the turn card's checkpoint ↶ and the Info tab restore files.
+
 ## [0.7.8] - 2026-12-15
 
 ### Changed
