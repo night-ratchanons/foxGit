@@ -815,25 +815,10 @@ impl FoxGitApp {
         let mut push = Some(push_dialog_for(tab));
         ui.add_space(14.0);
         look::page_header(ui, &overline, title, &lead.join(" · "), |ui| {
-            // right to left: the main action first
-            if ahead > 0 {
-                if look::button(
-                    ui,
-                    "up",
-                    &format!("Push {ahead}"),
-                    Kind::Primary,
-                    false,
-                    true,
-                )
-                .on_hover_text("Push your commits")
-                .clicked()
-                {
-                    if let Some(d) = push.take() {
-                        actions.push(Action::Dialog(d));
-                    }
-                }
-            } else if behind > 0 {
-                if look::button(
+            // right to left: the main action first. Something to pull comes first — with commits
+            // of your own too (diverged), a push would be rejected until they're pulled in.
+            if behind > 0
+                && look::button(
                     ui,
                     "down",
                     &format!("Pull {behind}"),
@@ -841,12 +826,43 @@ impl FoxGitApp {
                     false,
                     true,
                 )
-                .on_hover_text("Pull from the tracked branch")
+                .on_hover_text(if ahead > 0 {
+                    "Your branch and the tracked branch both have new commits: pull theirs in \
+                     (merge or rebase), then push yours"
+                } else {
+                    "Pull from the tracked branch"
+                })
                 .clicked()
-                {
-                    actions.push(Action::Dialog(Dialog::Pull { rebase: false }));
+            {
+                actions.push(Action::Dialog(Dialog::Pull { rebase: false }));
+            }
+            if ahead > 0
+                && look::button(
+                    ui,
+                    "up",
+                    &format!("Push {ahead}"),
+                    if behind > 0 {
+                        Kind::Secondary
+                    } else {
+                        Kind::Primary
+                    },
+                    false,
+                    true,
+                )
+                .on_hover_text(if behind > 0 {
+                    "Push your commits — pull first, or the remote turns the push down"
+                } else {
+                    "Push your commits"
+                })
+                .clicked()
+            {
+                if let Some(d) = push.take() {
+                    actions.push(Action::Dialog(d));
                 }
-            } else if view == View::History
+            }
+            if ahead == 0
+                && behind == 0
+                && view == View::History
                 && changes > 0
                 && look::button(
                     ui,

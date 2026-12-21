@@ -106,6 +106,21 @@ pub struct GitHub {
     local: Option<HashMap<String, String>>,
     notes: Vec<(String, bool)>,
     created: Vec<(u64, Result<GhRepo, String>)>,
+    /// Clones started in FoxLayers, by `owner/name` (lower-case): their row shows how it goes.
+    clones: HashMap<String, Cloning>,
+}
+
+/// A clone of a GitHub repository, as its row on the Remote page shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cloning {
+    /// Queued behind another git job.
+    Waiting,
+    Running,
+    /// Failed: git's line that says why, and the end of its output (the row's hover).
+    Failed {
+        line: String,
+        detail: String,
+    },
 }
 
 impl GitHub {
@@ -128,6 +143,7 @@ impl GitHub {
             local: None,
             notes: Vec::new(),
             created: Vec::new(),
+            clones: HashMap::new(),
         };
         for login in logins {
             // The keychain may show a system prompt: never do this on the UI thread.
@@ -254,6 +270,46 @@ impl GitHub {
 
     pub fn invalidate_local(&mut self) {
         self.local = None;
+    }
+
+    /// A clone of `url` was queued (the Clone dialog's Clone).
+    pub fn clone_queued(&mut self, url: &str) {
+        if let Some(slug) = github::repo_slug(url) {
+            self.clones.insert(slug, Cloning::Waiting);
+        }
+    }
+
+    /// The clone of `url` started running.
+    pub fn clone_running(&mut self, url: &str) {
+        if let Some(slug) = github::repo_slug(url) {
+            self.clones.insert(slug, Cloning::Running);
+        }
+    }
+
+    /// The clone of `url` ended: done = the row shows Open (once the projects are read again),
+    /// failed = the row keeps git's reason until it's cloned again.
+    pub fn clone_done(&mut self, url: &str, ok: bool, text: &str) {
+        let Some(slug) = github::repo_slug(url) else {
+            return;
+        };
+        if ok {
+            self.clones.remove(&slug);
+            self.local = None;
+            return;
+        }
+        let lines: Vec<&str> = text
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| !l.trim().is_empty() && !l.contains('\r'))
+            .collect();
+        let detail = lines[lines.len().saturating_sub(12)..].join("\n");
+        self.clones.insert(
+            slug,
+            Cloning::Failed {
+                line: crate::git::failure_line(text).to_string(),
+                detail,
+            },
+        );
     }
 
     /// Where a new repository can be created: the active account first, then its
@@ -804,6 +860,7 @@ impl GitHub {
         let local = self.local.get_or_insert_with(|| local_repo_map(projects));
         let accounts = &self.accounts;
         let repos = &self.repos;
+        let clones = &self.clones;
         let active = self.active.clone();
         let mut reload: Option<String> = None;
         const ROW_H: f32 = 48.0;
@@ -848,8 +905,10 @@ impl GitHub {
                         Row::Repo(ai, ri) => {
                             let acc = &accounts[*ai];
                             if let Some(r) = repos.get(&acc.login).and_then(|s| s.list.get(*ri)) {
-                                let local_path = local.get(&r.full_name.to_lowercase()).cloned();
-                                repo_row(ui, r, local_path, &acc.login, ROW_H, &mut ev);
+                                let slug = r.full_name.to_lowercase();
+                                let local_path = local.get(&slug).cloned();
+                                let cloning = clones.get(&slug);
+                                repo_row(ui, r, local_path, cloning, &acc.login, ROW_H, &mut ev);
                             }
                         }
                         Row::Note(text) => {
@@ -1074,10 +1133,12 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn repo_row(
     ui: &mut egui::Ui,
     r: &GhRepo,
     local: Option<String>,
+    cloning: Option<&Cloning>,
     login: &str,
     h: f32,
     ev: &mut Vec<RemoteEvent>,
@@ -1102,14 +1163,28 @@ fn repo_row(
         );
     }
 
-    // Right: Clone / Open
-    let action = if local.is_some() { "Open" } else { "Clone" };
+    // Right: Clone / Open — or how the clone started here goes
+    let cloning = cloning.filter(|_| local.is_none());
+    let busy = matches!(cloning, Some(Cloning::Waiting | Cloning::Running));
+    let failed = match cloning {
+        Some(Cloning::Failed { line, detail }) => Some((line.as_str(), detail.as_str())),
+        _ => None,
+    };
+    let action = match cloning {
+        _ if local.is_some() => "Open",
+        Some(Cloning::Waiting) => "Waiting…",
+        Some(Cloning::Running) => "Cloning…",
+        Some(Cloning::Failed { .. }) => "Retry",
+        None => "Clone",
+    };
     let ag = painter.layout_no_wrap(
         action.into(),
         FontId::proportional(13.0),
         egui::Color32::PLACEHOLDER,
     );
-    let bw = ag.size().x + 24.0;
+    const SPIN: f32 = 12.0;
+    let spin_w = if busy { SPIN + 6.0 } else { 0.0 };
+    let bw = ag.size().x + spin_w + 24.0;
     let btn = Rect::from_center_size(
         pos2(rect.right() - 14.0 - bw / 2.0, rect.center().y),
         vec2(bw, 28.0),
@@ -1117,24 +1192,30 @@ fn repo_row(
     let b = ui.interact(
         btn,
         ui.scope_id().with(("gh_clone", &r.full_name)),
-        Sense::click(),
+        if busy { Sense::hover() } else { Sense::click() },
     );
     let (fill, fg) = if local.is_some() {
         (
             if b.hovered() { p.surface2 } else { p.surface1 },
             p.text_strong,
         )
+    } else if busy {
+        (p.surface1, p.subtext)
     } else if b.hovered() {
         (p.accent_hover, p.on_accent)
     } else {
         (theme::alpha(p.accent, 0.16), p.accent_hover)
     };
     painter.rect_filled(btn, 7.0, fill);
+    let text_x = btn.center().x - (ag.size().x + spin_w) / 2.0;
+    if busy {
+        egui::Spinner::new().size(SPIN).color(fg).paint_at(
+            ui,
+            Rect::from_center_size(pos2(text_x + SPIN / 2.0, btn.center().y), vec2(SPIN, SPIN)),
+        );
+    }
     painter.galley(
-        pos2(
-            btn.center().x - ag.size().x / 2.0,
-            btn.center().y - ag.size().y / 2.0,
-        ),
+        pos2(text_x + spin_w, btn.center().y - ag.size().y / 2.0),
         ag,
         fg,
     );
@@ -1149,10 +1230,16 @@ fn repo_row(
         .full_name
         .split_once('/')
         .unwrap_or(("", r.full_name.as_str()));
-    let has_desc = r
-        .description
-        .as_deref()
-        .is_some_and(|d| !d.trim().is_empty());
+    // the second line: why the clone failed, else the description
+    let second = match failed {
+        Some((line, _)) => Some((format!("Clone failed — {line}"), p.red)),
+        None => r
+            .description
+            .as_deref()
+            .filter(|d| !d.trim().is_empty())
+            .map(|d| (d.lines().next().unwrap_or("").to_string(), p.faint)),
+    };
+    let has_desc = second.is_some();
     let line1 = if has_desc {
         rect.top() + 16.0
     } else {
@@ -1188,13 +1275,13 @@ fn repo_row(
     if r.archived {
         chip("Archived", p.orange);
     }
-    if let Some(d) = r.description.as_deref().filter(|d| !d.trim().is_empty()) {
+    if let Some((text, color)) = &second {
         tp.text(
             pos2(x0, rect.top() + 34.0),
             egui::Align2::LEFT_CENTER,
-            d.lines().next().unwrap_or(""),
+            text,
             FontId::proportional(12.0),
-            p.faint,
+            *color,
         );
     }
 
@@ -1202,13 +1289,20 @@ fn repo_row(
         url: https.clone(),
         name: r.name.clone(),
     };
-    if b.on_hover_text(match &local {
-        Some(path) => format!("Open {path}"),
-        None => format!("Clone {} as {login}", r.clone_url),
-    })
-    .clicked()
-        || resp.double_clicked()
-    {
+    let tip = match (&local, cloning) {
+        (Some(path), _) => format!("Open {path}"),
+        (None, Some(Cloning::Waiting)) => "Waiting for the git job that runs now".into(),
+        (None, Some(Cloning::Running)) => format!("Cloning {} as {login}", r.clone_url),
+        (None, Some(Cloning::Failed { detail, .. })) => {
+            format!("{detail}\n\nClick to clone {} again", r.clone_url)
+        }
+        (None, None) => format!("Clone {} as {login}", r.clone_url),
+    };
+    if failed.is_some() {
+        // the whole reason is in the row's hover too
+        resp.clone().on_hover_text(tip.clone());
+    }
+    if !busy && (b.on_hover_text(tip).clicked() || resp.double_clicked()) {
         ev.push(match &local {
             Some(path) => RemoteEvent::Open(path.clone()),
             None => clone_https,

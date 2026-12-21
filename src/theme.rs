@@ -150,14 +150,24 @@ pub fn pal(ui: &egui::Ui) -> &'static Palette {
     palette(ui.visuals().dark_mode)
 }
 
+/// Links in rendered text: blue, as everywhere else (green read as a status).
+pub fn link(p: &Palette) -> Color32 {
+    if p.dark {
+        Color32::from_rgb(88, 166, 255)
+    } else {
+        Color32::from_rgb(9, 105, 218)
+    }
+}
+
 /// `c` with the given opacity — for tinted badges and highlights that work over any background.
 pub fn alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
 // ---------------------------------------------------------------------------
-// Fonts: Inter (Latin), Noto Sans Thai Looped, JetBrains Mono — variable fonts, so text can ask for any
-// weight (`RichText::variation("wght", …)` / `TextFormat::coords`) instead of faux bold.
+// Fonts: the system's SF Pro on macOS (read from the system, never bundled; like Orca and native
+// apps), else Inter (Latin); Noto Sans Thai Looped; JetBrains Mono — variable fonts, so text can
+// ask for any weight (`RichText::variation("wght", …)` / `TextFormat::coords`) instead of faux bold.
 // ---------------------------------------------------------------------------
 
 pub const MEDIUM: f32 = 500.0;
@@ -187,11 +197,170 @@ pub fn install_fonts(ctx: &egui::Context) {
         FontData::from_owned(without_chars(inter, &['⎇'])),
         vec![fam(FontFamily::Proportional, FontPriority::Highest)],
     ));
+    // macOS: SF Pro in front of Inter (Inter stays for anything it lacks)
+    if let Some(sf) = system_ui_font() {
+        ctx.add_font(FontInsert::new(
+            "SystemUI",
+            sf,
+            vec![fam(FontFamily::Proportional, FontPriority::Highest)],
+        ));
+    }
     ctx.add_font(FontInsert::new(
         "JetBrainsMono",
         FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMono.ttf")),
         vec![fam(FontFamily::Monospace, FontPriority::Highest)],
     ));
+}
+
+/// macOS's system font (SF Pro, `/System/Library/Fonts/SFNS.ttf` — a variable font), set to its
+/// text cut: optical size 17 (the file's default, 28, is the display cut, too tight at 13–14 pt;
+/// CoreText picks it by size, egui can't). None elsewhere, when it can't be read, or with
+/// `FOXGIT_FONT=inter` (to compare).
+fn system_ui_font() -> Option<egui::FontData> {
+    if !cfg!(target_os = "macos")
+        || std::env::var("FOXGIT_FONT").is_ok_and(|f| f.eq_ignore_ascii_case("inter"))
+    {
+        return None;
+    }
+    let bytes = std::fs::read("/System/Library/Fonts/SFNS.ttf").ok()?;
+    let tweak = egui::epaint::text::FontTweak {
+        coords: egui::epaint::text::VariationCoords::new([(b"opsz", 17.0)]),
+        ..Default::default()
+    };
+    // Thai always from Noto Sans Thai Looped (like Orca's Thonburi) — SF Pro has none today, and
+    // a later macOS that adds some won't change that; its "⎇" (if any) is the Alt key — egui's
+    // icon font draws the branch we mean
+    let font = without_ranges(&bytes, &[0x0E00..=0x0E7F, 0x2387..=0x2387]);
+    Some(egui::FontData::from_owned(font).tweak(tweak))
+}
+
+/// A copy of the font file `font` without the characters in `drop`: its character map is read
+/// whole and written again without them, as one format 12 table appended to the file (the
+/// table directory points at it; the old map stays, unused) — egui then takes those characters
+/// from the next font (Thai always from Noto Sans Thai Looped, whatever the system font has).
+/// The file comes back unchanged when its character map can't be read.
+pub fn without_ranges(font: &[u8], drop: &[std::ops::RangeInclusive<u32>]) -> Vec<u8> {
+    let (Some(entries), Some(rec)) = (cmap_entries(font), table_record(font, b"cmap")) else {
+        return font.to_vec();
+    };
+    // consecutive characters on consecutive glyphs share a group
+    let mut groups: Vec<(u32, u32, u32)> = Vec::new();
+    for (c, g) in entries {
+        if g == 0 || drop.iter().any(|r| r.contains(&c)) {
+            continue;
+        }
+        match groups.last_mut() {
+            Some(last) if c == last.1 + 1 && g == last.2 + (c - last.0) => last.1 = c,
+            _ => groups.push((c, c, g)),
+        }
+    }
+    let mut t: Vec<u8> = Vec::with_capacity(36 + 12 * groups.len());
+    t.extend(0u16.to_be_bytes());
+    t.extend(2u16.to_be_bytes());
+    for (platform, encoding) in [(0u16, 4u16), (3, 10)] {
+        t.extend(platform.to_be_bytes());
+        t.extend(encoding.to_be_bytes());
+        t.extend(20u32.to_be_bytes());
+    }
+    t.extend(12u16.to_be_bytes());
+    t.extend(0u16.to_be_bytes());
+    t.extend((16 + 12 * groups.len() as u32).to_be_bytes());
+    t.extend(0u32.to_be_bytes());
+    t.extend((groups.len() as u32).to_be_bytes());
+    for (a, b, g) in groups {
+        t.extend(a.to_be_bytes());
+        t.extend(b.to_be_bytes());
+        t.extend(g.to_be_bytes());
+    }
+    let mut d = font.to_vec();
+    while !d.len().is_multiple_of(4) {
+        d.push(0);
+    }
+    let at = d.len() as u32;
+    let sum = t
+        .chunks(4)
+        .map(|c| {
+            let mut w = [0u8; 4];
+            w[..c.len()].copy_from_slice(c);
+            u32::from_be_bytes(w)
+        })
+        .fold(0u32, u32::wrapping_add);
+    let len = t.len() as u32;
+    d.extend(t);
+    while !d.len().is_multiple_of(4) {
+        d.push(0);
+    }
+    d[rec + 4..rec + 8].copy_from_slice(&sum.to_be_bytes());
+    d[rec + 8..rec + 12].copy_from_slice(&at.to_be_bytes());
+    d[rec + 12..rec + 16].copy_from_slice(&len.to_be_bytes());
+    d
+}
+
+/// Where table `tag`'s record is in the table directory.
+fn table_record(font: &[u8], tag: &[u8; 4]) -> Option<usize> {
+    let n = u16::from_be_bytes(font.get(4..6)?.try_into().ok()?) as usize;
+    (0..n)
+        .map(|t| 12 + 16 * t)
+        .find(|&r| font.get(r..r + 4) == Some(&tag[..]))
+}
+
+/// Every (character, glyph) of a font's Unicode character map — its format 12 table, else its
+/// format 4 one.
+fn cmap_entries(font: &[u8]) -> Option<Vec<(u32, u32)>> {
+    let u16_at = |i: usize| -> Option<u16> {
+        Some(u16::from_be_bytes(font.get(i..i + 2)?.try_into().ok()?))
+    };
+    let u32_at = |i: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(font.get(i..i + 4)?.try_into().ok()?))
+    };
+    let rec = table_record(font, b"cmap")?;
+    let cmap = u32_at(rec + 8)? as usize;
+    let mut subs: Vec<(u16, usize)> = Vec::new();
+    for k in 0..u16_at(cmap + 2)? as usize {
+        let r = cmap + 4 + 8 * k;
+        let (platform, encoding) = (u16_at(r)?, u16_at(r + 2)?);
+        let unicode = platform == 0 || (platform == 3 && (encoding == 1 || encoding == 10));
+        let st = cmap + u32_at(r + 4)? as usize;
+        if unicode {
+            subs.push((u16_at(st)?, st));
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(&(_, st)) = subs.iter().find(|s| s.0 == 12) {
+        for g in 0..u32_at(st + 12)? as usize {
+            let r = st + 16 + 12 * g;
+            let (a, b, first) = (u32_at(r)?, u32_at(r + 4)?, u32_at(r + 8)?);
+            for c in a..=b.min(0x10FFFF) {
+                out.push((c, first + (c - a)));
+            }
+        }
+        return Some(out);
+    }
+    let &(_, st) = subs.iter().find(|s| s.0 == 4)?;
+    let segx2 = u16_at(st + 6)? as usize;
+    let (ends, starts) = (st + 14, st + 16 + segx2);
+    let (deltas, ranges) = (st + 16 + 2 * segx2, st + 16 + 3 * segx2);
+    for seg in 0..segx2 / 2 {
+        let (a, b) = (u16_at(starts + 2 * seg)?, u16_at(ends + 2 * seg)?);
+        let delta = u16_at(deltas + 2 * seg)?;
+        let ro = u16_at(ranges + 2 * seg)? as usize;
+        for c in a..=b {
+            if c == 0xFFFF {
+                break;
+            }
+            let g = if ro == 0 {
+                c.wrapping_add(delta)
+            } else {
+                let at = ranges + 2 * seg + ro + 2 * (c - a) as usize;
+                match u16_at(at)? {
+                    0 => 0,
+                    g => g.wrapping_add(delta),
+                }
+            };
+            out.push((c as u32, g as u32));
+        }
+    }
+    Some(out)
 }
 
 /// A copy of the font file `font` whose character map sends `chars` to glyph 0, so egui takes
@@ -680,6 +849,47 @@ pub const BRANCH: &str = "⎇";
 #[cfg(test)]
 mod font_tests {
     use super::without_chars;
+
+    #[test]
+    fn ranges_can_be_left_out_of_a_font() {
+        use super::{cmap_entries, without_ranges};
+        let inter: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
+        let before = cmap_entries(inter).unwrap();
+        let gid = |m: &[(u32, u32)], c: u32| m.iter().find(|e| e.0 == c).map(|e| e.1);
+        assert!(gid(&before, 'A' as u32).is_some());
+        let out = without_ranges(inter, &[0x41..=0x41, 0x42..=0x42]);
+        let after = cmap_entries(&out).unwrap();
+        assert_eq!(gid(&after, 'A' as u32), None);
+        assert_eq!(gid(&after, 'B' as u32), None);
+        assert_eq!(gid(&after, 'C' as u32), gid(&before, 'C' as u32));
+        assert_eq!(gid(&after, 'é' as u32), gid(&before, 'é' as u32));
+        let kept = |m: &[(u32, u32)]| m.iter().filter(|e| e.1 != 0).count();
+        assert_eq!(kept(&after), kept(&before) - 2);
+        // egui reads the result: Latin still from it, "A" from the next font
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::empty();
+        defs.font_data.insert(
+            "cut".into(),
+            std::sync::Arc::new(egui::FontData::from_owned(out)),
+        );
+        defs.families
+            .insert(egui::FontFamily::Proportional, vec!["cut".into()]);
+        ctx.set_fonts(defs);
+        let mut ran = ctx.run_ui(Default::default(), |ui| {
+            ui.label("Cut font: C é");
+        });
+        ran.textures_delta.clear();
+        // macOS: the system font reads the same way, and keeps its Latin
+        if let Ok(sf) = std::fs::read("/System/Library/Fonts/SFNS.ttf") {
+            let before = cmap_entries(&sf).unwrap();
+            let out = without_ranges(&sf, &[0x0E00..=0x0E7F, 0x2387..=0x2387]);
+            let after = cmap_entries(&out).unwrap();
+            assert_eq!(gid(&after, 0x0E01), None);
+            assert_eq!(gid(&after, 0x2387), None);
+            assert_eq!(gid(&after, 'A' as u32), gid(&before, 'A' as u32));
+            assert!(after.len() > 1000);
+        }
+    }
 
     /// Glyph id of `c` in the first format 4 subtable (enough for these checks).
     fn glyph(font: &[u8], c: char) -> u16 {

@@ -808,6 +808,34 @@ pub struct CmdOutput {
     pub text: String,
 }
 
+/// The line of a failed git command's output that says what went wrong: its first `fatal:`,
+/// else its first `error:` line, else the first line that isn't the echoed `$ git …` command or
+/// progress — a clone that fails starts with "Cloning into 'x'…", which reads like it's working.
+pub fn failure_line(text: &str) -> &str {
+    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let progress = |l: &str| {
+        let l = l.strip_prefix("remote: ").unwrap_or(l);
+        [
+            "Cloning into",
+            "Enumerating objects",
+            "Counting objects",
+            "Compressing objects",
+            "Total ",
+            "Receiving objects",
+            "Resolving deltas",
+            "Updating files",
+            "Filtering content",
+        ]
+        .iter()
+        .any(|p| l.starts_with(p))
+    };
+    lines()
+        .find(|l| l.starts_with("fatal:"))
+        .or_else(|| lines().find(|l| l.starts_with("error:")))
+        .or_else(|| lines().find(|l| !l.starts_with("$ ") && !progress(l)))
+        .unwrap_or("failed")
+}
+
 /// Run `git <args>` inside `dir`, optionally feeding `stdin`.
 /// Split a command line like a shell does (quotes, backslash escapes), for the Git console.
 pub fn split_args(s: &str) -> std::result::Result<Vec<String>, String> {
@@ -2146,6 +2174,48 @@ pub fn init_repo(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn failure_line_says_what_went_wrong() {
+        // what GitHub answers a clone the token can't read
+        let clone = "$ git clone --progress -- https://me@github.com/acme/shop.git shop\n\
+                     Cloning into 'shop'...\n\
+                     remote: Repository not found.\n\
+                     fatal: repository 'https://github.com/acme/shop.git/' not found";
+        assert_eq!(
+            failure_line(clone),
+            "fatal: repository 'https://github.com/acme/shop.git/' not found"
+        );
+        let push = "To github.com:acme/shop.git\n ! [rejected]        main -> main (fetch first)\n\
+                    error: failed to push some refs to 'github.com:acme/shop.git'";
+        assert_eq!(
+            failure_line(push),
+            "error: failed to push some refs to 'github.com:acme/shop.git'"
+        );
+        // no fatal / error line: the first that isn't the command or progress
+        let hook = "$ git commit -m x\nCloning into 'x'...\n\nlint: 2 problems\nmore";
+        assert_eq!(failure_line(hook), "lint: 2 problems");
+        assert_eq!(failure_line(""), "failed");
+        // a real failed clone
+        let t = tempfile::tempdir().unwrap();
+        let args: Vec<String> = [
+            "clone",
+            "--progress",
+            "--",
+            "/nonexistent/foxlayers-repo",
+            "x",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let out = run_git(t.path(), &args, None);
+        assert!(!out.ok);
+        assert!(
+            failure_line(&out.text).starts_with("fatal:"),
+            "{}",
+            out.text
+        );
+    }
 
     fn git(dir: &Path, args: &[&str]) {
         let a: Vec<String> = args.iter().map(|s| s.to_string()).collect();

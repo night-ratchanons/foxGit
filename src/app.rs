@@ -443,6 +443,8 @@ struct JobDone {
     ok: bool,
     text: String,
     open_after: Option<PathBuf>,
+    /// The URL of a clone job (its row on the Remote page shows how it went).
+    clone_url: Option<String>,
     after: Option<AfterJob>,
 }
 
@@ -1764,16 +1766,11 @@ impl FoxGitApp {
             if !done.ok && looks_like_auth_failure(&done.text) {
                 self.cred_cache.clear();
             }
-            if done.title.starts_with("Clone")
-                || done.title.starts_with("Push")
-                || done.title == "Pull"
-            {
-                let first = done
-                    .text
-                    .lines()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("");
+            if let Some(url) = &done.clone_url {
+                self.github.clone_done(url, done.ok, &done.text);
+            }
+            if done.clone_url.is_some() || done.title.starts_with("Push") || done.title == "Pull" {
+                let first = crate::git::failure_line(&done.text);
                 os_notify(
                     ctx,
                     &self.notify_prefs,
@@ -1786,13 +1783,7 @@ impl FoxGitApp {
             if done.ok {
                 self.notify(format!("{} ✔", done.title), true);
             } else {
-                let first = done
-                    .text
-                    .lines()
-                    .filter(|l| !l.starts_with("$ "))
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("failed")
-                    .to_string();
+                let first = crate::git::failure_line(&done.text);
                 self.notify(format!("{} failed: {first}", done.title), false);
             }
             if let Some(path) = done.open_after {
@@ -1857,12 +1848,19 @@ impl FoxGitApp {
         // Start next job
         if self.running.is_none() {
             if let Some(job) = self.queue.pop_front() {
-                let (title, open_after) = match &job.kind {
-                    JobKind::Op(op) => (op.title(), None),
+                let (title, open_after, clone_url) = match &job.kind {
+                    JobKind::Op(op) => (op.title(), None, None),
                     JobKind::Clone {
                         url, parent, name, ..
-                    } => (format!("Clone {url}"), Some(parent.join(name))),
+                    } => (
+                        format!("Clone {name}"),
+                        Some(parent.join(name)),
+                        Some(url.clone()),
+                    ),
                 };
+                if let Some(url) = &clone_url {
+                    self.github.clone_running(url);
+                }
                 self.running = Some(title.clone());
                 self.running_tab = job.tab_id;
                 let tx = self.job_tx.clone();
@@ -1883,6 +1881,7 @@ impl FoxGitApp {
                         ok: out.ok,
                         text: out.text,
                         open_after,
+                        clone_url,
                         after: job.after,
                     });
                     ctx.request_repaint();
@@ -4470,6 +4469,7 @@ impl FoxGitApp {
             }
         }
         if let Some((url, parent, name)) = clone {
+            self.github.clone_queued(&url);
             self.clone_parent = parent.display().to_string();
             let opts = self.clone_form.take().map(|f| f.opts).unwrap_or_default();
             self.enqueue(

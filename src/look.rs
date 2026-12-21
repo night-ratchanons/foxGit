@@ -28,8 +28,14 @@ pub fn page_header<R>(
 ) -> R {
     let p = pal(ui);
     let mut out = None;
+    // the actions' width from the last frame: the title and lead wrap before them instead of
+    // running under the buttons
+    let id = ui.scope_id().with(("page_header_actions", title));
+    let actions_w: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
     ui.horizontal(|ui| {
+        let text_w = (ui.available_width() - actions_w - 24.0).max(160.0);
         ui.vertical(|ui| {
+            ui.set_max_width(text_w);
             ui.spacing_mut().item_spacing.y = 0.0;
             if !overline.is_empty() {
                 ui.label(overline_job(overline, p.faint));
@@ -43,13 +49,17 @@ pub fn page_header<R>(
                 ui.label(egui::RichText::new(lead).size(13.5).color(p.subtext));
             }
         });
-        out = Some(
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                actions(ui)
-            })
-            .inner,
-        );
+        let r = ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let inner = actions(ui);
+            (inner, ui.min_rect().width())
+        });
+        let (inner, w) = r.inner;
+        if (w - actions_w).abs() > 0.5 {
+            ui.ctx().data_mut(|d| d.insert_temp(id, w));
+            ui.ctx().request_discard("page header actions resized");
+        }
+        out = Some(inner);
     });
     out.expect("drawn")
 }

@@ -5,6 +5,26 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.7.10] - 2026-12-21
+
+### Changed
+- **Text like Orca.** On macOS the app now uses the system font, SF Pro (at its text size cut),
+  in place of Inter — narrower, lighter and easier to read, like Orca and native Mac apps; Thai
+  stays in the looped Noto Sans Thai Looped. In answers, headings are barely bigger than the
+  text (no lines under them), bold is semibold, lines are a touch closer (1.5), links are blue,
+  and your messages sit in a neutral grey bubble instead of a blue one.
+
+### Fixed
+- **Pull is there when your branch and its remote have both moved on.** Changes / History only
+  offered Push 2 when a branch was 2 ahead and 2 behind (a push the remote turns down); now
+  **Pull 2** is the main button, with Push 2 beside it. The page's title and lead wrap before its
+  buttons instead of running under them on narrow windows.
+- **Clone from Projects → Remote shows what it's doing.** After Clone, the repository's row says
+  Waiting… / Cloning… with a spinner instead of looking untouched (the only sign was a small line
+  in the status bar), and a clone that fails keeps git's reason on the row in red with **Retry**.
+  Failed git jobs now say why in their notification — the `fatal:` / `error:` line — instead of
+  their first line ("Cloning into 'x'…", which read like it was still working).
+
 ## [0.7.9] - 2026-12-15
 
 ### Changed

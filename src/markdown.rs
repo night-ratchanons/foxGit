@@ -333,6 +333,10 @@ pub struct Style {
     /// Prose wraps at most this wide (from the text's left edge; 0 = the whole width) — long
     /// lines are hard to follow. Code blocks, tables and diagrams still take the whole width.
     pub measure: f32,
+    /// Heading sizes (`#`, `##`, `###`, deeper) as multiples of `body`.
+    pub headings: [f32; 4],
+    /// A line under `#` / `##` headings.
+    pub rules: bool,
 }
 
 impl Style {
@@ -342,15 +346,20 @@ impl Style {
         gap: 6.0,
         line: 1.35,
         measure: 0.0,
+        headings: [1.45, 1.28, 1.13, 1.03],
+        rules: true,
     };
     /// An agent's answer in a chat: a little bigger and airier, for reading at length (≈ 48 em
     /// a line, like the usual chat apps).
+    /// Like Orca: headings barely bigger than the text, no lines under them, 1.5 line height
+    /// (Thai stacks marks above and below its letters — a little more than Latin needs).
     pub const CHAT: Style = Style {
         body: 14.0,
         gap: 10.0,
-        // Thai stacks marks above and below its letters: a little more room between lines
-        line: 1.6,
+        line: 1.5,
         measure: 680.0,
+        headings: [1.2, 1.1, 1.0, 1.0],
+        rules: false,
     };
 }
 
@@ -537,11 +546,12 @@ fn styled(
     for span in spans {
         match span {
             Span::Text(t) => out.push((t, base.clone(), None)),
+            // semibold, like GitHub / Orca (700 looked heavy next to the text)
             Span::Bold(t) => inner(
                 t,
                 TextFormat {
                     color: p.text_strong,
-                    coords: weight(theme::BOLD),
+                    coords: weight(theme::SEMIBOLD),
                     ..base.clone()
                 },
                 out,
@@ -583,8 +593,8 @@ fn styled(
             Span::Link(t, url) => out.push((
                 t,
                 TextFormat {
-                    color: p.accent_hover,
-                    underline: Stroke::new(1.0, theme::alpha(p.accent_hover, 0.5)),
+                    color: theme::link(p),
+                    underline: Stroke::new(1.0, theme::alpha(theme::link(p), 0.5)),
                     ..base.clone()
                 },
                 Some(url),
@@ -892,12 +902,7 @@ pub fn show_hooked(
         for (k, b) in blocks.iter().enumerate() {
             match b {
                 Block::Heading(level, t) => {
-                    let size = match level {
-                        1 => body * 1.45,
-                        2 => body * 1.28,
-                        3 => body * 1.13,
-                        _ => body * 1.03,
-                    };
+                    let size = body * st.headings[(*level).clamp(1, 4) - 1];
                     // a heading starts a new part: more room above than below
                     if k > 0 {
                         ui.add_space(st.gap * 0.6);
@@ -915,7 +920,7 @@ pub fn show_hooked(
                     let g = ui.painter().layout_job(job);
                     let (_, resp) = ui.allocate_exact_size(g.size(), text_sense());
                     text_at(ui, &resp, g, p.text_strong, &links);
-                    if *level <= 2 {
+                    if st.rules && *level <= 2 {
                         let w = ui.available_width();
                         let (r, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
                         ui.painter().rect_filled(r, 0.0, p.border);
