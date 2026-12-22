@@ -64,6 +64,9 @@ const NARROW: f32 = 760.0;
 /// Workbench state of one chat (not saved).
 #[derive(Default)]
 pub struct ChatState {
+    /// Files it had changed when last drawn (None = not drawn yet): going from none to some
+    /// opens the inspector once — it starts closed, the chat gets the room.
+    pub seen_changes: Option<usize>,
     /// Activity rows shown expanded (by their first log line).
     pub expanded: HashSet<usize>,
     /// When the latest tool call came in (the live line's clock).
@@ -143,7 +146,8 @@ struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            open: true,
+            // closed: the conversation gets the room; it opens when the agent changes files
+            open: false,
             tab: Tab::Changes,
             term_open: true,
             suggest: true,
@@ -163,7 +167,8 @@ pub(super) fn set_suggest(ctx: &egui::Context, on: bool) {
 }
 
 fn prefs_id() -> egui::Id {
-    egui::Id::unique("agent_workbench_prefs")
+    // v2: the inspector starts closed (older saves had it open)
+    egui::Id::unique("agent_workbench_prefs_v2")
 }
 
 fn prefs(ctx: &egui::Context) -> Prefs {
@@ -411,6 +416,13 @@ fn draw(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx) {
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
     let mut pr = prefs(&ctx);
+    // the agent changed its first files while you watch: the inspector opens on them
+    let changed = t.review.count().unwrap_or(t.changes.0);
+    if t.x.wb.seen_changes == Some(0) && changed > 0 && !pr.open && !cx.peek {
+        pr.open = true;
+        pr.tab = Tab::Changes;
+    }
+    t.x.wb.seen_changes = Some(changed);
 
     // something asked for a tab (Home → View diff, Run tests, a demo): the inspector shows it
     let main_terminal_default = if t.mode == StartMode::Terminal {
@@ -1567,8 +1579,18 @@ mod tests {
         assert_eq!(t.queue.len(), 1, "queued behind the running turn");
         assert!(t.input.is_empty());
         assert!(t.log.last().unwrap().text.contains("(queued"));
-        // ⌘B hides the inspector, ⌘⌥5 shows it on Steps
-        assert!(prefs(&ctx).open);
+        // the inspector starts closed; ⌘B shows it, ⌘B hides it, ⌘⌥5 shows it on Steps
+        assert!(
+            !prefs(&ctx).open,
+            "closed until asked for (or files change)"
+        );
+        frame(
+            &ctx,
+            &mut a,
+            id,
+            vec![key(egui::Key::B, egui::Modifiers::COMMAND)],
+        );
+        assert!(prefs(&ctx).open, "⌘B shows it");
         frame(
             &ctx,
             &mut a,

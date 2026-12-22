@@ -39,8 +39,16 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, insp
                 Primary::SignIn => button_width(ui, "Sign in…", Btn::Primary),
                 Primary::None => 0.0,
             } + 8.0;
+            // the inspector is closed: its button says what's in it
+            let changed = t.review.count().unwrap_or(t.changes.0);
+            let show_label = match changed {
+                0 => "⇤".to_string(),
+                1 => "1 file changed ⇤".to_string(),
+                n => format!("{n} files changed ⇤"),
+            };
+            let show_btn = if changed > 0 { Btn::Plain } else { Btn::Icon };
             if !inspector {
-                right_w += button_width(ui, "⇤", Btn::Icon) + 6.0;
+                right_w += button_width(ui, &show_label, show_btn) + 6.0;
             }
             let terminal_main = t.pane == Pane::Terminal;
             ui.horizontal_top(|ui| {
@@ -59,14 +67,18 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut Task, cx: &mut Cx, lk: &Look, insp
                     more_menu(ui, t, cx, running, inspector);
                     primary(ui, t, cx, lk, prim);
                     if !inspector
-                        && button(ui, "⇤", Btn::Icon, true)
+                        && button(ui, &show_label, show_btn, true)
                             .on_hover_text(format!(
-                                "Show the inspector — Changes, Files, Steps, Info ({})",
+                                "Show the inspector — Changes, Files, Preview, PR & CI, Steps, Info ({})",
                                 theme::shortcut("B")
                             ))
                             .clicked()
                     {
-                        cx.toggle_inspector = true;
+                        if changed > 0 {
+                            cx.show(super::Tab::Changes);
+                        } else {
+                            cx.toggle_inspector = true;
+                        }
                     }
                 });
             });

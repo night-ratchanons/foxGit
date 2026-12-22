@@ -277,6 +277,22 @@ pub fn banner(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                     if cont.on_disabled_hover_text("Resolve every conflicted file first").clicked() {
                         actions.push(Action::Run(Op::Continue(seq)));
                     }
+                    if conflicts > 0
+                        && ui
+                            .button("✨ Let an agent resolve them")
+                            .on_hover_text("A chat right in this folder resolves the conflicts — you look at the result and Continue")
+                            .clicked()
+                    {
+                        let files: Vec<String> = tab
+                            .conflicted()
+                            .iter()
+                            .map(|f| format!("- {f}"))
+                            .collect();
+                        actions.push(Action::AskHere(format!(
+                            "A {what} stopped on conflicts in these files:\n{}\n\nResolve each conflict: keep both sides' intent, remove every conflict marker, make sure it builds and the tests pass, and `git add` the files. Don't continue or abort the {what} — tell me when it's ready and I'll continue it.",
+                            files.join("\n")
+                        )));
+                    }
                     if ui.button(format!("Abort {what}")).clicked() {
                         actions.push(Action::Dialog(Dialog::Confirm {
                             title: format!("Abort {what}"),

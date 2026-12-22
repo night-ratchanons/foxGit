@@ -108,43 +108,52 @@ impl FoxGitApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.base))
             .show(ui, |ui| {
+                let full_h = ui.available_height();
                 egui::ScrollArea::vertical()
                     .id_salt("new_chat_page")
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         let avail = ui.available_width();
-                        let w = (avail - 48.0).clamp(320.0, 860.0);
+                        let w = (avail - 48.0).clamp(320.0, 760.0);
                         let pad = ((avail - w) / 2.0).max(0.0).floor();
                         ui.horizontal_top(|ui| {
                             ui.add_space(pad);
                             ui.vertical(|ui| {
                                 ui.set_width(w);
-                                ui.add_space(44.0);
-                                let lead = if here {
-                                    format!("Right in {name}'s folder, on {here_branch} — or untick Current branch for a copy on a new branch.")
-                                } else {
-                                    format!("In its own copy of {name}, on a new branch — or tick Current branch to work on {here_branch}.")
-                                };
-                                look::page_header(
+                                // like an empty chat: the question a little above the middle
+                                ui.add_space((full_h * 0.24).clamp(40.0, 220.0));
+                                ui.vertical_centered(|ui| {
+                                    ui.label(theme::weighted_job(
+                                        "What should we work on?",
+                                        26.0,
+                                        theme::SEMIBOLD,
+                                        p.text_strong,
+                                    ));
+                                    ui.add_space(4.0);
+                                    let sub = if here {
+                                        format!("{name} · right here on {here_branch}")
+                                    } else {
+                                        format!("{name} · its own copy, on a new branch")
+                                    };
+                                    ui.label(RichText::new(sub).size(13.0).color(p.faint));
+                                });
+                                ui.add_space(18.0);
+                                let o = composer.chat_ui(
                                     ui,
-                                    &format!("New chat · {name}"),
-                                    "What should we work on?",
-                                    &lead,
-                                    |ui| {
-                                        if look::button(ui, "sliders", "More options…", Kind::Secondary, true, true)
-                                            .on_hover_text("The full New chat dialog: profiles, several agents at once, terminal setup …")
-                                            .clicked()
-                                        {
-                                            more = true;
-                                        }
+                                    &d,
+                                    &mut out,
+                                    crate::home::BoxOpts {
+                                        project: false,
+                                        tasks: true,
+                                        more: true,
+                                        ideas: true,
                                     },
                                 );
-                                ui.add_space(14.0);
-                                // the box (its idea chips under Start)
-                                look::card(ui, |ui| composer.ui(ui, &d, &mut out));
+                                more |= o.more;
+                                tasks |= o.tasks;
                                 // what's going on
                                 if !suggestions.is_empty() {
-                                    ui.add_space(26.0);
+                                    ui.add_space(28.0);
                                     look::section_label(ui, "Start from what's going on");
                                     ui.add_space(8.0);
                                     for s in &suggestions {
@@ -154,23 +163,6 @@ impl FoxGitApp {
                                         ui.add_space(6.0);
                                     }
                                 }
-                                // tasks
-                                ui.add_space(22.0);
-                                look::section_label(ui, &format!("Tasks for {name}"));
-                                ui.add_space(8.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    if look::button(ui, "tasks", "Pick from Tasks", Kind::Secondary, true, true)
-                                        .on_hover_text("ClickUp · GitHub · Linear — tick them and start, or add them to a chat")
-                                        .clicked()
-                                    {
-                                        tasks = true;
-                                    }
-                                    ui.label(
-                                        RichText::new("or type # in a chat's message box to hand it a task")
-                                            .size(12.5)
-                                            .color(p.faint),
-                                    );
-                                });
                                 ui.add_space(40.0);
                             });
                         });

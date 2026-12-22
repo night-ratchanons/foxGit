@@ -8,7 +8,7 @@ use super::{HomeData, HomeEvent, Pickable, Start};
 use crate::agents::attach;
 use crate::agents::overview::model_label;
 use crate::agents::{AgentKind, StartMode};
-use crate::look::{self, Kind, Lead};
+use crate::look;
 use crate::theme::{self, pal};
 use eframe::egui;
 use egui::{pos2, vec2, Id, RichText, Sense, Stroke};
@@ -31,12 +31,7 @@ pub struct Composer {
     pub mode: Option<StartMode>,
     pub plan: bool,
     focus: bool,
-    /// Width of the pickers row last frame (decides whether Open empty chat fits next to it).
-    controls_w: f32,
 }
-
-/// Width of "Open empty chat" and the gap before it.
-const EMPTY_W: f32 = 150.0;
 
 impl Composer {
     /// Put the keyboard in the box (the New chat page just opened).
@@ -97,282 +92,9 @@ impl Composer {
         self.pick_model(kind, d.last_models)
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, d: &HomeData<'_>, out: &mut Vec<HomeEvent>) {
+    fn project_menu(&mut self, ui: &mut egui::Ui, d: &HomeData<'_>, cur: Option<&Pickable>) {
         let p = pal(ui);
-        let repo = self.chosen(&d.pickable).cloned();
-        let kind = self.agent(d);
-        let mode = self.mode.unwrap_or(d.last_mode);
-        let base = match (&self.base, &repo, &d.branches) {
-            (Some((r, b)), Some(cur), _) if *r == cur.path => b.clone(),
-            (_, _, Some((_, head))) if !head.is_empty() => head.clone(),
-            _ => "HEAD".to_string(),
-        };
-        let here = repo.as_ref().is_some_and(|r| self.here_for(&r.path));
-        let head = d
-            .branches
-            .as_ref()
-            .map(|(_, h)| h.clone())
-            .filter(|h| !h.is_empty());
-        let mut submit = false;
-        let mut empty = false;
-        ui.spacing_mut().item_spacing = vec2(7.0, 8.0);
-        // the text box
-        let edge = look::mix(p.border_strong, p.accent, 0.18);
-        let r = ui.add(
-            egui::TextEdit::multiline(&mut self.text)
-                .id(Id::unique("home_composer_text"))
-                .hint_text(if here {
-                    format!(
-                        "Describe the work — it runs right in your folder, on {}… (paste a screenshot with {})",
-                        head.as_deref().unwrap_or("the current commit"),
-                        theme::shortcut("V")
-                    )
-                } else {
-                    format!(
-                        "Describe the work — it runs in its own copy of the project, on a new branch… (paste a screenshot with {})",
-                        theme::shortcut("V")
-                    )
-                })
-                .frame(
-                    egui::Frame::new()
-                        .fill(p.input)
-                        .stroke(Stroke::new(1.0, edge))
-                        .corner_radius(11)
-                        .inner_margin(egui::Margin::symmetric(14, 12)),
-                )
-                .font(egui::FontId::proportional(14.0))
-                .desired_rows(2)
-                .desired_width(f32::INFINITY),
-        );
-        if r.has_focus() {
-            ui.painter().rect_stroke(
-                r.rect,
-                11.0,
-                Stroke::new(1.5, p.accent),
-                egui::StrokeKind::Inside,
-            );
-            ui.painter().rect_stroke(
-                r.rect.expand(3.0),
-                14.0,
-                Stroke::new(3.0, theme::alpha(p.accent, 0.12)),
-                egui::StrokeKind::Inside,
-            );
-        }
-        if self.focus {
-            r.request_focus();
-            self.focus = false;
-        }
-        if r.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
-            submit = true;
-        }
-        // images: ⌘V / drop / the camera button (copied into the new copy when it starts)
-        let ctx = ui.ctx().clone();
-        let shot = Id::unique("home_composer_shot");
-        let take = r.has_focus() || ui.memory(|m| m.focused().is_none());
-        let mut err = None;
-        if take {
-            err = attach::take_images(&ctx, &mut self.text);
-        }
-        if let Some(e) = attach::poll_shot(&ctx, shot, &mut self.text) {
-            err = Some(e);
-        }
-        let hovering = take && attach::hovering_images(&ctx);
-        if !attach::mentions(&self.text).is_empty() || hovering {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                attach::image_chips(ui, &mut self.text, None);
-                if hovering {
-                    ui.label(
-                        RichText::new("Drop to attach the image(s)")
-                            .size(12.5)
-                            .strong()
-                            .color(p.accent),
-                    );
-                }
-            });
-        }
-        if let Some(e) = err {
-            ui.label(RichText::new(e).size(12.5).color(p.red));
-        }
-        ui.add_space(4.0);
-        // the pickers, then Open empty chat at the right when it fits
-        let ready = repo.is_some() && kind.is_some();
-        let one_row = ui.available_width() >= self.controls_w + EMPTY_W;
-        if one_row {
-            ui.horizontal(|ui| {
-                self.controls(ui, d, repo.as_ref(), &base, kind, mode, shot);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    empty |= empty_button(ui, ready);
-                });
-            });
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                self.controls(ui, d, repo.as_ref(), &base, kind, mode, shot);
-            });
-        }
-        // another chat works right in this folder now: both would edit the same files
-        if let Some((_, title)) = repo
-            .as_ref()
-            .filter(|_| here)
-            .and_then(|r| d.here_busy.iter().find(|(p, _)| *p == r.path))
         {
-            ui.label(
-                RichText::new(format!(
-                    "⚠ “{}” is working right in this folder now — both would edit the same files. Untick Current branch to give this chat its own copy.",
-                    crate::agents::first_line(title, 50)
-                ))
-                .size(12.5)
-                .color(p.orange),
-            );
-        }
-        // the agent can't work until it's signed in: say so before it starts
-        if let Some(k) = kind.filter(|k| d.signed_out.contains(k)) {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "⚠ {} isn't signed in on this computer — it can't work until it is.",
-                        k.name()
-                    ))
-                    .size(12.5)
-                    .color(p.orange),
-                );
-                if look::link(ui, "Sign in…")
-                    .on_hover_text(format!("{}'s own sign-in, in a window", k.name()))
-                    .clicked()
-                {
-                    out.push(HomeEvent::AgentSignIn(k));
-                }
-            });
-        }
-        // Start, then idea chips
-        ui.horizontal_wrapped(|ui| {
-            let has_text = !self.text.trim().is_empty();
-            let can = ready && (has_text || mode == StartMode::Terminal);
-            let label = format!("Start  {}", theme::shortcut("↩"));
-            let r = look::button(ui, "play", &label, Kind::Primary, true, can);
-            if !can {
-                r.on_hover_text(if repo.is_none() {
-                    "Open a project first"
-                } else if kind.is_none() {
-                    "Install an agent CLI first (Claude Code, Codex …)"
-                } else {
-                    "Type what the agent should do"
-                });
-            } else if r.clicked() {
-                submit = true;
-            }
-            if !one_row {
-                empty |= empty_button(ui, ready);
-            }
-            ui.add_space(6.0);
-            ui.label(RichText::new("or try").size(12.0).color(p.faint));
-            for (k, (label, text)) in super::ideas(d).into_iter().enumerate() {
-                if idea_chip(ui, Id::unique(("home_idea", k)), &label)
-                    .on_hover_text(&text)
-                    .clicked()
-                {
-                    self.fill(&text);
-                }
-            }
-        });
-        let (Some(repo), Some(kind)) = (repo, kind) else {
-            return;
-        };
-        let has_text = !self.text.trim().is_empty();
-        if (submit && (has_text || mode == StartMode::Terminal)) || empty {
-            out.push(HomeEvent::Start(Start {
-                here: self.here_for(&repo.path),
-                repo: repo.path.clone(),
-                base,
-                prompt: if empty {
-                    String::new()
-                } else {
-                    self.text.trim().to_string()
-                },
-                kind,
-                model: self.model(kind, d),
-                mode: if empty { StartMode::Chat } else { mode },
-                plan: self.plan && !empty,
-            }));
-            if !empty {
-                self.text.clear();
-            }
-        }
-    }
-
-    /// Project · base branch · agent + model · Chat | Terminal · Plan first · screenshot.
-    #[allow(clippy::too_many_arguments)]
-    fn controls(
-        &mut self,
-        ui: &mut egui::Ui,
-        d: &HomeData<'_>,
-        repo: Option<&Pickable>,
-        base: &str,
-        kind: Option<AgentKind>,
-        mode: StartMode,
-        shot: Id,
-    ) {
-        let gap = ui.spacing().item_spacing.x;
-        let mut w = 0.0;
-        w += self.project_pick(ui, d, repo).rect.width() + gap;
-        if let Some(repo) = repo {
-            w += self.here_check(ui, d, repo).rect.width() + gap;
-            if !self.here_for(&repo.path) {
-                w += self.base_pick(ui, d, repo, base).rect.width() + gap;
-            }
-        }
-        w += self.agent_pick(ui, d, kind).rect.width() + gap;
-        let mut idx = usize::from(mode == StartMode::Terminal);
-        let before = ui.cursor().left();
-        if look::seg(ui, Id::unique("home_mode"), &["Chat", "Terminal"], &mut idx) {
-            self.mode = Some(if idx == 1 {
-                StartMode::Terminal
-            } else {
-                StartMode::Chat
-            });
-        }
-        w += (ui.cursor().left() - before).max(120.0);
-        let r = look::check(ui, Id::unique("home_plan"), self.plan, "Plan first")
-            .on_hover_text("It proposes a plan and waits before changing anything");
-        if r.clicked() {
-            self.plan = !self.plan;
-        }
-        w += r.rect.width() + gap;
-        if cfg!(target_os = "macos") {
-            let busy = attach::shot_busy(ui.ctx(), shot);
-            let r = look::button(ui, "camera", "", Kind::Secondary, true, !busy).on_hover_text(
-                if busy {
-                    "Select an area of the screen…"
-                } else {
-                    "Take a screenshot of an area of the screen and attach it (⌘V pastes an image too, or drop image files here)"
-                },
-            );
-            if r.clicked() {
-                attach::start_shot(ui.ctx(), shot);
-            }
-            w += r.rect.width() + gap;
-        }
-        self.controls_w = w;
-    }
-
-    fn project_pick(
-        &mut self,
-        ui: &mut egui::Ui,
-        d: &HomeData<'_>,
-        cur: Option<&Pickable>,
-    ) -> egui::Response {
-        let p = pal(ui);
-        let id = Id::unique("home_pick_project");
-        let r = match cur {
-            Some(c) => {
-                let initials = crate::nav::model::initials(&c.name);
-                let color = crate::nav::model::square_color(c.color);
-                look::picker(ui, id, Lead::Square(&initials, color), &c.name)
-            }
-            None => look::picker(ui, id, Lead::Icon("folder"), "no project"),
-        }
-        .on_hover_text("The project the new workspace is made from");
-        egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(220.0);
             if d.pickable.is_empty() {
                 ui.label(RichText::new("No projects yet — open a folder first.").color(p.faint));
@@ -397,109 +119,12 @@ impl Composer {
                     ui.close();
                 }
             }
-        });
-        r
-    }
-
-    /// ☑ Current branch · main — the agent works right in the project's folder (the default);
-    /// unticked, the chat gets its own copy on a new branch (the base picker follows).
-    fn here_check(
-        &mut self,
-        ui: &mut egui::Ui,
-        d: &HomeData<'_>,
-        repo: &Pickable,
-    ) -> egui::Response {
-        let here = self.here_for(&repo.path);
-        let head = d
-            .branches
-            .as_ref()
-            .map(|(_, h)| h.clone())
-            .filter(|h| !h.is_empty());
-        let label = match (&head, here) {
-            (Some(h), true) => format!("Current branch · {h}"),
-            (None, true) => "Current commit".to_string(),
-            _ => "Current branch".to_string(),
-        };
-        let r = look::check(ui, Id::unique("home_here"), here, &label).on_hover_text(if here {
-            "Ticked: the agent works right in the project's folder, on its current branch — no copy, no new branch (commit from Git → Changes). Untick to give the chat its own copy on a new branch."
-        } else {
-            "Unticked: the chat gets its own copy of the project on a new branch — your folder isn't touched; review and merge when it's done. Tick to work right on the current branch."
-        });
-        if r.clicked() {
-            self.copy = if here { Some(repo.path.clone()) } else { None };
         }
-        r
     }
 
-    /// "new branch from main ▾": the branch the chat's own copy starts from.
-    fn base_pick(
-        &mut self,
-        ui: &mut egui::Ui,
-        d: &HomeData<'_>,
-        repo: &Pickable,
-        base: &str,
-    ) -> egui::Response {
+    fn agent_menu(&mut self, ui: &mut egui::Ui, d: &HomeData<'_>, kind: Option<AgentKind>) {
         let p = pal(ui);
-        let r = look::picker(
-            ui,
-            Id::unique("home_pick_base"),
-            Lead::Icon("branch"),
-            &format!("new branch from {base}"),
-        )
-        .on_hover_text("The chat's own copy starts on a new branch from this one");
-        egui::Popup::menu(&r).show(|ui| {
-            ui.set_min_width(240.0);
-            ui.label(RichText::new("A new branch from:").small().color(p.faint));
-            match &d.branches {
-                None => {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(12.0));
-                        ui.label(RichText::new("Reading branches…").color(p.faint));
-                    });
-                }
-                Some((list, head)) => {
-                    egui::ScrollArea::vertical()
-                        .max_height(300.0)
-                        .show(ui, |ui| {
-                            for b in list {
-                                let label = if b == head {
-                                    format!("{b}   (current)")
-                                } else {
-                                    b.clone()
-                                };
-                                if ui.selectable_label(b == base, label).clicked() {
-                                    self.base = Some((repo.path.clone(), b.clone()));
-                                    ui.close();
-                                }
-                            }
-                        });
-                }
-            }
-        });
-        r
-    }
-
-    fn agent_pick(
-        &mut self,
-        ui: &mut egui::Ui,
-        d: &HomeData<'_>,
-        kind: Option<AgentKind>,
-    ) -> egui::Response {
-        let p = pal(ui);
-        let text = match kind {
-            Some(k) => {
-                let m = model_label(k, &self.model(k, d));
-                if m.is_empty() {
-                    k.name().to_string()
-                } else {
-                    format!("{} · {m}", k.name())
-                }
-            }
-            None => "No agent installed".into(),
-        };
-        let r = look::picker(ui, Id::unique("home_pick_agent"), Lead::Icon("bot"), &text)
-            .on_hover_text("Agent and model");
-        egui::Popup::menu(&r).show(|ui| {
+        {
             ui.set_min_width(240.0);
             ui.label(RichText::new("AGENT").small().color(p.faint));
             for (k, ok) in &d.installed {
@@ -542,20 +167,482 @@ impl Composer {
             {
                 self.model = Some((k, typed));
             }
-        });
-        r
+        }
     }
 }
 
-/// Open empty chat. Returns true when clicked.
-fn empty_button(ui: &mut egui::Ui, ready: bool) -> bool {
-    let r = look::button(ui, "", "Open empty chat", Kind::Secondary, true, ready);
-    if ready {
-        r.on_hover_text("A new workspace with nothing sent yet — type your first message in it")
-            .clicked()
+/// What the chat-style box asks of the page around it (its + menu).
+#[derive(Default)]
+pub struct BoxOut {
+    /// More options… = the full New chat dialog.
+    pub more: bool,
+    /// Pick from Tasks….
+    pub tasks: bool,
+}
+
+/// How the chat-style box is set up.
+#[derive(Clone, Copy)]
+pub struct BoxOpts {
+    /// A project chip (Home picks among projects; a project's own page doesn't need it).
+    pub project: bool,
+    /// The + menu has Pick from Tasks… / More options….
+    pub tasks: bool,
+    pub more: bool,
+    /// Idea chips under the box.
+    pub ideas: bool,
+}
+
+impl Composer {
+    /// The box like a chat's (Orca-like): the message on top, a row of small chips under it
+    /// (the + menu: screenshot, Terminal, empty chat, tasks, more; project; where it works —
+    /// right here on the branch, or its own copy on a new one; agent and model; Plan) and the
+    /// send button. Enter sends, ⇧Enter is a new line.
+    pub fn chat_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        d: &HomeData<'_>,
+        out: &mut Vec<HomeEvent>,
+        opts: BoxOpts,
+    ) -> BoxOut {
+        let p = pal(ui);
+        let mut res = BoxOut::default();
+        let repo = self.chosen(&d.pickable).cloned();
+        let kind = self.agent(d);
+        let mode = self.mode.unwrap_or(d.last_mode);
+        let base = match (&self.base, &repo, &d.branches) {
+            (Some((r, b)), Some(cur), _) if *r == cur.path => b.clone(),
+            (_, _, Some((_, head))) if !head.is_empty() => head.clone(),
+            _ => "HEAD".to_string(),
+        };
+        let here = repo.as_ref().is_some_and(|r| self.here_for(&r.path));
+        let head = d
+            .branches
+            .as_ref()
+            .map(|(_, h)| h.clone())
+            .filter(|h| !h.is_empty());
+        let mut submit = false;
+        let mut empty = false;
+        let ctx = ui.ctx().clone();
+        let shot = Id::unique("home_composer_shot");
+        let text_id = Id::unique("home_composer_text");
+        let focused = ctx.memory(|m| m.has_focus(text_id));
+        let take = focused || ctx.memory(|m| m.focused().is_none());
+        let mut err = None;
+        if take {
+            err = attach::take_images(&ctx, &mut self.text);
+        }
+        if let Some(e) = attach::poll_shot(&ctx, shot, &mut self.text) {
+            err = Some(e);
+        }
+        let hovering = take && attach::hovering_images(&ctx);
+        let edge = if focused {
+            p.accent
+        } else {
+            look::mix(p.border_strong, p.accent, 0.15)
+        };
+        let card = egui::Frame::new()
+            .fill(p.input)
+            .stroke(Stroke::new(if focused { 1.5 } else { 1.0 }, edge))
+            .corner_radius(16)
+            .inner_margin(egui::Margin {
+                left: 16,
+                right: 10,
+                top: 12,
+                bottom: 8,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                if !attach::mentions(&self.text).is_empty() || hovering {
+                    ui.horizontal_wrapped(|ui| {
+                        attach::image_chips(ui, &mut self.text, None);
+                        if hovering {
+                            ui.label(
+                                RichText::new("Drop to attach the image(s)")
+                                    .size(12.5)
+                                    .strong()
+                                    .color(p.accent),
+                            );
+                        }
+                    });
+                }
+                let hint = match (&repo, here) {
+                    (Some(r), true) => format!(
+                        "Ask anything or describe the work — right in {}, on {}",
+                        r.name,
+                        head.as_deref().unwrap_or("the current commit")
+                    ),
+                    (Some(r), false) => format!(
+                        "Ask anything or describe the work — in its own copy of {}, on a new branch",
+                        r.name
+                    ),
+                    (None, _) => "Open a project to start".into(),
+                };
+                let r = ui.add(
+                    egui::TextEdit::multiline(&mut self.text)
+                        .id(text_id)
+                        .frame(egui::Frame::NONE)
+                        .hint_text(RichText::new(hint).color(p.faint))
+                        .font(egui::FontId::proportional(14.5))
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .return_key(egui::KeyboardShortcut::new(
+                            egui::Modifiers::SHIFT,
+                            egui::Key::Enter,
+                        )),
+                );
+                if self.focus {
+                    r.request_focus();
+                    self.focus = false;
+                }
+                if r.has_focus()
+                    && ui.input(|i| {
+                        i.key_pressed(egui::Key::Enter) && !i.modifiers.shift && !i.modifiers.alt
+                    })
+                {
+                    submit = true;
+                }
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    // + : screenshot, Terminal, empty chat, tasks, more options
+                    let plus = chip(ui, Id::unique("home_box_plus"), "plus", "", false, false)
+                        .on_hover_text("Attach a screenshot, start in a terminal, an empty chat …");
+                    egui::Popup::menu(&plus).show(|ui| {
+                        ui.set_min_width(230.0);
+                        if cfg!(target_os = "macos") {
+                            let busy = attach::shot_busy(ui.ctx(), shot);
+                            if ui
+                                .add_enabled(!busy, egui::Button::new("Screenshot of an area…"))
+                                .on_hover_text("⌘V pastes an image too, or drop image files on the box")
+                                .clicked()
+                            {
+                                attach::start_shot(ui.ctx(), shot);
+                                ui.close();
+                            }
+                        }
+                        let term = mode == StartMode::Terminal;
+                        if ui
+                            .checkbox(&mut term.clone(), "Start in its terminal")
+                            .on_hover_text("The agent's own interface in a terminal instead of the chat")
+                            .clicked()
+                        {
+                            self.mode = Some(if term {
+                                StartMode::Chat
+                            } else {
+                                StartMode::Terminal
+                            });
+                        }
+                        ui.separator();
+                        if ui
+                            .add_enabled(repo.is_some() && kind.is_some(), egui::Button::new("Open an empty chat"))
+                            .on_hover_text("Nothing sent yet — type your first message in it")
+                            .clicked()
+                        {
+                            empty = true;
+                            ui.close();
+                        }
+                        if opts.tasks && ui.button("Pick from Tasks…").clicked() {
+                            res.tasks = true;
+                            ui.close();
+                        }
+                        if opts.more
+                            && ui
+                                .button("More options…")
+                                .on_hover_text("Profiles, several agents at once, terminal setup …")
+                                .clicked()
+                        {
+                            res.more = true;
+                            ui.close();
+                        }
+                    });
+                    if opts.project {
+                        let label = repo.as_ref().map_or("no project".to_string(), |r| r.name.clone());
+                        let c = chip(ui, Id::unique("home_box_project"), "", &label, false, true);
+                        if let Some(r) = &repo {
+                            // the project's square, where the icon goes
+                            let sq = egui::Rect::from_center_size(
+                                pos2(c.rect.left() + 16.0, c.rect.center().y),
+                                vec2(16.0, 16.0),
+                            );
+                            let col = crate::nav::model::square_color(r.color);
+                            ui.painter().rect_filled(sq, 4.0, col);
+                            let g = ui.painter().layout_no_wrap(
+                                crate::nav::model::initials(&r.name),
+                                egui::FontId::proportional(8.0),
+                                egui::Color32::WHITE,
+                            );
+                            ui.painter().galley(sq.center() - g.size() / 2.0, g, egui::Color32::WHITE);
+                        }
+                        let c = c.on_hover_text("The project");
+                        egui::Popup::menu(&c).show(|ui| self.project_menu(ui, d, repo.as_ref()));
+                    }
+                    if let Some(rp) = &repo {
+                        // where it works: right here on the branch, or its own copy
+                        let label = if here {
+                            head.clone().unwrap_or_else(|| "current commit".into())
+                        } else {
+                            format!("new branch from {base}")
+                        };
+                        let c = chip(ui, Id::unique("home_box_where"), "branch", &label, false, true)
+                            .on_hover_text(if here {
+                                "Right in the project's folder, on its current branch — no copy. Click to give the chat its own copy on a new branch."
+                            } else {
+                                "Its own copy of the project on a new branch — your folder isn't touched; review and merge when it's done."
+                            });
+                        egui::Popup::menu(&c).show(|ui| {
+                            ui.set_min_width(260.0);
+                            ui.label(RichText::new("WHERE IT WORKS").small().color(p.faint));
+                            let cur = head.clone().unwrap_or_else(|| "the current commit".into());
+                            if ui
+                                .selectable_label(here, format!("Right here — on {cur}"))
+                                .on_hover_text("In your folder; you commit when it's done")
+                                .clicked()
+                            {
+                                self.copy = None;
+                                ui.close();
+                            }
+                            if ui
+                                .selectable_label(!here, "Its own copy, on a new branch")
+                                .on_hover_text("Your folder isn't touched; review and merge when it's done")
+                                .clicked()
+                            {
+                                self.copy = Some(rp.path.clone());
+                            }
+                            if !here {
+                                ui.separator();
+                                ui.label(RichText::new("NEW BRANCH FROM").small().color(p.faint));
+                                match &d.branches {
+                                    None => {
+                                        ui.label(RichText::new("Reading branches…").color(p.faint));
+                                    }
+                                    Some((list, h)) => {
+                                        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                                            for b in list {
+                                                let l = if b == h { format!("{b}   (current)") } else { b.clone() };
+                                                if ui.selectable_label(*b == base, l).clicked() {
+                                                    self.base = Some((rp.path.clone(), b.clone()));
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    let agent = match kind {
+                        Some(k) => {
+                            let m = model_label(k, &self.model(k, d));
+                            if m.is_empty() {
+                                k.name().to_string()
+                            } else {
+                                format!("{} · {m}", k.name())
+                            }
+                        }
+                        None => "No agent installed".into(),
+                    };
+                    let c = chip(ui, Id::unique("home_box_agent"), "bot", &agent, false, true)
+                        .on_hover_text("Agent and model");
+                    egui::Popup::menu(&c).show(|ui| self.agent_menu(ui, d, kind));
+                    if chip(ui, Id::unique("home_box_plan"), "", "Plan", self.plan, false)
+                        .on_hover_text("It proposes a plan and waits for your go before changing anything")
+                        .clicked()
+                    {
+                        self.plan = !self.plan;
+                    }
+                    if mode == StartMode::Terminal
+                        && chip(ui, Id::unique("home_box_term"), "term", "Terminal ×", true, false)
+                            .on_hover_text("Starts in the agent's own interface — click to start as a chat")
+                            .clicked()
+                    {
+                        self.mode = Some(StartMode::Chat);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let has_text = !self.text.trim().is_empty();
+                        let can = repo.is_some()
+                            && kind.is_some()
+                            && (has_text || mode == StartMode::Terminal);
+                        let r = send_button(ui, can).on_hover_text(if can {
+                            format!("Start   ↩ · new line ⇧↩ · {}", theme::shortcut("↩"))
+                        } else if repo.is_none() {
+                            "Open a project first".into()
+                        } else if kind.is_none() {
+                            "Install an agent CLI first (Claude Code, Codex …)".into()
+                        } else {
+                            "Type what the agent should do".into()
+                        });
+                        if can && r.clicked() {
+                            submit = true;
+                        }
+                    });
+                });
+            });
+        let _ = card;
+        if focused && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
+            submit = true;
+        }
+        if let Some(e) = err {
+            ui.label(RichText::new(e).size(12.5).color(p.red));
+        }
+        // another chat works right in this folder now: both would edit the same files
+        if let Some((_, title)) = repo
+            .as_ref()
+            .filter(|_| here)
+            .and_then(|r| d.here_busy.iter().find(|(p, _)| *p == r.path))
+        {
+            ui.label(
+                RichText::new(format!(
+                    "⚠ “{}” is working right in this folder now — both would edit the same files. Pick “Its own copy” under the branch to keep them apart.",
+                    crate::agents::first_line(title, 50)
+                ))
+                .size(12.0)
+                .color(p.orange),
+            );
+        }
+        if let Some(k) = kind.filter(|k| d.signed_out.contains(k)) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("⚠ {} isn't signed in on this computer.", k.name()))
+                        .size(12.0)
+                        .color(p.orange),
+                );
+                if look::link(ui, "Sign in…").clicked() {
+                    out.push(HomeEvent::AgentSignIn(k));
+                }
+            });
+        }
+        if opts.ideas {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for (k, (label, text)) in super::ideas(d).into_iter().enumerate() {
+                    if idea_chip(ui, Id::unique(("home_idea", k)), &label)
+                        .on_hover_text(&text)
+                        .clicked()
+                    {
+                        self.fill(&text);
+                    }
+                }
+            });
+        }
+        let (Some(repo), Some(kind)) = (repo, kind) else {
+            return res;
+        };
+        let has_text = !self.text.trim().is_empty();
+        if (submit && (has_text || mode == StartMode::Terminal)) || empty {
+            out.push(HomeEvent::Start(Start {
+                here: self.here_for(&repo.path),
+                repo: repo.path.clone(),
+                base,
+                prompt: if empty {
+                    String::new()
+                } else {
+                    self.text.trim().to_string()
+                },
+                kind,
+                model: self.model(kind, d),
+                mode: if empty { StartMode::Chat } else { mode },
+                plan: self.plan && !empty,
+            }));
+            if !empty {
+                self.text.clear();
+            }
+        }
+        res
+    }
+}
+
+/// A small chip of the chat-style box: icon · text · caret; `on` = tinted (Plan, Terminal).
+fn chip(
+    ui: &mut egui::Ui,
+    id: Id,
+    icon: &str,
+    text: &str,
+    on: bool,
+    caret: bool,
+) -> egui::Response {
+    let p = pal(ui);
+    let font = egui::FontId::proportional(12.5);
+    let g = (!text.is_empty()).then(|| {
+        ui.painter()
+            .layout_no_wrap(text.to_string(), font.clone(), egui::Color32::PLACEHOLDER)
+    });
+    // "" = no icon; a project chip leaves room for its square (painted by the caller)
+    let icon_w = if icon.is_empty() && !caret { 0.0 } else { 16.0 };
+    let text_w = g.as_ref().map_or(0.0, |g| g.size().x.min(220.0));
+    let w = if text.is_empty() {
+        28.0
     } else {
-        r.on_hover_text("Open a project and install an agent CLI first");
-        false
+        10.0 + icon_w + text_w + if caret { 14.0 } else { 0.0 } + 10.0
+    };
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+    let resp = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let fg = if on {
+        p.accent
+    } else if resp.hovered() {
+        p.text_strong
+    } else {
+        p.subtext
+    };
+    if on {
+        ui.painter().rect(
+            rect,
+            14.0,
+            theme::alpha(p.accent, 0.10),
+            Stroke::new(1.0, theme::alpha(p.accent, 0.35)),
+            egui::StrokeKind::Inside,
+        );
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, 14.0, p.hover);
+    }
+    let cy = rect.center().y;
+    if text.is_empty() {
+        crate::icons::paint(ui.painter(), icon, rect.center(), 15.0, fg);
+        return resp;
+    }
+    let mut x = rect.left() + 10.0;
+    if !icon.is_empty() {
+        crate::icons::paint(ui.painter(), icon, pos2(x + 6.0, cy), 13.0, fg);
+    }
+    x += icon_w;
+    if let Some(g) = g {
+        let clip = egui::Rect::from_min_max(pos2(x, rect.top()), pos2(x + text_w, rect.bottom()));
+        ui.painter()
+            .with_clip_rect(clip)
+            .galley(pos2(x, cy - g.size().y / 2.0), g, fg);
+    }
+    if caret {
+        theme::paint_caret(ui.painter(), pos2(rect.right() - 14.0, cy), true, p.faint);
+    }
+    resp
+}
+
+/// The round send button (↑).
+fn send_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    let p = pal(ui);
+    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+    let fill = if !enabled {
+        p.surface1
+    } else if resp.hovered() {
+        p.accent_hover
+    } else {
+        p.accent
+    };
+    ui.painter().circle_filled(rect.center(), 16.0, fill);
+    crate::icons::paint(
+        ui.painter(),
+        "up",
+        rect.center(),
+        16.0,
+        if enabled { p.on_accent } else { p.faint },
+    );
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
     }
 }
 

@@ -5,6 +5,41 @@ into the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-22
+
+### Changed
+- **Starting a chat feels like a chat.** New chat is an empty chat now: "What should we work
+  on?" and one box — type and press Enter (⇧Enter for a new line). Under the text, small chips:
+  **+** (a screenshot, start in its terminal, an empty chat, tasks, more options), where it works
+  (right here on your branch, or its own copy on a new branch), the agent and model, and Plan.
+  Home's Start a task box is the same.
+- **The chat gets the room.** The panel on the right (Changes, Files, Preview …) starts closed and
+  opens by itself when the agent changes files; while it's closed the header says
+  "3 files changed ⇤".
+- **Git steps back.** No "Git · main" row in the sidebar any more; Git, Tasks and Files are icons
+  at the top right; the Git tab hides its branches / stashes / tags column until you press
+  **Branches**.
+
+### Added
+- **Project groups.** Sort the sidebar's projects into groups (Foxa, Personal, Clients …): the
+  Projects **+** menu → New project group…, a project's right-click → Move to group, or drag it
+  onto a group. Groups fold, have a colour and keep ⌘1…9 in their order.
+- **Pinned and unread chats.** Pin a chat to the top of its project (right-click → Pin to the
+  top). A chat that answered while you were elsewhere shows a dot. Long lists show the first few
+  and "Show n more".
+- **Sync.** One click pulls what's new and pushes yours — in the status bar, and as the main
+  button of Changes / History when both sides moved on. A conflict stops it before the push, and
+  the conflict banner can hand the conflicts to an agent (✨ Let an agent resolve them).
+- **Commit all.** With nothing staged, the commit box's button commits every change (still
+  checked for secrets and big files first).
+- **⌘⇧N** = New chat in… (pick the project); typing a sentence in ⌘K offers "Ask in <project>:
+  …"; the status bar's "n ready ›" goes through the chats waiting for your review one by one.
+- **Compact** density (Settings → General): everything a little smaller and denser.
+- **You can see git work.** While FoxLayers pushes, pulls, syncs, commits or fetches, the button
+  you pressed says so ("Pushing…", "Committing…") with a spinner and can't be pressed twice, a
+  light runs along under the tab strip, and the status bar shows what runs, for how long and what
+  waits ("Syncing… 7s · 1 waiting") — then "✓ Push done" (or "✕ Push failed") for a moment.
+
 ## [0.7.10] - 2026-12-21
 
 ### Changed

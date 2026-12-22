@@ -8,6 +8,10 @@ use egui::{pos2, vec2, FontId, RichText, Sense};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
+    /// New chat in that project (its New chat page).
+    NewChatIn(std::path::PathBuf),
+    /// New chat in that project with this in its box (what was typed in the jump bar).
+    AskIn(std::path::PathBuf, String),
     SelectTab(usize),
     OpenProject(String),
     Projects,

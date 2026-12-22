@@ -13,6 +13,10 @@ use std::sync::LazyLock;
 /// The icons, as SVG elements in a 24 × 24 box (Lucide-like shapes, drawn by hand).
 const ICONS: &[(&str, &str)] = &[
     (
+        "pin",
+        r#"<path d="M12 17v5"/><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3z"/>"#,
+    ),
+    (
         "home",
         r#"<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>"#,
     ),

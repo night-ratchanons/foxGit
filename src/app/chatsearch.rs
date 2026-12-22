@@ -47,9 +47,34 @@ impl FoxGitApp {
     pub(super) fn chat_search_feed(&mut self, ctx: &egui::Context) {
         if !self.palette.is_open() {
             self.navui.chat_search.reset();
+            self.navui.ask_query.clear();
             return;
         }
         let q = self.palette.query().to_string();
+        // a sentence typed: ask an agent about it in one of the projects
+        if self.navui.ask_query != q {
+            self.navui.ask_query = q.clone();
+            let t = q.trim();
+            let items = if t.chars().count() >= 8 && t.contains(' ') {
+                let short = crate::agents::first_line(t, 60);
+                self.tabs
+                    .iter()
+                    .map(|tab| {
+                        let label = format!("Ask in {}: {short}", tab.name);
+                        let mark = label.len() - short.len()..label.len();
+                        Item::new(
+                            "Ask an agent",
+                            label,
+                            Cmd::AskIn(tab.path.clone(), t.to_string()),
+                        )
+                        .found(40, mark)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            self.palette.replace_group("Ask an agent", items);
+        }
         if self.navui.chat_search.update(&self.agents, &q, ctx) {
             let q = q.trim();
             let items = self.navui.chat_search.hits().map(|h| item(h, q)).collect();

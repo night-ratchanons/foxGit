@@ -44,6 +44,22 @@ pub struct NavUi {
     pub chat_search: crate::agents::chatsearch::Search,
     /// The chat open in the Dashboard's dialog (`app/homepage.rs::peek_ui`).
     pub peek: Option<(PathBuf, u64)>,
+    /// Projects whose whole chat list is unfolded in the sidebar (else the first few).
+    pub side_more: std::collections::HashSet<String>,
+    /// The New group / Rename group window of the sidebar.
+    pub group_edit: Option<GroupEdit>,
+    /// The jump bar's query the "Ask in <project>" rows were made for.
+    pub ask_query: String,
+}
+
+/// Naming a project group: a new one (with the project it was asked for) or a rename.
+pub struct GroupEdit {
+    /// Some(k) = rename group k; None = a new group.
+    pub group: Option<usize>,
+    pub name: String,
+    /// The project that goes into the new group.
+    pub project: Option<String>,
+    pub focus: bool,
 }
 
 /// Dev only: a chat's state in a demo.
@@ -72,8 +88,11 @@ impl NavUi {
                 w.files = d.files;
                 w.bg = d.bg;
                 // waiting / done a little while ago (each chat its own time)
-                w.since = (d.group != ChatGroup::Working)
-                    .then(|| chrono::Utc::now().timestamp() - 72 - (d.id as i64 % 5) * 181);
+                // (from a fixed moment, like a real chat's: it doesn't move with the clock)
+                static AT: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+                let at = *AT.get_or_init(|| chrono::Utc::now().timestamp());
+                w.since =
+                    (d.group != ChatGroup::Working).then(|| at - 72 - (d.id as i64 % 5) * 181);
                 if !d.why.is_empty() {
                     w.why = d.why.to_string();
                 }
@@ -490,6 +509,20 @@ impl FoxGitApp {
             self.open_launcher();
             self.launcher.mode = LauncherMode::Local;
         }
+        ui.separator();
+        if ui
+            .button("New project group…")
+            .on_hover_text("Sort the sidebar's projects into groups — Foxa, Personal, Clients …")
+            .clicked()
+        {
+            ui.close();
+            self.navui.group_edit = Some(GroupEdit {
+                group: None,
+                name: String::new(),
+                project: None,
+                focus: true,
+            });
+        }
     }
 
     // ------------------------------------------------------------------ level 1: the rail
@@ -715,6 +748,23 @@ impl FoxGitApp {
                 Right::None,
                 "GitHub releases",
             );
+            // the branches / stashes / tags column: hidden until asked for (the status bar's
+            // branch switches branches)
+            if matches!(shown, Item::Changes | Item::History) {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let open = git_side_open(&ctx);
+                    if nav::sub_tab(ui, "sidebar", "Branches", Right::None, open)
+                        .on_hover_text(if open {
+                            "Hide the branches, stashes, tags and remotes"
+                        } else {
+                            "Show the branches, stashes, tags and remotes on the left"
+                        })
+                        .clicked()
+                    {
+                        set_git_side_open(&ctx, !open);
+                    }
+                });
+            }
         });
         if let Some(item) = go {
             self.go(Place::Project(i, item), &ctx);
@@ -813,11 +863,54 @@ impl FoxGitApp {
         };
         let wide = ui.available_width() > 980.0;
         let mut push = Some(push_dialog_for(tab));
+        // a pull / push / sync / fetch of this project running or waiting: its button says so
+        let job = |pre: &[&str]| {
+            tab.jobs
+                .iter()
+                .find(|t| pre.iter().any(|p| t.starts_with(p)))
+                .cloned()
+        };
+        let sync_job = job(&["Sync", "Pull", "Push"]);
+        let fetch_job = job(&["Fetch"]);
         ui.add_space(14.0);
         look::page_header(ui, &overline, title, &lead.join(" · "), |ui| {
-            // right to left: the main action first. Something to pull comes first — with commits
-            // of your own too (diverged), a push would be rejected until they're pulled in.
-            if behind > 0
+            // right to left: the main action first. Both sides moved on: Sync (pull, then push)
+            // — a push alone would be turned down. Else what there is to pull / push.
+            if let Some(j) = &sync_job {
+                look::button(
+                    ui,
+                    "spin",
+                    &crate::shell::doing_text(j),
+                    Kind::Primary,
+                    false,
+                    false,
+                )
+                .on_hover_text(j);
+            }
+            if sync_job.is_none()
+                && behind > 0
+                && ahead > 0
+                && look::button(
+                    ui,
+                    "refresh",
+                    &format!("Sync ↓{behind} ↑{ahead}"),
+                    Kind::Primary,
+                    false,
+                    true,
+                )
+                .on_hover_text(
+                    "Pull the new commits in (merge), then push yours — one click. A conflict stops it before the push.",
+                )
+                .clicked()
+            {
+                actions.push(Action::Run(Op::Sync {
+                    pull: true,
+                    push: true,
+                }));
+            }
+            if sync_job.is_none()
+                && behind > 0
+                && ahead == 0
                 && look::button(
                     ui,
                     "down",
@@ -826,34 +919,23 @@ impl FoxGitApp {
                     false,
                     true,
                 )
-                .on_hover_text(if ahead > 0 {
-                    "Your branch and the tracked branch both have new commits: pull theirs in \
-                     (merge or rebase), then push yours"
-                } else {
-                    "Pull from the tracked branch"
-                })
+                .on_hover_text("Pull from the tracked branch")
                 .clicked()
             {
                 actions.push(Action::Dialog(Dialog::Pull { rebase: false }));
             }
-            if ahead > 0
+            if sync_job.is_none()
+                && ahead > 0
+                && behind == 0
                 && look::button(
                     ui,
                     "up",
                     &format!("Push {ahead}"),
-                    if behind > 0 {
-                        Kind::Secondary
-                    } else {
-                        Kind::Primary
-                    },
+                    Kind::Primary,
                     false,
                     true,
                 )
-                .on_hover_text(if behind > 0 {
-                    "Push your commits — pull first, or the remote turns the push down"
-                } else {
-                    "Push your commits"
-                })
+                .on_hover_text("Push your commits")
                 .clicked()
             {
                 if let Some(d) = push.take() {
@@ -912,11 +994,19 @@ impl FoxGitApp {
             }
             if look::button(
                 ui,
-                "refresh",
-                if wide { "Fetch" } else { "" },
+                if fetch_job.is_some() {
+                    "spin"
+                } else {
+                    "refresh"
+                },
+                match (wide, fetch_job.is_some()) {
+                    (false, _) => "",
+                    (true, true) => "Fetching…",
+                    (true, false) => "Fetch",
+                },
                 Kind::Secondary,
                 false,
-                true,
+                fetch_job.is_none(),
             )
             .on_hover_text("Fetch from all remotes")
             .clicked()
@@ -1239,6 +1329,17 @@ pub(super) fn short_url(u: &str) -> String {
         Some((host, port)) if host == "localhost" || host == "127.0.0.1" => format!(":{port}"),
         _ => s.to_string(),
     }
+}
+
+/// The Git tab's left column (branches, stashes, tags, remotes …) is shown — off by default,
+/// kept in egui's saved memory.
+pub(super) fn git_side_open(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.get_persisted::<bool>(egui::Id::unique("git_side_open")))
+        .unwrap_or(false)
+}
+
+pub(super) fn set_git_side_open(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_persisted(egui::Id::unique("git_side_open"), on));
 }
 
 #[cfg(test)]

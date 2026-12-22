@@ -33,11 +33,26 @@ enum ShellEv {
     Delete(u64),
     /// Take a project's merged chats off the list.
     ClearDone(PathBuf),
-    /// A project dragged to another place in the list.
-    Move {
+    /// A project dragged to another place in the list: before that project (None = last),
+    /// into its group.
+    Place {
         from: usize,
-        to: usize,
+        before: Option<usize>,
     },
+    /// A project into a group (None = out of its group).
+    ToGroup(usize, Option<usize>),
+    /// A new group (with this project in it).
+    NewGroup(Option<usize>),
+    FoldGroup(usize),
+    RenameGroup(usize),
+    GroupColor(usize, usize),
+    DeleteGroup(usize),
+    /// Pin / unpin a chat.
+    Pin(u64),
+    /// Unfold / fold a project's whole chat list.
+    MoreChats(String),
+    /// A chat of any project (opened when it isn't).
+    Chat(PathBuf, u64),
     ToggleRun,
     RunTask(String, String),
     NewTerminal,
@@ -222,6 +237,7 @@ impl FoxGitApp {
         for e in ev {
             self.apply_shell_event(e, &ctx);
         }
+        self.group_window(&ctx);
     }
 
     /// Logo + "FoxLayers": the app's menu.
@@ -261,9 +277,13 @@ impl FoxGitApp {
             .on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
-    /// Every open project, its chats under it: the shown project has them all (and its own
-    /// folder, New chat); the others only what needs you or works.
+    /// Every open project, its chats under it: the shown project has them all (pinned first,
+    /// the first `SHOW` unless unfolded, its Tasks, New chat); the others only what needs you,
+    /// works or says something new. With groups, each group has a header (click folds it) and
+    /// the projects without one come last.
     fn project_tree(&mut self, ui: &mut egui::Ui, ws: &[Ws], place: Place, ev: &mut Vec<ShellEv>) {
+        /// Chats of the shown project listed before "Show n more".
+        const SHOW: usize = 6;
         let p = theme::pal(ui);
         let colors = self.tab_colors();
         let names: Vec<String> = self.tabs.iter().map(|t| t.name.clone()).collect();
@@ -285,15 +305,76 @@ impl FoxGitApp {
             }
             return;
         }
+        // read / unread: what's on screen now counts as read
+        let now = chrono::Utc::now().timestamp();
+        let shown_chat = match shown {
+            Some((_, Item::Chat(id))) => Some(id),
+            _ => None,
+        };
+        for w in ws {
+            self.nav
+                .observe(w.id, w.since, shown_chat == Some(w.id), now);
+        }
+        let alive: Vec<u64> = ws.iter().map(|w| w.id).collect();
+        self.nav.prune_seen(&alive);
+
         let new_key = shell::new_workspace_shortcut();
-        // project rows, for dragging one to another place
-        let mut heads: Vec<egui::Rect> = Vec::new();
-        let mut dragging: Option<f32> = None;
+        let groups = self.nav.groups.clone();
+        // what waits for you in each group (its folded header says it)
+        let needs_in = |g: &nm::ProjectGroup| {
+            ws.iter()
+                .filter(|w| {
+                    w.group == ChatGroup::NeedsYou
+                        && g.projects
+                            .iter()
+                            .any(|p| model::same(&w.repo, std::path::Path::new(p)))
+                })
+                .count()
+        };
+        // project rows (tab index) and group headers, for dragging a project around
+        let mut heads: Vec<(egui::Rect, usize)> = Vec::new();
+        let mut gheads: Vec<(egui::Rect, Option<usize>)> = Vec::new();
+        let mut dragging: Option<(usize, f32)> = None;
         let mut dropped: Option<(usize, f32)> = None;
+        let mut current: Option<Option<usize>> = None;
         for i in 0..self.tabs.len() {
             let path = self.tabs[i].path.clone();
             let key = path.display().to_string();
-            // its live chats, without the ones hidden by hand
+            let gi = self.nav.group_of(&key);
+            let item = shown.filter(|(a, _)| *a == i).map(|(_, it)| it);
+            let active = item.is_some();
+            // a group's header, before its first project
+            if !groups.is_empty() && current != Some(gi) {
+                current = Some(gi);
+                ui.add_space(6.0);
+                match gi {
+                    Some(k) => {
+                        let g = &groups[k];
+                        let (r, gg, gb) = nm::GROUP_COLORS[g.color % nm::GROUP_COLORS.len()];
+                        let r = nav::group_header(
+                            ui,
+                            &g.name,
+                            egui::Color32::from_rgb(r, gg, gb),
+                            Some(g.collapsed),
+                            needs_in(g),
+                        );
+                        gheads.push((r.rect, Some(k)));
+                        if r.clicked() {
+                            ev.push(ShellEv::FoldGroup(k));
+                        }
+                        r.context_menu(|ui| group_menu(ui, k, g.color, ev));
+                    }
+                    None => {
+                        let r = nav::group_header(ui, "Other projects", p.faint, None, 0);
+                        gheads.push((r.rect, None));
+                        r.on_hover_text("Projects in no group — drag one onto a group, or right-click it → Move to group");
+                    }
+                }
+            }
+            if gi.is_some_and(|k| groups[k].collapsed) && !active {
+                continue;
+            }
+            // its live chats, without the ones hidden by hand; pinned first
             let mut mine: Vec<&Ws> = ws
                 .iter()
                 .filter(|w| {
@@ -302,7 +383,7 @@ impl FoxGitApp {
                         && !self.nav.is_hidden(w.id)
                 })
                 .collect();
-            mine.sort_by_key(|w| chat_rank(w));
+            mine.sort_by_key(|w| (!self.nav.is_pinned(w.id), chat_rank(w)));
             let merged = ws
                 .iter()
                 .filter(|w| model::same(&w.repo, &path) && w.group == ChatGroup::Done)
@@ -315,12 +396,10 @@ impl FoxGitApp {
                         && self.nav.is_hidden(w.id)
                 })
                 .count();
-            let item = shown.filter(|(a, _)| *a == i).map(|(_, it)| it);
-            let active = item.is_some();
             let fresh_n = self.clickup.alert_count(Some(&path));
             let fresh = fresh_n > 0;
             // its open ClickUp tasks (read now and then, only for the project shown)
-            let task_n = if shown.is_some_and(|(a, _)| a == i) {
+            let task_n = if active {
                 self.clickup.project_count(&path)
             } else {
                 None
@@ -337,6 +416,7 @@ impl FoxGitApp {
                     .unwrap_or_else(|| "no branch".into())
             };
             let name = t.name.clone();
+            let more_open = self.navui.side_more.contains(&key);
             ui.push_id(&key, |ui| {
                 ui.add_space(2.0);
                 let needs = mine
@@ -357,9 +437,9 @@ impl FoxGitApp {
                         active,
                     },
                 );
-                heads.push(r.rect);
+                heads.push((r.rect, i));
                 if r.dragged() {
-                    dragging = r.interact_pointer_pos().map(|q| q.y);
+                    dragging = r.interact_pointer_pos().map(|q| (i, q.y));
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
                 if r.drag_stopped() {
@@ -367,30 +447,18 @@ impl FoxGitApp {
                         dropped = Some((i, q.y));
                     }
                 }
-                let r = r.on_hover_text(format!("{}\n{}", path.display(), branch));
+                let tip = if changes > 0 {
+                    format!("{}\n{branch} · {changes} changed", path.display())
+                } else {
+                    format!("{}\n{branch}", path.display())
+                };
+                let r = r.on_hover_text(tip);
                 if r.clicked() {
                     ev.push(ShellEv::Select(i));
                 }
-                r.context_menu(|ui| project_menu(ui, i, &path, ev));
-                if active {
-                    // its own folder: the branch, what changed — Git
-                    let ch = format!("{changes} changed");
-                    let on = item.is_some_and(|x| Tab::of(x) == Tab::Git);
-                    let r = nav::tree_row(
-                        ui,
-                        Lead::Icon("branch"),
-                        &format!("Git · {branch}"),
-                        if changes > 0 {
-                            Right::Color(&ch, p.yellow)
-                        } else {
-                            Right::None
-                        },
-                        on,
-                    )
-                    .on_hover_text("The project's own folder — Git: changes, history, branches");
-                    if r.clicked() {
-                        ev.push(ShellEv::Main(path.clone()));
-                    }
+                let in_group = self.nav.group_of(&key);
+                r.context_menu(|ui| project_menu(ui, i, &path, &groups, in_group, ev));
+                if active && (fresh_n > 0 || task_n.is_some_and(|n| n > 0)) {
                     // its tasks (ClickUp's Lists linked to it, GitHub issues, Linear)
                     let new_t = format!("{fresh_n} new");
                     let open_t = task_n.map(|n| n.to_string()).unwrap_or_default();
@@ -400,10 +468,8 @@ impl FoxGitApp {
                         "Tasks",
                         if fresh_n > 0 {
                             Right::Color(&new_t, p.orange)
-                        } else if task_n.is_some() {
-                            Right::Faint(&open_t)
                         } else {
-                            Right::None
+                            Right::Faint(&open_t)
                         },
                         item == Some(Item::Tasks),
                     )
@@ -418,13 +484,28 @@ impl FoxGitApp {
                     }
                 }
                 let rows: Vec<&&Ws> = if active {
-                    mine.iter().collect()
+                    let n = if more_open { mine.len() } else { SHOW };
+                    // the chat shown is always listed
+                    let mut v: Vec<&&Ws> = mine.iter().take(n).collect();
+                    if let Some(w) = mine
+                        .iter()
+                        .skip(n)
+                        .find(|w| item == Some(Item::Chat(w.id)))
+                    {
+                        v.push(w);
+                    }
+                    v
                 } else {
                     mine.iter()
-                        .filter(|w| matches!(w.group, ChatGroup::NeedsYou | ChatGroup::Working))
+                        .filter(|w| {
+                            matches!(w.group, ChatGroup::NeedsYou | ChatGroup::Working)
+                                || self.nav.unread(w.id, w.since)
+                                || self.nav.is_pinned(w.id)
+                        })
                         .take(4)
                         .collect()
                 };
+                let listed = rows.len();
                 for w in rows {
                     let right = nm::chat_right(w);
                     let tone = match w.group {
@@ -434,21 +515,47 @@ impl FoxGitApp {
                         _ => Right::Faint(&right),
                     };
                     let on = item == Some(Item::Chat(w.id));
-                    let r = nav::tree_row(ui, Lead::Chat(w.group, failed(w)), &w.title, tone, on)
-                        .on_hover_text(format!(
-                            "{}\n{} · {} · from {}",
-                            w.title,
-                            nm::chat_meta(w),
-                            w.branch,
-                            w.base
-                        ));
+                    let mark = nav::RowMark {
+                        unread: !on && self.nav.unread(w.id, w.since),
+                        pinned: self.nav.is_pinned(w.id),
+                    };
+                    let r = nav::tree_row_ex(
+                        ui,
+                        Lead::Chat(w.group, failed(w)),
+                        &w.title,
+                        tone,
+                        on,
+                        mark,
+                    )
+                    .on_hover_text(format!(
+                        "{}\n{} · {} · from {}",
+                        w.title,
+                        nm::chat_meta(w),
+                        w.branch,
+                        w.base
+                    ));
                     if r.clicked() {
                         ev.push(ShellEv::Go(Place::Project(i, Item::Chat(w.id))));
                     }
                     let id = w.id;
-                    r.context_menu(|ui| chat_menu(ui, i, id, ev));
+                    let pinned = mark.pinned;
+                    r.context_menu(|ui| chat_menu(ui, i, id, pinned, ev));
                 }
                 if active {
+                    // the rest of its chats, folded
+                    let rest = mine.len().saturating_sub(listed);
+                    if rest > 0 || more_open && mine.len() > SHOW {
+                        let label = if more_open {
+                            "Show fewer".to_string()
+                        } else {
+                            format!("Show {rest} more")
+                        };
+                        if nav::tree_row(ui, Lead::Icon("dots"), &label, Right::None, false)
+                            .clicked()
+                        {
+                            ev.push(ShellEv::MoreChats(key.clone()));
+                        }
+                    }
                     if merged + hidden > 0 {
                         let plural = |n: usize, w: &str| {
                             if n == 1 {
@@ -493,9 +600,7 @@ impl FoxGitApp {
                         Right::Faint(&new_key),
                         item == Some(Item::NewChat),
                     )
-                    .on_hover_text(
-                        "An agent chat in its own copy of this project (branch + worktree)",
-                    )
+                    .on_hover_text("Start a chat with an agent in this project")
                     .clicked()
                     {
                         ev.push(ShellEv::NewChat(Some(path.clone())));
@@ -504,29 +609,40 @@ impl FoxGitApp {
                 ui.add_space(if active { 8.0 } else { 2.0 });
             });
         }
-        // where a dragged project goes: before the first row below the pointer
-        let slot = |y: f32| heads.iter().filter(|h| h.center().y < y).count();
-        if let Some(y) = dragging {
-            let k = slot(y);
-            let line_y = heads
-                .get(k)
-                .map(|h| h.top())
-                .or_else(|| heads.last().map(|h| h.bottom()))
-                .unwrap_or(y);
-            let x = ui.max_rect().x_range();
-            ui.painter().hline(
-                (x.min + 12.0)..=(x.max - 12.0),
-                line_y,
-                Stroke::new(2.0, p.accent),
-            );
+        // a dragged project: onto a group's header = into that group; between projects = there
+        // (and into the group of the project it lands before)
+        let x = ui.max_rect().x_range();
+        if let Some((_, y)) = dragging {
+            if let Some((rect, _)) = gheads.iter().find(|(r, _)| r.y_range().contains(y)) {
+                ui.painter().rect_stroke(
+                    rect.shrink2(vec2(8.0, 1.0)),
+                    6.0,
+                    Stroke::new(1.5, p.accent),
+                    egui::StrokeKind::Inside,
+                );
+            } else {
+                let k = heads.iter().filter(|(h, _)| h.center().y < y).count();
+                let line_y = heads
+                    .get(k)
+                    .map(|(h, _)| h.top())
+                    .or_else(|| heads.last().map(|(h, _)| h.bottom()))
+                    .unwrap_or(y);
+                ui.painter().hline(
+                    (x.min + 12.0)..=(x.max - 12.0),
+                    line_y,
+                    Stroke::new(2.0, p.accent),
+                );
+            }
         }
         if let Some((from, y)) = dropped {
-            let mut to = slot(y);
-            if to > from {
-                to -= 1;
-            }
-            if to != from {
-                ev.push(ShellEv::Move { from, to });
+            if let Some((_, g)) = gheads.iter().find(|(r, _)| r.y_range().contains(y)) {
+                ev.push(ShellEv::ToGroup(from, *g));
+            } else {
+                let k = heads.iter().filter(|(h, _)| h.center().y < y).count();
+                let before = heads.get(k).map(|(_, t)| *t);
+                if before != Some(from) {
+                    ev.push(ShellEv::Place { from, before });
+                }
             }
         }
     }
@@ -683,8 +799,11 @@ impl FoxGitApp {
                                 } else {
                                     Right::None
                                 };
-                                if nav::sub_tab(ui, icon, label, right, shown == tab)
-                                    .on_hover_text(tip)
+                                // icons; the one shown says its name
+                                let on = shown == tab;
+                                let text = if on { label } else { "" };
+                                if nav::sub_tab(ui, icon, text, right, on)
+                                    .on_hover_text(format!("{label} — {tip}"))
                                     .clicked()
                                 {
                                     ev.push(ShellEv::Go(Place::Project(i, pn.item_of(tab))));
@@ -790,6 +909,31 @@ impl FoxGitApp {
                         }
                     });
                 }
+                // chats ready for review: the next one, one after another
+                let mut ready: Vec<&Ws> =
+                    ws.iter().filter(|w| w.group == ChatGroup::Ready).collect();
+                ready.sort_by_key(|w| (w.since.unwrap_or(0), w.id));
+                if !ready.is_empty() {
+                    let now = match place {
+                        Place::Project(_, Item::Chat(id)) => ready.iter().position(|w| w.id == id),
+                        _ => None,
+                    };
+                    let next = ready[now.map_or(0, |k| (k + 1) % ready.len())];
+                    let label = match (ready.len(), now) {
+                        (1, Some(_)) => "ready for review".to_string(),
+                        (n, Some(_)) => format!("next of {n} ready ›"),
+                        (n, None) => format!("{n} ready ›"),
+                    };
+                    if nav::status_item(ui, Some("ccheck"), &label, p.accent_hover)
+                        .on_hover_text(format!(
+                            "Chats done and waiting for your review — next: {}",
+                            next.title
+                        ))
+                        .clicked()
+                    {
+                        ev.push(ShellEv::Chat(next.repo.clone(), next.id));
+                    }
+                }
                 let working = ws.iter().filter(|w| w.group == ChatGroup::Working).count();
                 if working > 0
                     && nav::status_item(ui, Some("●"), &format!("{working} working"), p.green)
@@ -798,15 +942,32 @@ impl FoxGitApp {
                 {
                     ev.push(ShellEv::Go(Place::Home(HomeItem::Working)));
                 }
+                // the git job: what it does, how long, what waits — then ✓ / ✕ for a moment
                 if let Some(r) = &self.running {
-                    let short: String = if r.chars().count() > 36 {
-                        format!("{}…", r.chars().take(35).collect::<String>())
-                    } else {
-                        r.clone()
-                    };
-                    ui.label(egui::RichText::new(short).size(11.5).color(p.subtext))
-                        .on_hover_text(r);
-                    ui.add(egui::Spinner::new().size(11.0));
+                    let mut text = shell::doing_text(r);
+                    if text.chars().count() > 40 {
+                        text = format!("{}…", text.chars().take(39).collect::<String>());
+                    }
+                    let secs = self.running_since.map_or(0, |t| t.elapsed().as_secs());
+                    if secs >= 3 {
+                        text.push_str(&format!(" {secs}s"));
+                    }
+                    if !self.queue.is_empty() {
+                        text.push_str(&format!(" · {} waiting", self.queue.len()));
+                    }
+                    shell::job_pill(ui, &text, p.accent_hover, true, 1.0).on_hover_text(r);
+                } else if let Some((t, ok, at)) = &self.last_job {
+                    let age = at.elapsed().as_secs_f32();
+                    if age < 3.0 {
+                        let fade = if age < 2.0 { 1.0 } else { 3.0 - age };
+                        let (text, color) = if *ok {
+                            (format!("✓ {t} done"), p.green)
+                        } else {
+                            (format!("✕ {t} failed"), p.red)
+                        };
+                        shell::job_pill(ui, &text, color, false, fade);
+                        ctx.request_repaint();
+                    }
                 }
                 right_w = full.right() - ui.min_rect().left();
             },
@@ -888,6 +1049,32 @@ impl FoxGitApp {
                 .clicked()
         {
             actions.push(Action::Dialog(push_dialog_for(&self.tabs[i])));
+        }
+        // one click: pull what's new, then push yours (while it runs: what it does)
+        let syncing = self.tabs[i]
+            .jobs
+            .iter()
+            .find(|t| ["Sync", "Pull", "Push"].iter().any(|w| t.starts_with(w)))
+            .cloned();
+        if let Some(j) = &syncing {
+            nav::status_item(ui, Some("refresh"), &shell::doing_text(j), p.faint).on_hover_text(j);
+        }
+        if syncing.is_none()
+            && (ahead > 0 || behind > 0)
+            && nav::status_item(ui, Some("refresh"), "Sync", p.accent_hover)
+                .on_hover_text(match (behind, ahead) {
+                    (0, a) => format!("Push your {a} commit(s)"),
+                    (b, 0) => format!("Pull {b} new commit(s)"),
+                    (b, a) => format!(
+                        "Pull {b} new commit(s), then push your {a} — one click (a conflict stops it before the push)"
+                    ),
+                })
+                .clicked()
+        {
+            actions.push(Action::Run(crate::git::Op::Sync {
+                pull: behind > 0,
+                push: ahead > 0,
+            }));
         }
         if changes > 0
             && nav::status_item(ui, Some("changes"), &format!("{changes} changed"), p.yellow)
@@ -1024,12 +1211,77 @@ impl FoxGitApp {
                     self.apply_agent_actions(vec![a]);
                 }
             }
-            ShellEv::Move { from, to } => {
-                if from < self.tabs.len() && to < self.tabs.len() {
-                    let keep = self.active_id();
-                    let t = self.tabs.remove(from);
-                    self.tabs.insert(to, t);
-                    self.set_active_id(keep);
+            ShellEv::Place { from, before } => {
+                if from >= self.tabs.len() {
+                    return;
+                }
+                // it joins the group of the project it lands before (at the end: the last one's)
+                let next = before.or(self.tabs.len().checked_sub(1));
+                let group = next
+                    .and_then(|k| self.tabs.get(k))
+                    .and_then(|t| self.nav.group_of(&t.path.display().to_string()));
+                let key = self.tabs[from].path.display().to_string();
+                self.nav.move_to_group(&key, group);
+                let keep = self.active_id();
+                let t = self.tabs.remove(from);
+                let at = match before {
+                    Some(b) if b > from => b - 1,
+                    Some(b) => b,
+                    None => self.tabs.len(),
+                };
+                self.tabs.insert(at.min(self.tabs.len()), t);
+                self.set_active_id(keep);
+                self.keep_tabs_grouped();
+            }
+            ShellEv::ToGroup(k, group) => {
+                if let Some(t) = self.tabs.get(k) {
+                    let key = t.path.display().to_string();
+                    self.nav.move_to_group(&key, group);
+                    if let Some(g) = group.and_then(|g| self.nav.groups.get_mut(g)) {
+                        g.collapsed = false;
+                    }
+                    self.keep_tabs_grouped();
+                }
+            }
+            ShellEv::NewGroup(k) => {
+                self.navui.group_edit = Some(super::chrome::GroupEdit {
+                    group: None,
+                    name: String::new(),
+                    project: k
+                        .and_then(|k| self.tabs.get(k))
+                        .map(|t| t.path.display().to_string()),
+                    focus: true,
+                });
+            }
+            ShellEv::RenameGroup(k) => {
+                if let Some(g) = self.nav.groups.get(k) {
+                    self.navui.group_edit = Some(super::chrome::GroupEdit {
+                        group: Some(k),
+                        name: g.name.clone(),
+                        project: None,
+                        focus: true,
+                    });
+                }
+            }
+            ShellEv::FoldGroup(k) => {
+                if let Some(g) = self.nav.groups.get_mut(k) {
+                    g.collapsed = !g.collapsed;
+                }
+            }
+            ShellEv::GroupColor(k, c) => {
+                if let Some(g) = self.nav.groups.get_mut(k) {
+                    g.color = c;
+                }
+            }
+            ShellEv::DeleteGroup(k) => {
+                self.nav.remove_group(k);
+                self.keep_tabs_grouped();
+            }
+            ShellEv::Pin(id) => self.nav.toggle_pin(id),
+            ShellEv::Chat(repo, id) => self.go_chat(&repo, id, ctx),
+            ShellEv::MoreChats(key) => {
+                if !self.navui.side_more.remove(&key) {
+                    self.navui.side_more.insert(key);
                 }
             }
             ShellEv::ToggleRun => {
@@ -1082,6 +1334,95 @@ impl FoxGitApp {
         }
     }
 
+    /// Projects sit together with their group (groups in their order, then the rest): the
+    /// sidebar, the tab order and ⌘1…9 all follow it. Cheap when nothing moved.
+    pub(super) fn keep_tabs_grouped(&mut self) {
+        if self.nav.groups.is_empty() {
+            return;
+        }
+        let rank = |t: &super::RepoTab| self.nav.group_rank(&t.path.display().to_string());
+        if self.tabs.is_sorted_by_key(rank) {
+            return;
+        }
+        let ranks: Vec<usize> = self.tabs.iter().map(rank).collect();
+        let keep = self.active_id();
+        let mut order: Vec<usize> = (0..self.tabs.len()).collect();
+        order.sort_by_key(|&k| ranks[k]); // stable: keeps the order inside a group
+        let mut old: Vec<Option<super::RepoTab>> = self.tabs.drain(..).map(Some).collect();
+        self.tabs = order.into_iter().filter_map(|k| old[k].take()).collect();
+        self.set_active_id(keep);
+    }
+
+    /// The New group / Rename group window.
+    fn group_window(&mut self, ctx: &egui::Context) {
+        let Some(mut edit) = self.navui.group_edit.take() else {
+            return;
+        };
+        let mut keep = true;
+        let mut done = false;
+        let title = if edit.group.is_some() {
+            "Rename group"
+        } else {
+            "New project group"
+        };
+        egui::Modal::new(egui::Id::unique("group_edit")).show(ctx, |ui| {
+            ui.set_width(320.0);
+            ui.label(egui::RichText::new(title).size(15.0).strong());
+            ui.add_space(8.0);
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut edit.name)
+                    .hint_text("e.g. Foxa, Personal, Clients")
+                    .desired_width(f32::INFINITY),
+            );
+            if edit.focus {
+                r.request_focus();
+                edit.focus = false;
+            }
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let ok = !edit.name.trim().is_empty();
+                if ui
+                    .add_enabled(
+                        ok,
+                        egui::Button::new(if edit.group.is_some() {
+                            "Rename"
+                        } else {
+                            "Create"
+                        }),
+                    )
+                    .clicked()
+                    || (ok && enter)
+                {
+                    done = true;
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    keep = false;
+                }
+            });
+        });
+        if done {
+            match edit.group {
+                Some(k) => {
+                    if let Some(g) = self.nav.groups.get_mut(k) {
+                        g.name = edit.name.trim().to_string();
+                    }
+                }
+                None => {
+                    let k = self.nav.add_group(&edit.name);
+                    if let Some(p) = &edit.project {
+                        self.nav.move_to_group(p, Some(k));
+                    }
+                    self.keep_tabs_grouped();
+                }
+            }
+            return;
+        }
+        if keep {
+            self.navui.group_edit = Some(edit);
+        }
+    }
+
     /// × on a tab: it closes; when it was shown, its neighbour shows (none left: the board).
     fn close_shell_tab(&mut self, i: usize, tab: Tab, ctx: &egui::Context) {
         let Some(key) = self.tabs.get(i).map(|t| t.path.display().to_string()) else {
@@ -1102,10 +1443,17 @@ impl FoxGitApp {
 }
 
 /// A chat's right-click menu in the tree.
-fn chat_menu(ui: &mut egui::Ui, i: usize, id: u64, ev: &mut Vec<ShellEv>) {
+fn chat_menu(ui: &mut egui::Ui, i: usize, id: u64, pinned: bool, ev: &mut Vec<ShellEv>) {
     ui.set_min_width(200.0);
     if ui.button("Open").clicked() {
         ev.push(ShellEv::Go(Place::Project(i, Item::Chat(id))));
+        ui.close();
+    }
+    if ui
+        .button(if pinned { "Unpin" } else { "Pin to the top" })
+        .clicked()
+    {
+        ev.push(ShellEv::Pin(id));
         ui.close();
     }
     if ui.button("Rename…").clicked() {
@@ -1136,7 +1484,14 @@ fn chat_menu(ui: &mut egui::Ui, i: usize, id: u64, ev: &mut Vec<ShellEv>) {
 }
 
 /// A project's right-click menu in the tree.
-fn project_menu(ui: &mut egui::Ui, i: usize, path: &std::path::Path, ev: &mut Vec<ShellEv>) {
+fn project_menu(
+    ui: &mut egui::Ui,
+    i: usize,
+    path: &std::path::Path,
+    groups: &[nm::ProjectGroup],
+    in_group: Option<usize>,
+    ev: &mut Vec<ShellEv>,
+) {
     ui.set_min_width(220.0);
     if ui
         .button(format!("New chat   ({})", shell::new_workspace_shortcut()))
@@ -1145,6 +1500,27 @@ fn project_menu(ui: &mut egui::Ui, i: usize, path: &std::path::Path, ev: &mut Ve
         ev.push(ShellEv::NewChat(Some(path.to_path_buf())));
         ui.close();
     }
+    ui.menu_button("Move to group", |ui| {
+        ui.set_min_width(180.0);
+        for (k, g) in groups.iter().enumerate() {
+            let on = in_group == Some(k);
+            if ui.selectable_label(on, &g.name).clicked() {
+                ev.push(ShellEv::ToGroup(i, Some(k)));
+                ui.close();
+            }
+        }
+        if !groups.is_empty() {
+            if in_group.is_some() && ui.button("No group").clicked() {
+                ev.push(ShellEv::ToGroup(i, None));
+                ui.close();
+            }
+            ui.separator();
+        }
+        if ui.button("New group…").clicked() {
+            ev.push(ShellEv::NewGroup(Some(i)));
+            ui.close();
+        }
+    });
     if ui.button("Git — changes, history, branches").clicked() {
         ev.push(ShellEv::Main(path.to_path_buf()));
         ui.close();
@@ -1167,6 +1543,47 @@ fn project_menu(ui: &mut egui::Ui, i: usize, path: &std::path::Path, ev: &mut Ve
     ui.separator();
     if ui.button("Close project").clicked() {
         ev.push(ShellEv::Project(i, nav::RailMenu::Close));
+        ui.close();
+    }
+}
+
+/// A group header's right-click menu.
+fn group_menu(ui: &mut egui::Ui, k: usize, color: usize, ev: &mut Vec<ShellEv>) {
+    ui.set_min_width(180.0);
+    if ui.button("Rename…").clicked() {
+        ev.push(ShellEv::RenameGroup(k));
+        ui.close();
+    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (c, (r, g, b)) in nm::GROUP_COLORS.iter().enumerate() {
+            let (rect, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::click());
+            ui.painter()
+                .circle_filled(rect.center(), 7.0, egui::Color32::from_rgb(*r, *g, *b));
+            if c == color {
+                ui.painter().circle_stroke(
+                    rect.center(),
+                    8.5,
+                    Stroke::new(1.5, theme::pal(ui).text_strong),
+                );
+            }
+            if resp.clicked() {
+                ev.push(ShellEv::GroupColor(k, c));
+                ui.close();
+            }
+        }
+    });
+    if ui.button("New group…").clicked() {
+        ev.push(ShellEv::NewGroup(None));
+        ui.close();
+    }
+    ui.separator();
+    if ui
+        .button("Delete group")
+        .on_hover_text("Its projects stay — out of any group")
+        .clicked()
+    {
+        ev.push(ShellEv::DeleteGroup(k));
         ui.close();
     }
 }

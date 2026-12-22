@@ -246,6 +246,105 @@ pub fn bell_popup(ui: &mut egui::Ui, st: &mut ShellState, reviews: usize) -> Opt
     act
 }
 
+/// What a git job is doing, in words ("Push" → "Pushing…", "Commit and push" → "Committing
+/// and pushing…", "Clone shop" → "Cloning shop…").
+pub fn doing_text(title: &str) -> String {
+    const ING: &[(&str, &str)] = &[
+        ("Push", "Pushing"),
+        ("Pull", "Pulling"),
+        ("Fetch", "Fetching"),
+        ("Sync", "Syncing"),
+        ("Commit", "Committing"),
+        ("Amend", "Amending"),
+        ("Clone", "Cloning"),
+        ("Stage", "Staging"),
+        ("Unstage", "Unstaging"),
+        ("Checkout", "Checking out"),
+        ("Merge", "Merging"),
+        ("Rebase", "Rebasing"),
+        ("Interactive", "Interactive"),
+        ("Cherry-pick", "Cherry-picking"),
+        ("Revert", "Reverting"),
+        ("Create", "Creating"),
+        ("Delete", "Deleting"),
+        ("Discard", "Discarding"),
+        ("Restore", "Restoring"),
+        ("Reset", "Resetting"),
+        ("Abort", "Aborting"),
+        ("Continue", "Continuing"),
+        ("Add", "Adding"),
+        ("Remove", "Removing"),
+        ("Edit", "Editing"),
+        ("Mark", "Marking"),
+        ("Put", "Putting"),
+        ("Restack", "Restacking"),
+        ("Update", "Updating"),
+        ("Set", "Setting"),
+        ("Stash", "Stashing"),
+        ("Apply", "Applying"),
+        ("Drop", "Dropping"),
+        ("Rename", "Renaming"),
+        ("Track", "Tracking"),
+        ("Lock", "Locking"),
+        ("Unlock", "Unlocking"),
+    ];
+    let (first, rest) = title.split_once(' ').unwrap_or((title, ""));
+    let verb = ING
+        .iter()
+        .find(|(w, _)| *w == first)
+        .map_or(first, |(_, ing)| ing);
+    // "Commit and push" → "Committing and pushing"
+    let rest = rest.replacen("and push", "and pushing", 1);
+    if rest.is_empty() {
+        format!("{verb}…")
+    } else {
+        format!("{verb} {rest}…")
+    }
+}
+
+/// The status bar's job pill: a spinning arc (or ✓ / ✕ once done) and what it does, tinted.
+/// `fade` 0…1 = how much of it is left (the done flash fades out).
+pub fn job_pill(
+    ui: &mut egui::Ui,
+    text: &str,
+    color: Color32,
+    spinning: bool,
+    fade: f32,
+) -> egui::Response {
+    let font = egui::FontId::proportional(11.5);
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER);
+    // spinning: the arc before the text; done: the text (✓ / ✕) alone
+    let lead = if spinning { 22.0 } else { 10.0 };
+    let w = g.size().x + lead + 10.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+    let a = fade.clamp(0.0, 1.0);
+    let painter = ui.painter();
+    painter.rect_filled(rect, 10.0, crate::theme::alpha(color, 0.14 * a));
+    let c = pos2(rect.left() + 12.0, rect.center().y);
+    let col = crate::theme::alpha(color, a);
+    if spinning {
+        // an arc going round (one turn a second), ¾ of a circle
+        let t = ui.input(|i| i.time) as f32;
+        let start = t * std::f32::consts::TAU;
+        let pts: Vec<egui::Pos2> = (0..=24)
+            .map(|k| {
+                let ang = start + k as f32 / 24.0 * std::f32::consts::TAU * 0.75;
+                c + vec2(ang.cos(), ang.sin()) * 5.0
+            })
+            .collect();
+        painter.add(egui::Shape::line(pts, egui::Stroke::new(1.8, col)));
+        ui.ctx().request_repaint();
+    }
+    painter.galley(
+        pos2(rect.left() + lead, rect.center().y - g.size().y / 2.0),
+        g,
+        col,
+    );
+    resp
+}
+
 /// A thin progress bar; `None` = an animated "busy" stripe.
 pub fn progress_bar(ui: &mut egui::Ui, fraction: Option<f32>, color: Color32) {
     let p = pal(ui);
@@ -274,5 +373,20 @@ pub fn progress_bar(ui: &mut egui::Ui, fraction: Option<f32>, color: Color32) {
             }
             ui.ctx().request_repaint_after(Duration::from_millis(40));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn doing_text_says_what_runs() {
+        assert_eq!(super::doing_text("Push"), "Pushing…");
+        assert_eq!(
+            super::doing_text("Commit and push"),
+            "Committing and pushing…"
+        );
+        assert_eq!(super::doing_text("Clone foxa-math"), "Cloning foxa-math…");
+        assert_eq!(super::doing_text("Checkout main"), "Checking out main…");
+        assert_eq!(super::doing_text("Bisect: reset"), "Bisect: reset…");
     }
 }

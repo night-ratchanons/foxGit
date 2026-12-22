@@ -92,6 +92,9 @@ pub struct RepoTab {
     pub history_range: (usize, usize),
 
     pub commit_msg: String,
+    /// The git jobs of this project running or waiting now (their titles, running first) —
+    /// set by the app each frame, so buttons can say "Pushing…".
+    pub jobs: Vec<String>,
     pub amend: bool,
     pub push_after_commit: bool,
 
@@ -174,6 +177,7 @@ impl RepoTab {
             scroll_to_selected: false,
             history_range: (0, 0),
             commit_msg: String::new(),
+            jobs: Vec::new(),
             amend: false,
             push_after_commit: false,
             load_error: None,
@@ -406,6 +410,15 @@ pub enum JobKind {
     },
 }
 
+impl JobKind {
+    fn title(&self) -> String {
+        match self {
+            JobKind::Op(op) => op.title(),
+            JobKind::Clone { name, .. } => format!("Clone {name}"),
+        }
+    }
+}
+
 struct Job {
     tab_id: Option<u64>,
     dir: PathBuf,
@@ -543,6 +556,8 @@ struct PendingPublish {
 /// Things the UI asks the app to do (collected during a frame, applied afterwards).
 pub enum Action {
     Run(Op),
+    /// Commit everything: stage all, then this commit (through the guard, once it's staged).
+    CommitAll(Op),
     Dialog(Dialog),
     Refresh,
     Notify(String, bool),
@@ -558,6 +573,9 @@ pub enum Action {
     NewAgentTask(String),
     /// The New chat page with this in its box (✨ Ask about it on a commit).
     AskInNewChat(String),
+    /// The New chat page with this in its box, working right in the project's folder (a merge
+    /// conflict is there, not in a copy).
+    AskHere(String),
     /// Show a GitHub Actions run (and job) of the active repository in GitHub mode.
     OpenRun(u64, Option<u64>),
     /// Show a pull request of the active repository in GitHub mode.
@@ -593,6 +611,37 @@ pub enum Action {
 /// Branches FoxLayers deleted in a repository: [(name, tip)] and when (unix seconds).
 type DeletedBranches = (PathBuf, Vec<(String, String)>, i64);
 
+/// The light that runs along under the tab strip while a git job works: a soft segment
+/// that eases across, then comes again.
+fn job_line(painter: &egui::Painter, line: egui::Rect, color: egui::Color32, time: f64) {
+    let w = line.width();
+    let seg = (w * 0.28).max(80.0);
+    let t = ((time * 0.7).fract()) as f32;
+    // ease in and out across the strip
+    let e = t * t * (3.0 - 2.0 * t);
+    let x = line.left() - seg + e * (w + seg);
+    let steps = 24;
+    for k in 0..steps {
+        let a = k as f32 / steps as f32;
+        let b = (k + 1) as f32 / steps as f32;
+        let x0 = (x + a * seg).clamp(line.left(), line.right());
+        let x1 = (x + b * seg).clamp(line.left(), line.right());
+        if x1 <= x0 {
+            continue;
+        }
+        // brightest in the middle of the segment
+        let glow = 1.0 - ((a + b) - 1.0).abs();
+        painter.rect_filled(
+            egui::Rect::from_min_max(egui::pos2(x0, line.top()), egui::pos2(x1, line.bottom())),
+            0.0,
+            crate::theme::alpha(color, 0.15 + 0.85 * glow),
+        );
+    }
+}
+
+/// The zoom of Settings → General → Compact.
+pub(super) const COMPACT_ZOOM: f32 = 0.9;
+
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 struct Saved {
     open_tabs: Vec<String>,
@@ -610,6 +659,9 @@ struct Saved {
     /// The theme follows the system's appearance (dark / light).
     #[serde(default)]
     theme_system: Option<bool>,
+    /// Compact: everything a little smaller and denser (zoom 0.9).
+    #[serde(default)]
+    compact: bool,
     #[serde(default)]
     auto_fetch_min: Option<u32>,
     /// Commit / push guard (secrets, big files); on unless turned off.
@@ -735,6 +787,8 @@ pub struct FoxGitApp {
     dark: bool,
     /// The theme follows the system (Settings → General → Theme: System).
     theme_system: bool,
+    /// Settings → General → Compact (the zoom factor follows it).
+    compact: bool,
 
     show_launcher: bool,
     launcher: LauncherState,
@@ -747,6 +801,10 @@ pub struct FoxGitApp {
     queue: VecDeque<Job>,
     running: Option<String>,
     running_tab: Option<u64>,
+    /// When the running job started (the status bar's clock).
+    running_since: Option<Instant>,
+    /// The job that just ended (title, ok, when): the status bar flashes ✓ / ✕ for a moment.
+    last_job: Option<(String, bool, Instant)>,
 
     log: Vec<LogEntry>,
     show_log: bool,
@@ -828,6 +886,8 @@ pub struct FoxGitApp {
     /// The quick panel under the menu bar wolf (`app/popover.rs`).
     popover: popover::Popover,
     publish: Option<PendingPublish>,
+    /// Commit all: the commit that waits for its Stage all job (tab id, the commit).
+    commit_after_stage: Option<(u64, Op)>,
     next_tag: u64,
     agents: agents::Agents,
     /// Agent usage / plan limits (toolbar chip, Usage window).
@@ -888,6 +948,9 @@ impl FoxGitApp {
             saved.theme_system.unwrap_or(true)
         };
         crate::theme::install_fonts(&cc.egui_ctx);
+        if saved.compact {
+            cc.egui_ctx.set_zoom_factor(COMPACT_ZOOM);
+        }
         agents::custom::set(saved.custom_agents.clone());
         agents::hooks::start(&cc.egui_ctx); // before the chats get their environment
         crate::notifications::install(&cc.egui_ctx); // their clicks open chats
@@ -913,6 +976,7 @@ impl FoxGitApp {
             },
             dark,
             theme_system,
+            compact: saved.compact,
             show_launcher: false,
             launcher: LauncherState::default(),
             scan_rx: None,
@@ -923,6 +987,8 @@ impl FoxGitApp {
             queue: VecDeque::new(),
             running: None,
             running_tab: None,
+            running_since: None,
+            last_job: None,
             log: Vec::new(),
             show_log: false,
             console_input: String::new(),
@@ -991,6 +1057,7 @@ impl FoxGitApp {
             told_menubar: false,
             popover: Default::default(),
             publish: None,
+            commit_after_stage: None,
             next_tag: 1,
             agents: agents::Agents::new(
                 &cc.egui_ctx,
@@ -1725,6 +1792,23 @@ impl FoxGitApp {
         self.toast = Some((text, ok, Instant::now()));
     }
 
+    /// Each project's running / waiting git jobs (`RepoTab::jobs`), once a frame.
+    fn refresh_tab_jobs(&mut self) {
+        for t in &mut self.tabs {
+            t.jobs.clear();
+            if self.running_tab == Some(t.id) {
+                if let Some(r) = &self.running {
+                    t.jobs.push(r.clone());
+                }
+            }
+            for j in &self.queue {
+                if j.tab_id == Some(t.id) {
+                    t.jobs.push(j.kind.title());
+                }
+            }
+        }
+    }
+
     fn enqueue(&mut self, tab_id: Option<u64>, dir: PathBuf, kind: JobKind) {
         self.queue.push_back(Job {
             tab_id,
@@ -1748,6 +1832,8 @@ impl FoxGitApp {
         while let Ok(done) = self.job_rx.try_recv() {
             self.running = None;
             self.running_tab = None;
+            self.running_since = None;
+            self.last_job = Some((done.title.clone(), done.ok, Instant::now()));
             let repo = done
                 .tab_id
                 .and_then(|id| self.tabs.iter().find(|t| t.id == id))
@@ -1769,7 +1855,11 @@ impl FoxGitApp {
             if let Some(url) = &done.clone_url {
                 self.github.clone_done(url, done.ok, &done.text);
             }
-            if done.clone_url.is_some() || done.title.starts_with("Push") || done.title == "Pull" {
+            if done.clone_url.is_some()
+                || done.title.starts_with("Push")
+                || done.title == "Pull"
+                || done.title == "Sync"
+            {
                 let first = crate::git::failure_line(&done.text);
                 os_notify(
                     ctx,
@@ -1786,13 +1876,32 @@ impl FoxGitApp {
                 let first = crate::git::failure_line(&done.text);
                 self.notify(format!("{} failed: {first}", done.title), false);
             }
+            // Commit all: everything is staged now — commit it (the guard looks at it first)
+            if done.title == Op::StageAll.title() {
+                if let Some((id, op)) = self.commit_after_stage.take() {
+                    if done.ok && done.tab_id == Some(id) && self.active_id() == Some(id) {
+                        match self.guard_check(&op) {
+                            Some(d) => self.dialog = Some(d),
+                            None => {
+                                let dir = self.tabs[self.active].path.clone();
+                                self.enqueue(Some(id), dir, JobKind::Op(op));
+                            }
+                        }
+                    } else if done.ok {
+                        self.notify(
+                            "Everything is staged — commit it from Git → Changes".into(),
+                            true,
+                        );
+                    }
+                }
+            }
             if let Some(path) = done.open_after {
                 if done.ok {
                     self.open_repo(&path);
                     self.github.invalidate_local();
                 }
             }
-            if done.ok && done.title.starts_with("Push") {
+            if done.ok && (done.title.starts_with("Push") || done.title == "Sync") {
                 self.watch_pushed_ci(done.tab_id, &done.title);
             }
             match done.after {
@@ -1863,6 +1972,7 @@ impl FoxGitApp {
                 }
                 self.running = Some(title.clone());
                 self.running_tab = job.tab_id;
+                self.running_since = Some(Instant::now());
                 let tx = self.job_tx.clone();
                 let ctx = ctx.clone();
                 std::thread::spawn(move || {
@@ -1906,6 +2016,13 @@ impl FoxGitApp {
                     }
                 }
                 Action::Dialog(d) => self.dialog = Some(d),
+                Action::CommitAll(op) => {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        let (id, dir) = (tab.id, tab.path.clone());
+                        self.enqueue(Some(id), dir, JobKind::Op(Op::StageAll));
+                        self.commit_after_stage = Some((id, op));
+                    }
+                }
                 Action::Wc(a) => self.wc_action(a, ctx),
                 Action::Notify(text, ok) => self.notify(text, ok),
                 Action::AiCommitMessage => {
@@ -2065,6 +2182,11 @@ impl FoxGitApp {
                 Action::AskInNewChat(text) => {
                     self.new_workspace(None);
                     self.navui.new_chat.fill(&text);
+                }
+                Action::AskHere(text) => {
+                    self.new_workspace(None);
+                    self.navui.new_chat.fill(&text);
+                    self.navui.new_chat.copy = None;
                 }
                 Action::NewAgentTask(prompt) => {
                     if let Some(tab) = self.tabs.get(self.active) {
@@ -2719,12 +2841,16 @@ impl FoxGitApp {
                     "Commit"
                 }
             }
-            Op::Push { .. } => {
+            Op::Push { .. } | Op::Sync { push: true, .. } => {
                 if let (true, Some(h)) = (self.guard_on, head()) {
                     found = crate::guard::scan_unpushed(repo, h);
                 }
                 push_to = tab.refs.head_name.clone();
-                "Push"
+                if matches!(op, Op::Sync { .. }) {
+                    "Sync"
+                } else {
+                    "Push"
+                }
             }
             Op::PushTo {
                 local,
@@ -4680,12 +4806,14 @@ impl FoxGitApp {
             View::FileStatus | View::History => {
                 // the Git tab: Changes / History and the branches, stashes, tags … on the left,
                 // the page's name and the git actions above it
-                egui::Panel::left("git_side")
-                    .resizable(true)
-                    .default_size(220.0)
-                    .size_range(180.0..=400.0)
-                    .frame(egui::Frame::new().fill(p.mantle))
-                    .show(ui, |ui| self.git_side(ui, actions));
+                if chrome::git_side_open(ui.ctx()) {
+                    egui::Panel::left("git_side")
+                        .resizable(true)
+                        .default_size(220.0)
+                        .size_range(180.0..=400.0)
+                        .frame(egui::Frame::new().fill(p.mantle))
+                        .show(ui, |ui| self.git_side(ui, actions));
+                }
                 egui::Panel::top("sc_toolbar")
                     .show_separator_line(false)
                     .frame(theme::panel(p.base, 28, 4))
@@ -4763,6 +4891,18 @@ impl FoxGitApp {
             if let Some(j) = jump {
                 self.jump(j, ctx);
             }
+        }
+        // ⌘⇧N (macOS): New chat in… — pick the project in the jump bar (before ⌘N, which
+        // would take it too: egui's key match ignores Shift)
+        if cfg!(target_os = "macos")
+            && self.dialog.is_none()
+            && !self.tabs.is_empty()
+            && ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::N)
+            })
+        {
+            let items = self.new_chat_items();
+            self.palette.open(items);
         }
         // ⌘N (Ctrl+Shift+N): New chat in the current project
         if (cfg!(target_os = "macos") || shell_keys)
@@ -5135,6 +5275,8 @@ impl eframe::App for FoxGitApp {
 
         // the chat-first shell: the status bar along the whole bottom, the sidebar (projects →
         // chats), the shown project's tabs over the page
+        self.keep_tabs_grouped();
+        self.refresh_tab_jobs();
         let strip = if p.dark { p.crust } else { p.rail };
         let place = self.place(&ctx);
         egui::Panel::bottom("statusbar")
@@ -5150,11 +5292,25 @@ impl eframe::App for FoxGitApp {
             .frame(egui::Frame::new().fill(p.mantle))
             .show(ui, |ui| self.sidebar_ui(ui, &ws, place, &mut actions));
         let place = self.place(&ctx);
-        egui::Panel::top("tabbar")
+        let bar = egui::Panel::top("tabbar")
             .exact_size(crate::nav::TABS_H)
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(strip))
             .show(ui, |ui| self.tab_bar_ui(ui, &ws, place));
+        // a git job runs: a light runs along under the tab strip
+        if self.running.is_some() {
+            let r = bar.response.rect;
+            let line = egui::Rect::from_min_max(
+                egui::pos2(r.left(), r.bottom() - 2.0),
+                egui::pos2(r.right(), r.bottom()),
+            );
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("job_line"),
+            ));
+            job_line(&painter, line, p.accent_hover, ctx.input(|i| i.time));
+            ctx.request_repaint();
+        }
         self.git_missing_banner(ui);
 
         // level 3: what the menu picked
@@ -5283,6 +5439,7 @@ impl eframe::App for FoxGitApp {
             dark: Some(self.dark),
             look: LOOK,
             theme_system: Some(self.theme_system),
+            compact: self.compact,
             auto_fetch_min: Some(self.auto_fetch_min),
             guard: Some(self.guard_on),
             protected_branches: Some(self.protected_branches.clone()),

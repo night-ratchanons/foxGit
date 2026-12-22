@@ -2326,8 +2326,14 @@ fn commit_box(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         );
     }
 
+    // nothing staged: Commit all stages everything first
+    // (never over conflicts: staging a conflicted file would commit its markers)
+    let all = tab.status.staged.is_empty()
+        && !tab.amend
+        && !tab.status.unstaged.is_empty()
+        && tab.conflicted().is_empty();
     let can_commit = !tab.commit_msg.trim().is_empty()
-        && (!tab.status.staged.is_empty() || tab.amend)
+        && (!tab.status.staged.is_empty() || tab.amend || all)
         && crate::wc::commitx::message_ready(tab);
     let shortcut =
         resp.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
@@ -2345,12 +2351,33 @@ fn commit_box(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
         ui.checkbox(&mut tab.push_after_commit, "Push changes immediately");
         crate::wc::commitx::options_menu(ui, tab, actions);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let label = if tab.push_after_commit {
-                "  Commit & Push  "
-            } else {
-                "  Commit  "
+            let n = tab.status.unstaged.len();
+            let label = match (all, tab.push_after_commit) {
+                (true, true) => format!("  Commit all {n} & Push  "),
+                (true, false) => format!("  Commit all {n}  "),
+                (false, true) => "  Commit & Push  ".to_string(),
+                (false, false) => "  Commit  ".to_string(),
             };
-            if theme::primary_button(ui, label, can_commit).clicked() || (shortcut && can_commit) {
+            // a commit of this project runs: it says so (and can't be pressed twice)
+            let committing = tab
+                .jobs
+                .iter()
+                .find(|t| t.starts_with("Commit") || t.starts_with("Amend") || *t == "Stage all")
+                .cloned();
+            let label = match &committing {
+                Some(j) => format!("  {}  ", crate::shell::doing_text(j)),
+                None => label,
+            };
+            let r = theme::primary_button(ui, &label, can_commit && committing.is_none());
+            if committing.is_some() {
+                ui.add(egui::Spinner::new().size(14.0));
+            }
+            let r = if all {
+                r.on_hover_text("Nothing is staged: this stages every change and commits it")
+            } else {
+                r
+            };
+            if r.clicked() || (shortcut && can_commit) {
                 // First push of a branch (e.g. a remote was just added): set its upstream.
                 let has_upstream = tab.head_branch().is_some_and(|b| b.upstream.is_some());
                 let upstream = match (&tab.refs.head_name, tab.refs.remote_names.first()) {
@@ -2361,16 +2388,21 @@ fn commit_box(ui: &mut egui::Ui, tab: &mut RepoTab, actions: &mut Vec<Action>) {
                     }
                     _ => None,
                 };
-                actions.push(Action::Run(Op::Commit {
+                let op = Op::Commit {
                     message: crate::wc::commitx::message_to_commit(tab),
                     amend: tab.amend,
                     upstream,
                     push: tab.push_after_commit,
                     opts: tab.wc.commit.opts.clone(),
-                }));
+                };
+                actions.push(if all {
+                    Action::CommitAll(op)
+                } else {
+                    Action::Run(op)
+                });
             }
-            if tab.status.staged.is_empty() && !tab.amend {
-                ui.label(RichText::new("Stage files to commit").weak());
+            if tab.status.staged.is_empty() && !tab.amend && !all && committing.is_none() {
+                ui.label(RichText::new("Nothing to commit").weak());
             }
         });
     });

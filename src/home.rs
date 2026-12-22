@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
-pub use composer::Composer;
+pub use composer::{BoxOpts, Composer};
 
 /// What Home asks the app to do.
 pub enum HomeEvent {
@@ -509,7 +509,17 @@ fn hero(ui: &mut egui::Ui, st: &mut HomeState, d: &HomeData<'_>, out: &mut Vec<H
                     p.text_strong,
                 ));
                 ui.add_space(12.0);
-                st.composer.ui(ui, d, out);
+                st.composer.chat_ui(
+                    ui,
+                    d,
+                    out,
+                    BoxOpts {
+                        project: true,
+                        tasks: false,
+                        more: false,
+                        ideas: true,
+                    },
+                );
             });
         });
     });

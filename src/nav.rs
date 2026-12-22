@@ -404,6 +404,70 @@ pub fn side_heading(ui: &mut egui::Ui, text: &str, plus_tip: &str) -> Response {
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A project group's header in the sidebar: caret · colour dot · NAME · what waits inside
+/// (when folded). `collapsed` None = it can't fold (no caret). Click folds it; right-click is its
+/// menu (the caller's).
+pub fn group_header(
+    ui: &mut egui::Ui,
+    name: &str,
+    color: Color32,
+    collapsed: Option<bool>,
+    needs: usize,
+) -> Response {
+    let p = pal(ui);
+    let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+    let rect = outer.shrink2(vec2(8.0, 1.0));
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 6.0, p.hover);
+    }
+    let cy = rect.center().y;
+    if let Some(c) = collapsed {
+        theme::paint_caret(ui.painter(), pos2(rect.left() + 10.0, cy), !c, p.faint);
+    }
+    let collapsed = collapsed.unwrap_or(false);
+    ui.painter()
+        .circle_filled(pos2(rect.left() + 24.0, cy), 4.0, color);
+    let right = rect.right() - 8.0;
+    let mut limit = right;
+    if collapsed && needs > 0 {
+        let t = needs.to_string();
+        let tw = ui
+            .painter()
+            .layout_no_wrap(t.clone(), FontId::proportional(10.5), p.yellow)
+            .size()
+            .x;
+        let w = (tw + 10.0).max(18.0);
+        theme::paint_pill(
+            ui.painter(),
+            right - w,
+            cy,
+            &t,
+            theme::alpha(p.yellow, 0.18),
+            p.yellow,
+        );
+        limit -= w + 6.0;
+    }
+    let g = ui.painter().layout_job(caps_job(name, 10.5, p.subtext));
+    let max_w = (limit - (rect.left() + 34.0)).max(8.0);
+    let g = if g.size().x > max_w {
+        ellipsized(
+            ui.painter(),
+            name,
+            FontId::proportional(10.5),
+            p.subtext,
+            max_w,
+        )
+    } else {
+        g
+    };
+    ui.painter().galley(
+        pos2(rect.left() + 34.0, cy - g.size().y / 2.0),
+        g,
+        p.subtext,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// A project of the sidebar's tree.
 pub struct TreeProject<'a> {
     pub initials: &'a str,
@@ -525,6 +589,27 @@ pub fn tree_row(
     right: Right<'_>,
     selected: bool,
 ) -> Response {
+    tree_row_ex(ui, lead, label, right, selected, RowMark::default())
+}
+
+/// What a chat row says besides its title.
+#[derive(Clone, Copy, Default)]
+pub struct RowMark {
+    /// It said something since you last looked: a dot and a stronger title.
+    pub unread: bool,
+    /// Pinned to the top of its project.
+    pub pinned: bool,
+}
+
+/// A tree row with marks (a chat of the sidebar).
+pub fn tree_row_ex(
+    ui: &mut egui::Ui,
+    lead: Lead<'_>,
+    label: &str,
+    right: Right<'_>,
+    selected: bool,
+    mark: RowMark,
+) -> Response {
     let p = pal(ui);
     let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
     if !ui.is_rect_visible(outer) {
@@ -546,9 +631,27 @@ pub fn tree_row(
     };
     paint_lead(ui, &painter, lead, pos2(rect.left() + 26.0, cy), p.subtext);
     let x = rect.left() + 38.0;
-    let limit = paint_right(&painter, p, right, rect.right() - 8.0, cy, selected);
-    let g = if selected {
-        let mut job = theme::weighted_job(label, FONT, theme::MEDIUM, fg);
+    let mut limit = paint_right(&painter, p, right, rect.right() - 8.0, cy, selected);
+    if mark.unread {
+        painter.circle_filled(pos2(limit - 5.0, cy), 3.5, p.accent_hover);
+        limit -= 14.0;
+    }
+    if mark.pinned {
+        crate::icons::paint(&painter, "pin", pos2(limit - 7.0, cy), 12.0, p.faint);
+        limit -= 18.0;
+    }
+    let fg = if mark.unread && !selected {
+        p.text_strong
+    } else {
+        fg
+    };
+    let g = if selected || mark.unread {
+        let weight = if mark.unread {
+            theme::SEMIBOLD
+        } else {
+            theme::MEDIUM
+        };
+        let mut job = theme::weighted_job(label, FONT, weight, fg);
         job.wrap = egui::text::TextWrapping::truncate_at_width((limit - x).max(8.0));
         painter.layout_job(job)
     } else {
@@ -725,6 +828,37 @@ pub fn status_item(ui: &mut egui::Ui, icon: Option<&str>, text: &str, color: Col
 /// or a coloured dot; the shown one is filled.
 pub fn sub_tab(ui: &mut egui::Ui, icon: &str, label: &str, right: Right<'_>, on: bool) -> Response {
     let p = pal(ui);
+    if label.is_empty() {
+        // icon only; a count sits on the icon's corner
+        let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 30.0), Sense::click());
+        if !ui.is_rect_visible(rect) {
+            return resp;
+        }
+        let painter = ui.painter();
+        paint_row_bg(painter, p, rect, on, resp.hovered());
+        let c = rect.center();
+        crate::icons::paint(
+            painter,
+            icon,
+            c,
+            15.0,
+            if on {
+                p.accent
+            } else if resp.hovered() {
+                p.text
+            } else {
+                p.subtext
+            },
+        );
+        if let Right::Badge(t) | Right::Pill(t, _) | Right::Color(t, _) | Right::Faint(t) = right {
+            let g = painter.layout_no_wrap(t.to_string(), FontId::proportional(9.0), p.on_accent);
+            let w = (g.size().x + 6.0).max(13.0);
+            let r = Rect::from_center_size(pos2(c.x + 9.0, c.y - 7.0), vec2(w, 13.0));
+            painter.rect_filled(r, 6.5, p.yellow);
+            painter.galley(r.center() - g.size() / 2.0, g, p.on_accent);
+        }
+        return resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
     let font = FontId::proportional(12.5);
     let g = ui
         .painter()

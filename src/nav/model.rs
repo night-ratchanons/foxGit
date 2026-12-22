@@ -335,9 +335,129 @@ pub struct NavSaved {
     /// shows it again).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<u64>,
+    /// Chats pinned to the top of their project in the sidebar.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<u64>,
+    /// When each chat was last looked at (Unix seconds): one whose `Ws::since` (the end of its
+    /// last turn / its last ask) is later is unread.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub seen: BTreeMap<u64, i64>,
+    /// The sidebar's project groups, in their order (projects without one come after them).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<ProjectGroup>,
 }
 
+/// A group of projects in the sidebar ("Foxa", "Personal" …).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectGroup {
+    pub name: String,
+    /// Index into `GROUP_COLORS`.
+    pub color: usize,
+    /// Folded: only its header shows (with what needs you inside).
+    pub collapsed: bool,
+    /// Its projects' paths.
+    pub projects: Vec<String>,
+}
+
+/// Colours a group can have (RGB), picked from its header's menu.
+pub const GROUP_COLORS: [(u8, u8, u8); 8] = [
+    (45, 106, 85),   // green (the accent)
+    (59, 130, 246),  // blue
+    (139, 92, 246),  // violet
+    (236, 72, 153),  // pink
+    (239, 68, 68),   // red
+    (245, 158, 11),  // amber
+    (20, 184, 166),  // teal
+    (107, 114, 128), // grey
+];
+
 impl NavSaved {
+    // ---- pinned chats
+
+    pub fn toggle_pin(&mut self, id: u64) {
+        if let Some(k) = self.pinned.iter().position(|p| *p == id) {
+            self.pinned.remove(k);
+        } else {
+            self.pinned.push(id);
+        }
+    }
+
+    pub fn is_pinned(&self, id: u64) -> bool {
+        self.pinned.contains(&id)
+    }
+
+    // ---- read / unread
+
+    /// A chat seen in the list: the first time it counts as read (so nothing lights up after
+    /// an update); `shown` = it's on screen now, so whatever it says is read.
+    pub fn observe(&mut self, id: u64, since: Option<i64>, shown: bool, now: i64) {
+        let at = since.unwrap_or(0);
+        let e = self.seen.entry(id).or_insert(at);
+        if shown {
+            *e = (*e).max(at).max(now);
+        }
+    }
+
+    /// It said something (ended a turn / asked) after it was last looked at.
+    pub fn unread(&self, id: u64, since: Option<i64>) -> bool {
+        match (since, self.seen.get(&id)) {
+            (Some(s), Some(seen)) => s > *seen,
+            _ => false,
+        }
+    }
+
+    /// Forget chats that are gone (keeps the saved state small).
+    pub fn prune_seen(&mut self, alive: &[u64]) {
+        if self.seen.len() > alive.len() + 50 {
+            self.seen.retain(|id, _| alive.contains(id));
+        }
+        self.pinned.retain(|id| alive.contains(id));
+    }
+
+    // ---- project groups
+
+    /// The group a project is in.
+    pub fn group_of(&self, path: &str) -> Option<usize> {
+        self.groups
+            .iter()
+            .position(|g| g.projects.iter().any(|p| p == path))
+    }
+
+    /// Put a project in a group (None = out of every group).
+    pub fn move_to_group(&mut self, path: &str, group: Option<usize>) {
+        for g in &mut self.groups {
+            g.projects.retain(|p| p != path);
+        }
+        if let Some(g) = group.and_then(|k| self.groups.get_mut(k)) {
+            g.projects.push(path.to_string());
+        }
+    }
+
+    /// A new group (its colour the next one along); returns its index.
+    pub fn add_group(&mut self, name: &str) -> usize {
+        let color = self.groups.len() % GROUP_COLORS.len();
+        self.groups.push(ProjectGroup {
+            name: name.trim().to_string(),
+            color,
+            collapsed: false,
+            projects: Vec::new(),
+        });
+        self.groups.len() - 1
+    }
+
+    /// Remove a group; its projects stay, out of any group.
+    pub fn remove_group(&mut self, k: usize) {
+        if k < self.groups.len() {
+            self.groups.remove(k);
+        }
+    }
+
+    /// Where a project sorts: its group's place, projects without one last.
+    pub fn group_rank(&self, path: &str) -> usize {
+        self.group_of(path).unwrap_or(self.groups.len())
+    }
+
     /// Hide a chat from the sidebar.
     pub fn hide(&mut self, id: u64) {
         if !self.hidden.contains(&id) {
@@ -523,6 +643,46 @@ mod tests {
     use super::*;
     use crate::agents::AgentKind;
     use std::path::PathBuf;
+
+    #[test]
+    fn unread_pins_and_groups() {
+        let mut n = NavSaved::default();
+        // first sight counts as read; a later turn end makes it unread until it's shown
+        n.observe(7, Some(100), false, 500);
+        assert!(!n.unread(7, Some(100)));
+        assert!(n.unread(7, Some(200)));
+        n.observe(7, Some(200), true, 600);
+        assert!(!n.unread(7, Some(200)));
+        assert!(!n.unread(8, Some(10)), "never seen = read");
+        // pins
+        n.toggle_pin(7);
+        assert!(n.is_pinned(7));
+        n.toggle_pin(7);
+        assert!(!n.is_pinned(7));
+        n.toggle_pin(9);
+        n.prune_seen(&[7]);
+        assert!(!n.is_pinned(9), "a pin of a chat that's gone is dropped");
+        // groups
+        let a = n.add_group(" Foxa ");
+        let b = n.add_group("Personal");
+        assert_eq!(n.groups[a].name, "Foxa");
+        assert_ne!(n.groups[a].color, n.groups[b].color);
+        n.move_to_group("/p/one", Some(b));
+        n.move_to_group("/p/one", Some(a));
+        assert_eq!(n.group_of("/p/one"), Some(a));
+        assert!(
+            n.groups[b].projects.is_empty(),
+            "a project is in one group only"
+        );
+        assert_eq!(n.group_rank("/p/two"), 2, "no group = after every group");
+        n.remove_group(a);
+        assert_eq!(n.group_of("/p/one"), None);
+        assert_eq!(n.groups.len(), 1);
+        // older saves (no new fields) still load
+        let old: NavSaved = serde_json::from_str(r#"{"projects":{},"hidden":[3]}"#).unwrap();
+        assert_eq!(old.hidden, vec![3]);
+        assert!(old.groups.is_empty() && old.pinned.is_empty());
+    }
 
     fn ws(group: ChatGroup) -> Ws {
         Ws {

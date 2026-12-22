@@ -1279,6 +1279,12 @@ pub enum Op {
     Pull {
         rebase: bool,
     },
+    /// The status bar's Sync: pull the tracked branch in (merge), then push — one job; a pull
+    /// that stops (a conflict) doesn't push.
+    Sync {
+        pull: bool,
+        push: bool,
+    },
     Push {
         set_upstream: Option<(String, String)>,
         force: bool,
@@ -1531,6 +1537,7 @@ impl Op {
             Op::Rebase(b) => format!("Rebase onto {b}"),
             Op::Fetch => "Fetch".into(),
             Op::Pull { .. } => "Pull".into(),
+            Op::Sync { .. } => "Sync".into(),
             Op::Push { .. } => "Push".into(),
             Op::PushTo {
                 remote,
@@ -1777,6 +1784,16 @@ impl Op {
                 s(&["pull", if *rebase { "--rebase" } else { "--no-rebase" }]),
                 None,
             )],
+            Op::Sync { pull, push } => {
+                let mut v = Vec::new();
+                if *pull {
+                    v.push((s(&["pull", "--no-rebase"]), None));
+                }
+                if *push {
+                    v.push((s(&["push"]), None));
+                }
+                v
+            }
             Op::Push {
                 set_upstream,
                 force,
@@ -2174,6 +2191,72 @@ pub fn init_repo(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// Sync = pull (merge) then push: a branch 1 ahead / 1 behind ends even with its remote.
+    #[test]
+    fn sync_pulls_then_pushes() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let bare = root.join("remote.git");
+        let run = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(root, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        for who in ["a", "b"] {
+            run(root, &["clone", "-q", bare.to_str().unwrap(), who]);
+            let d = root.join(who);
+            run(&d, &["config", "user.email", "t@t"]);
+            run(&d, &["config", "user.name", "t"]);
+            run(&d, &["config", "commit.gpgsign", "false"]);
+        }
+        let (a, b) = (root.join("a"), root.join("b"));
+        fs::write(a.join("one"), "1").unwrap();
+        run(&a, &["add", "."]);
+        run(&a, &["commit", "-qm", "one"]);
+        run(&a, &["push", "-q", "-u", "origin", "main"]);
+        run(&b, &["pull", "-q"]);
+        // b moves on and pushes; a commits too: a is 1 ahead, 1 behind
+        fs::write(b.join("theirs"), "t").unwrap();
+        run(&b, &["add", "."]);
+        run(&b, &["commit", "-qm", "theirs"]);
+        run(&b, &["push", "-q"]);
+        fs::write(a.join("mine"), "m").unwrap();
+        run(&a, &["add", "."]);
+        run(&a, &["commit", "-qm", "mine"]);
+        run(&a, &["fetch", "-q"]);
+        let out = Op::Sync {
+            pull: true,
+            push: true,
+        }
+        .run(&a);
+        assert!(out.ok, "{}", out.text);
+        run(&a, &["fetch", "-q"]);
+        let st = std::process::Command::new("git")
+            .args(["status", "-sb"])
+            .current_dir(&a)
+            .output()
+            .unwrap();
+        let line = String::from_utf8_lossy(&st.stdout)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_string();
+        assert!(
+            !line.contains("ahead") && !line.contains("behind"),
+            "{line}"
+        );
+        assert!(a.join("theirs").exists(), "their commit came in");
+    }
 
     #[test]
     fn failure_line_says_what_went_wrong() {

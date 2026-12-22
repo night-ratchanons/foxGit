@@ -92,7 +92,7 @@ impl Page {
     fn keywords(self) -> &'static str {
         match self {
             Page::General => {
-                "appearance theme dark light tabs project menu bar wolf keep running window close quit terminal font size editor vscode cursor zed open floating float status capsule bubble overlay pet"
+                "appearance theme dark light density compact dense zoom smaller tabs project menu bar wolf keep running window close quit terminal font size editor vscode cursor zed open floating float status capsule bubble overlay pet"
             }
             Page::Notifications => {
                 "notifications notification banner system allow permission sound sounds chime alert ding beep volume mute quiet finished needs you new work review ci"
@@ -532,6 +532,17 @@ impl FoxGitApp {
                     self.dark = t == egui::Theme::Dark;
                 }
                 self.apply_theme(ui.ctx());
+            }
+            ui.end_row();
+            ui.label("Density");
+            let mut idx = usize::from(self.compact);
+            if theme::segmented(ui, &["Comfortable", "Compact"], &mut idx) {
+                self.compact = idx == 1;
+                ui.ctx().set_zoom_factor(if self.compact {
+                    super::COMPACT_ZOOM
+                } else {
+                    1.0
+                });
             }
             ui.end_row();
             ui.label("Project tabs");

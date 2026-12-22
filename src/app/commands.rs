@@ -8,6 +8,26 @@ use eframe::egui;
 use std::path::Path;
 
 impl FoxGitApp {
+    /// "New chat in <project>" for every open project (⌘⇧N lists only these).
+    pub(super) fn new_chat_items(&self) -> Vec<Item> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(k, t)| {
+                let it = Item::new(
+                    "New chat in",
+                    format!("New chat in {}", t.name),
+                    Cmd::NewChatIn(t.path.clone()),
+                );
+                if k == self.active {
+                    it.hint(crate::shell::new_workspace_shortcut())
+                } else {
+                    it
+                }
+            })
+            .collect()
+    }
+
     pub(super) fn palette_items(&mut self) -> Vec<Item> {
         let mut v = Vec::new();
         let in_repo = !self.tabs.is_empty() && !self.show_launcher;
@@ -27,6 +47,7 @@ impl FoxGitApp {
             };
             v.push(Item::new("Workspace", label, cmd).hint(hint));
         }
+        v.extend(self.new_chat_items());
         if in_repo {
             v.push(
                 Item::new("Workspace", "New workspace…", Cmd::NewWorkspace)
@@ -249,6 +270,11 @@ impl FoxGitApp {
                 }
             }
             Cmd::NewWorkspace => self.new_workspace(None),
+            Cmd::NewChatIn(p) => self.new_workspace(Some(p)),
+            Cmd::AskIn(p, text) => {
+                self.new_workspace(Some(p));
+                self.navui.new_chat.fill(&text);
+            }
             Cmd::Actions => {
                 self.tabs[i].view = View::GitHub;
                 let path = self.tabs[i].path.clone();
@@ -389,6 +415,29 @@ impl FoxGitApp {
         }
         for part in v.split(',') {
             let (k, arg) = part.split_once(':').unwrap_or((part, ""));
+            // demos of what lives in the Git tab's left column show it
+            if [
+                "shell",
+                "dropmenu",
+                "worktrees",
+                "submodules",
+                "lfs",
+                "graphfilter",
+                "stashview",
+                "tagdetails",
+                "renamebranch",
+                "setupstream",
+                "busybranch",
+                "newworktree",
+                "removeworktree",
+                "lockworktree",
+                "flowpaused",
+                "gitside",
+            ]
+            .contains(&k)
+            {
+                super::chrome::set_git_side_open(ctx, true);
+            }
             let i = self.active;
             if self.wc_demo(k, arg, ctx) {
                 continue;
@@ -448,6 +497,58 @@ impl FoxGitApp {
                 "tabs" => self.show_tabs = true,
                 // nav[:git|github|code|tasks|home] = the project menu in each of its states
                 "nav" => self.nav_demo(arg, ctx),
+                // busy[:push|commit|sync|fetch] = a made-up git job "running" for 5 s with one
+                // waiting (nothing runs); jobdone[:fail] = the ✓ / ✕ flash after one
+                "busy" => {
+                    let title = match arg {
+                        "commit" => "Commit",
+                        "sync" => "Sync",
+                        "fetch" => "Fetch",
+                        _ => "Push",
+                    };
+                    self.running = Some(title.to_string());
+                    self.running_tab = Some(self.tabs[i].id);
+                    self.running_since =
+                        std::time::Instant::now().checked_sub(std::time::Duration::from_secs(5));
+                    let dir = self.tabs[i].path.clone();
+                    self.queue.push_back(super::Job {
+                        tab_id: Some(self.tabs[i].id),
+                        dir,
+                        kind: super::JobKind::Op(super::Op::Fetch),
+                        after: None,
+                    });
+                }
+                "jobdone" => {
+                    self.last_job =
+                        Some(("Push".to_string(), arg != "fail", std::time::Instant::now()));
+                }
+                // groups = the sidebar's projects in two groups (the 2nd folded with `fold`),
+                // the first chat pinned and the second unread
+                "groups" => {
+                    let paths: Vec<String> = self
+                        .tabs
+                        .iter()
+                        .map(|t| t.path.display().to_string())
+                        .collect();
+                    let a = self.nav.add_group("Foxa");
+                    let b = self.nav.add_group("Personal");
+                    if let Some(p0) = paths.first() {
+                        self.nav.move_to_group(p0, Some(a));
+                    }
+                    if let Some(p1) = paths.get(1) {
+                        self.nav.move_to_group(p1, Some(b));
+                    }
+                    if arg == "fold" {
+                        self.nav.groups[b].collapsed = true;
+                    }
+                    let ws = self.agents.workspaces();
+                    if let Some(w) = ws.first() {
+                        self.nav.toggle_pin(w.id);
+                    }
+                    if let Some(w) = ws.get(2) {
+                        self.nav.seen.insert(w.id, 0);
+                    }
+                }
                 // bell = the notification popup open (with two made-up lines)
                 "bell" => {
                     self.notify("Pushed main to origin".into(), true);

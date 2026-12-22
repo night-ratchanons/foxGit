@@ -127,10 +127,13 @@ pub fn button(
         return resp;
     }
     let hover = enabled && resp.hovered();
+    // "spin" = working on it: a spinning arc where the icon goes, the colours kept
+    let busy = icon == "spin";
+    let enabled_look = enabled || busy;
     let painter = ui.painter();
     match kind {
         Kind::Primary => {
-            let fill = if !enabled {
+            let fill = if !enabled_look {
                 theme::alpha(p.accent, if p.dark { 0.25 } else { 0.42 })
             } else if hover {
                 darker(p.accent, p.dark)
@@ -154,13 +157,19 @@ pub fn button(
             }
         }
     }
-    let fg = if enabled {
+    let fg = if enabled_look {
         fg
     } else {
         theme::alpha(fg, if p.dark { 0.4 } else { 0.6 })
     };
     let mut x = rect.left() + pad;
-    if !icon.is_empty() {
+    if busy {
+        egui::Spinner::new().size(size).color(fg).paint_at(
+            ui,
+            egui::Rect::from_center_size(pos2(x + size / 2.0, rect.center().y), vec2(size, size)),
+        );
+        x += icon_w;
+    } else if !icon.is_empty() {
         icons::paint(
             painter,
             icon,
@@ -359,126 +368,6 @@ pub fn seg(ui: &mut egui::Ui, id: egui::Id, options: &[&str], selected: &mut usi
         x += w;
     }
     changed
-}
-
-/// What a [`picker`] shows before its text.
-#[derive(Clone, Copy)]
-pub enum Lead<'a> {
-    /// A line icon (an `icons.rs` name).
-    Icon(&'a str),
-    /// A small coloured square with initials (a project).
-    Square(&'a str, Color32),
-}
-
-/// A dropdown-looking field (FoxTrace's white rounded picker): lead, text, a chevron; 32 pt
-/// tall, clicks on `id` (stable — attach the menu with `egui::Popup::menu(&resp)`).
-pub fn picker(ui: &mut egui::Ui, id: egui::Id, lead: Lead<'_>, text: &str) -> Response {
-    let p = pal(ui);
-    let mut job = theme::weighted_job(text, 12.5, theme::MEDIUM, Color32::PLACEHOLDER);
-    job.wrap = egui::text::TextWrapping {
-        max_width: 260.0,
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('…'),
-    };
-    let g = ui.painter().layout_job(job);
-    let lead_w = match lead {
-        Lead::Icon(_) => 21.0,
-        Lead::Square(..) => 25.0,
-    };
-    let w = 10.0 + lead_w + g.size().x + 8.0 + 12.0 + 9.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
-    let resp = ui
-        .interact(rect, id, Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if !ui.is_rect_visible(rect) {
-        return resp;
-    }
-    let painter = ui.painter();
-    painter.rect(
-        rect,
-        9.0,
-        if resp.hovered() { p.hover } else { p.input },
-        Stroke::new(
-            1.0,
-            if resp.hovered() {
-                mix(p.border_strong, p.accent, 0.35)
-            } else {
-                p.border_strong
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
-    let cy = rect.center().y;
-    let x = rect.left() + 10.0;
-    match lead {
-        Lead::Icon(name) => {
-            icons::paint(painter, name, pos2(x + 7.0, cy), 14.0, p.subtext);
-        }
-        Lead::Square(initials, color) => {
-            let sq = Rect::from_center_size(pos2(x + 9.0, cy), vec2(18.0, 18.0));
-            painter.rect_filled(sq, 5.0, color);
-            painter.text(
-                sq.center(),
-                egui::Align2::CENTER_CENTER,
-                initials,
-                FontId::proportional(8.0),
-                Color32::WHITE,
-            );
-        }
-    }
-    painter.galley(pos2(x + lead_w, cy - g.size().y / 2.0), g, p.text);
-    icons::paint(
-        painter,
-        "chev",
-        pos2(rect.right() - 15.0, cy),
-        12.0,
-        p.faint,
-    );
-    resp
-}
-
-/// A checkbox with a label (FoxTrace's square box, accent when ticked). `clicked()` = toggle.
-pub fn check(ui: &mut egui::Ui, id: egui::Id, on: bool, label: &str) -> Response {
-    let p = pal(ui);
-    let g = ui.painter().layout_job(theme::weighted_job(
-        label,
-        12.5,
-        theme::MEDIUM,
-        Color32::PLACEHOLDER,
-    ));
-    let w = 16.0 + 8.0 + g.size().x + 6.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
-    let resp = ui
-        .interact(rect, id, Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let painter = ui.painter();
-    let b = Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), vec2(16.0, 16.0));
-    if on {
-        painter.rect_filled(b, 4.0, p.accent);
-        icons::paint(painter, "check", b.center(), 12.0, p.on_accent);
-    } else {
-        painter.rect(
-            b,
-            4.0,
-            p.input,
-            Stroke::new(
-                1.5,
-                if resp.hovered() {
-                    p.accent
-                } else {
-                    mix(p.border_strong, p.faint, 0.45)
-                },
-            ),
-            egui::StrokeKind::Inside,
-        );
-    }
-    painter.galley(
-        pos2(b.right() + 8.0, rect.center().y - g.size().y / 2.0),
-        g,
-        p.text,
-    );
-    resp
 }
 
 /// A text link in the accent colour with an arrow after it ("Board →").
